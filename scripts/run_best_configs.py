@@ -1,0 +1,169 @@
+"""Run multiple seeds for best configurations across methods and datasets."""
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+# Ensure fedig root is on sys.path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from fedig.config import ExperimentConfig
+from fedig.logging import WandbLogger
+from fedig.training.centralized_runner import run_centralized_training
+from fedig.training.federated_runner import run_federated_training
+
+# Default tuned hyperparameters matching the paper findings
+DEFAULT_BEST_CONFIGS = {
+    "fedig": {
+        "optimizer": "adam",
+        "learning_rate": 1e-4,
+        "mu": 0.05,
+        "lambda_min": -10.0,
+        "beta": 0.5,
+        "use_projection": True,
+    },
+    "fedavg": {
+        "optimizer": "adam",
+        "learning_rate": 1e-4,
+    },
+    "fedsr": {
+        "optimizer": "adam",
+        "learning_rate": 1e-4,
+        "l2r_coeff": 1e-2,
+        "cmi_coeff": 5e-4,
+        "z_dim": 128,
+    },
+    "fediir": {
+        "optimizer": "adam",
+        "learning_rate": 1e-4,
+        "gamma": 1.0,
+    },
+    "vrex": {
+        "optimizer": "adam",
+        "learning_rate": 1e-4,
+        "variance_weight": 1.0,
+    },
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Evaluate best hyperparameter configs over multiple seeds")
+    parser.add_argument(
+        "--config-file",
+        type=str,
+        default=None,
+        help="Path to JSON file containing best hyperparameters per method",
+    )
+    parser.add_argument(
+        "--methods",
+        type=str,
+        default="fedig,fedavg,fedsr,fediir,vrex",
+        help="Comma-separated methods to evaluate",
+    )
+    parser.add_argument(
+        "--datasets",
+        type=str,
+        default="pacs,vlcs,waterbirds,irm_prob_colored_mnist",
+        help="Comma-separated datasets to evaluate",
+    )
+    parser.add_argument(
+        "--model",
+        type=str,
+        default="resnet18",
+        choices=["simple_cnn", "resnet18"],
+        help="Backbone architecture",
+    )
+    parser.add_argument(
+        "--seeds",
+        type=str,
+        default="0,1,2,3,4",
+        help="Comma-separated list of integer seeds",
+    )
+    parser.add_argument("--clients", type=int, default=3, help="Number of clients")
+    parser.add_argument("--rounds", type=int, default=200, help="Communication rounds / epochs")
+    parser.add_argument("--batch-size", type=int, default=64, help="Batch size")
+    parser.add_argument("--data-dir", type=str, default=None, help="Root dataset storage directory")
+    parser.add_argument("--wandb-project", type=str, default="fedig-best-configs", help="W&B project name")
+    parser.add_argument("--no-log", action="store_true", help="Disable W&B logging")
+
+    args = parser.parse_args()
+
+    methods = [m.strip() for m in args.methods.split(",") if m.strip()]
+    datasets = [d.strip() for d in args.datasets.split(",") if d.strip()]
+    seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
+
+    best_configs = DEFAULT_BEST_CONFIGS
+    if args.config_file and os.path.isfile(args.config_file):
+        print(f"Loading custom configs from {args.config_file}")
+        with open(args.config_file, "r") as f:
+            best_configs = json.load(f)
+
+    print("============================================================")
+    print(" FedIG Best Configs Multi-Seed Runner")
+    print(f" Methods:  {methods}")
+    print(f" Datasets: {datasets}")
+    print(f" Seeds:    {seeds}")
+    print(f" Model:    {args.model} | Rounds: {args.rounds}")
+    print("============================================================")
+
+    summary_records = []
+
+    for d in datasets:
+        for m in methods:
+            m_params = best_configs.get(m, {})
+            print(f"\n>>> Running evaluation: method={m}, dataset={d} across seeds {seeds}...")
+
+            for s in seeds:
+                cfg_kwargs = {
+                    "method": m,
+                    "model": args.model,
+                    "dataset": d,
+                    "num_clients": args.clients,
+                    "rounds": args.rounds,
+                    "batch_size": args.batch_size,
+                    "seed": s,
+                    "data_dir": args.data_dir,
+                    "no_log": args.no_log,
+                    "wandb_project": args.wandb_project,
+                    "wandb_group": f"{m}_{d}_{args.model}",
+                    "wandb_name": f"{m}_{d}_seed_{s}",
+                    "wandb_tags": ["best_config", m, d, f"seed_{s}"],
+                }
+                # Apply method-specific tuned hyperparameters
+                cfg_kwargs.update(m_params)
+                config = ExperimentConfig(**cfg_kwargs)
+
+                logger = WandbLogger(config) if not config.no_log else None
+                try:
+                    if m == "vrex":
+                        results = run_centralized_training(config, logger=logger)
+                    else:
+                        results = run_federated_training(config, logger=logger)
+
+                    best_acc = results["best_test_acc"]
+                    print(f"  [Seed {s}] Finished: Best Test Acc = {best_acc:.4f}")
+                    summary_records.append(
+                        {
+                            "method": m,
+                            "dataset": d,
+                            "seed": s,
+                            "best_test_acc": best_acc,
+                        }
+                    )
+                except Exception as e:
+                    print(f"  [Seed {s}] Error: {e}", file=sys.stderr)
+                finally:
+                    if logger is not None:
+                        logger.finish()
+
+    print("\n============================================================")
+    print(" Evaluation Summary Across Seeds")
+    print("============================================================")
+    for r in summary_records:
+        print(f"  {r['method']:<10} | {r['dataset']:<25} | Seed {r['seed']} | Acc: {r['best_test_acc']:.4f}")
+
+
+if __name__ == "__main__":
+    main()

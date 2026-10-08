@@ -1,0 +1,57 @@
+"""Shared Optuna utilities and retry logic for sweeps."""
+
+import logging
+import sqlite3
+import time
+
+import optuna
+
+LOGGER = logging.getLogger(__name__)
+
+
+def configure_logging() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    )
+
+
+def build_study_name(
+    method_name: str,
+    dataset: str,
+    clients: int,
+    rounds: int,
+) -> str:
+    """Standardized Optuna study naming convention."""
+    return f"{method_name}-sweep-{dataset}-c{clients}-r{rounds}"
+
+
+def create_study_with_retry(
+    study_name: str,
+    storage: str | None = None,
+    direction: str = "maximize",
+    max_attempts: int = 8,
+    sleep_seconds: float = 1.0,
+) -> optuna.study.Study:
+    """Create or load Optuna study, handling SQLite concurrency locks on cluster nodes."""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return optuna.create_study(
+                study_name=study_name,
+                storage=storage,
+                direction=direction,
+                load_if_exists=True,
+            )
+        except sqlite3.OperationalError as error:
+            message = str(error).lower()
+            if "locked" not in message or attempt == max_attempts:
+                raise
+            wait_seconds = sleep_seconds * attempt
+            LOGGER.warning(
+                "SQLite locked during study creation, retrying in %.1fs (%d/%d)",
+                wait_seconds,
+                attempt,
+                max_attempts,
+            )
+            time.sleep(wait_seconds)
+    raise RuntimeError("Failed to create Optuna study due to persistent SQLite locks.")

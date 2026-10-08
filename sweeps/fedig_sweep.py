@@ -1,0 +1,118 @@
+"""Optuna hyperparameter sweep for FedIG."""
+
+import argparse
+from collections.abc import Callable
+
+import optuna
+
+from fedig.config import ExperimentConfig
+from fedig.logging import WandbLogger
+from fedig.training.federated_runner import run_federated_training
+from sweeps.common import build_study_name, create_study_with_retry
+
+
+def make_objective(
+    dataset: str = "irm_prob_colored_mnist",
+    model: str = "simple_cnn",
+    clients: int = 2,
+    rounds: int = 50,
+    seed: int = 42,
+    data_dir: str | None = None,
+    no_log: bool = False,
+    storage: str | None = None,
+) -> Callable[[optuna.Trial], float]:
+    """Create objective function for FedIG hyperparameter sweep."""
+
+    def objective(trial: optuna.Trial) -> float:
+        optimizer = trial.suggest_categorical("optimizer", ["adam", "sgd"])
+        learning_rate = trial.suggest_float("learning_rate", 1e-5, 1e-2, log=True)
+        mu = trial.suggest_float("mu", 1e-4, 1e-1, log=True)
+        lambda_min = trial.suggest_float("lambda_min", -50.0, -1.0)
+        beta = trial.suggest_categorical("beta", [0.0, 0.5, 0.9])
+        use_projection = trial.suggest_categorical("use_projection", [True, False])
+
+        config = ExperimentConfig(
+            method="fedig",
+            model=model,  # type: ignore
+            dataset=dataset,  # type: ignore
+            num_clients=clients,
+            rounds=rounds,
+            seed=seed,
+            data_dir=data_dir,
+            optimizer=optimizer,
+            learning_rate=learning_rate,
+            mu=mu,
+            lambda_min=lambda_min,
+            beta=beta,
+            use_projection=use_projection,
+            no_log=no_log,
+            wandb_group=f"fedig-sweep-{dataset}",
+            wandb_name=f"trial_{trial.number}_lr_{learning_rate:.2e}_mu_{mu:.2e}",
+        )
+
+        logger = WandbLogger(config) if not no_log else None
+        try:
+            results = run_federated_training(config, logger=logger)
+            val_acc = results["best_test_acc"]
+            trial.set_user_attr("best_round", results["best_round"])
+            trial.set_user_attr("final_loss", results["final_test_loss"])
+            return val_acc
+        finally:
+            if logger is not None:
+                logger.finish()
+
+    return objective
+
+
+def run_sweep(
+    dataset: str = "irm_prob_colored_mnist",
+    model: str = "simple_cnn",
+    clients: int = 2,
+    rounds: int = 50,
+    n_trials: int = 20,
+    seed: int = 42,
+    data_dir: str | None = None,
+    storage: str | None = None,
+    no_log: bool = False,
+) -> optuna.Study:
+    """Run FedIG Optuna sweep."""
+    study_name = build_study_name("fedig", dataset, clients, rounds)
+    study = create_study_with_retry(study_name=study_name, storage=storage, direction="maximize")
+    objective = make_objective(
+        dataset=dataset,
+        model=model,
+        clients=clients,
+        rounds=rounds,
+        seed=seed,
+        data_dir=data_dir,
+        no_log=no_log,
+        storage=storage,
+    )
+    study.optimize(objective, n_trials=n_trials)
+    print(f"FedIG Sweep finished! Best trial: {study.best_trial.value:.4f}")
+    print(f"Best parameters: {study.best_trial.params}")
+    return study
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="FedIG Hyperparameter Sweep")
+    parser.add_argument("--dataset", type=str, default="irm_prob_colored_mnist")
+    parser.add_argument("--model", type=str, default="simple_cnn")
+    parser.add_argument("--clients", type=int, default=2)
+    parser.add_argument("--rounds", type=int, default=50)
+    parser.add_argument("--n-trials", type=int, default=20)
+    parser.add_argument("--data-dir", type=str, default=None)
+    parser.add_argument("--storage", type=str, default=None)
+    parser.add_argument("--no-log", action="store_true")
+    args = parser.parse_args()
+
+    run_sweep(
+        dataset=args.dataset,
+        model=args.model,
+        clients=args.clients,
+        rounds=args.rounds,
+        n_trials=args.n_trials,
+        data_dir=args.data_dir,
+        storage=args.storage,
+        no_log=args.no_log,
+    )

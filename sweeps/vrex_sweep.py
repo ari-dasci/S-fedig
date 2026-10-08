@@ -1,0 +1,111 @@
+"""Optuna hyperparameter sweep for Centralized V-REx."""
+
+import argparse
+from collections.abc import Callable
+
+import optuna
+
+from fedig.config import ExperimentConfig
+from fedig.logging import WandbLogger
+from fedig.training.centralized_runner import run_centralized_training
+from sweeps.common import build_study_name, create_study_with_retry
+
+
+def make_objective(
+    dataset: str = "irm_prob_colored_mnist",
+    model: str = "simple_cnn",
+    clients: int = 2,
+    epochs: int = 50,
+    seed: int = 42,
+    data_dir: str | None = None,
+    no_log: bool = False,
+    storage: str | None = None,
+) -> Callable[[optuna.Trial], float]:
+    """Create objective function for Centralized V-REx hyperparameter sweep."""
+
+    def objective(trial: optuna.Trial) -> float:
+        optimizer = trial.suggest_categorical("optimizer", ["adam", "sgd"])
+        learning_rate = trial.suggest_float("learning_rate", 1e-5, 1e-2, log=True)
+        variance_weight = trial.suggest_float("variance_weight", 1e-2, 1e2, log=True)
+
+        config = ExperimentConfig(
+            method="vrex",
+            model=model,  # type: ignore
+            dataset=dataset,  # type: ignore
+            num_clients=clients,
+            epochs=epochs,
+            seed=seed,
+            data_dir=data_dir,
+            optimizer=optimizer,
+            learning_rate=learning_rate,
+            variance_weight=variance_weight,
+            no_log=no_log,
+            wandb_group=f"vrex-sweep-{dataset}",
+            wandb_name=f"trial_{trial.number}_lr_{learning_rate:.2e}_var_{variance_weight:.2f}",
+        )
+
+        logger = WandbLogger(config) if not no_log else None
+        try:
+            results = run_centralized_training(config, logger=logger)
+            trial.set_user_attr("best_epoch", results["best_epoch"])
+            trial.set_user_attr("final_loss", results["final_test_loss"])
+            return results["best_test_acc"]
+        finally:
+            if logger is not None:
+                logger.finish()
+
+    return objective
+
+
+def run_sweep(
+    dataset: str = "irm_prob_colored_mnist",
+    model: str = "simple_cnn",
+    clients: int = 2,
+    epochs: int = 50,
+    n_trials: int = 20,
+    seed: int = 42,
+    data_dir: str | None = None,
+    storage: str | None = None,
+    no_log: bool = False,
+) -> optuna.Study:
+    """Run Centralized V-REx Optuna sweep."""
+    study_name = build_study_name("vrex-centralized", dataset, clients, epochs)
+    study = create_study_with_retry(study_name=study_name, storage=storage, direction="maximize")
+    objective = make_objective(
+        dataset=dataset,
+        model=model,
+        clients=clients,
+        epochs=epochs,
+        seed=seed,
+        data_dir=data_dir,
+        no_log=no_log,
+        storage=storage,
+    )
+    study.optimize(objective, n_trials=n_trials)
+    print(f"V-REx Sweep finished! Best trial: {study.best_trial.value:.4f}")
+    print(f"Best parameters: {study.best_trial.params}")
+    return study
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Centralized V-REx Hyperparameter Sweep")
+    parser.add_argument("--dataset", type=str, default="irm_prob_colored_mnist")
+    parser.add_argument("--model", type=str, default="simple_cnn")
+    parser.add_argument("--clients", type=int, default=2)
+    parser.add_argument("--epochs", type=int, default=50)
+    parser.add_argument("--n-trials", type=int, default=20)
+    parser.add_argument("--data-dir", type=str, default=None)
+    parser.add_argument("--storage", type=str, default=None)
+    parser.add_argument("--no-log", action="store_true")
+    args = parser.parse_args()
+
+    run_sweep(
+        dataset=args.dataset,
+        model=args.model,
+        clients=args.clients,
+        epochs=args.epochs,
+        n_trials=args.n_trials,
+        data_dir=args.data_dir,
+        storage=args.storage,
+        no_log=args.no_log,
+    )

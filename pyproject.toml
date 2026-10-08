@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fedig"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "flax>=0.12.10",
+    "grain>=0.2.18",
+    "jax[cuda12]>=0.11.2",
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.3",
+    "optax>=0.2.8",
+    "optuna>=5.0.0",
+    "orbax>=0.1.9",
+    "pillow>=10.0.0",
+    "wandb>=0.30.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "ruff>=0.16.10",
+    "ty>=0.0.85",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["F841", "E501"]
+

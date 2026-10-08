@@ -1,0 +1,64 @@
+"""FedAvg: Standard Federated Averaging in synchronized FedSGD configuration."""
+
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import optax
+from flax import nnx
+
+from fedig.methods.base import BaseFederatedMethod, cross_entropy_loss
+
+
+class FedAvg(BaseFederatedMethod):
+    """FedAvg baseline with synchronized client gradient averaging via JAX vmap."""
+
+    def __init__(
+        self,
+        model: nnx.Module,
+        num_clients: int,
+        num_classes: int = 2,
+        learning_rate: float = 0.01,
+        optimizer: optax.GradientTransformation | None = None,
+    ):
+        super().__init__(model, num_clients, learning_rate, optimizer)
+        self.num_classes = num_classes
+
+        # Vectorized client loss and gradient function
+        def client_loss_and_grad(params, x_c, y_c):
+            def loss_fn(p):
+                m = nnx.merge(self.graphdef, p)
+                logits = m(x_c)
+                return cross_entropy_loss(logits, y_c, self.num_classes)
+
+            return jax.value_and_grad(loss_fn)(params)
+
+        self._v_client_step = jax.vmap(client_loss_and_grad, in_axes=(None, 0, 0))
+
+    def init_method_state(self) -> None:
+        return None
+
+    def step_round(
+        self,
+        params: Any,
+        opt_state: Any,
+        method_state: Any,
+        x_clients: jnp.ndarray,
+        y_clients: jnp.ndarray,
+        rng: jax.Array,
+    ) -> tuple[Any, Any, Any, dict[str, jnp.ndarray]]:
+        # 1. Parallel client loss & gradient evaluation via vmap
+        losses, client_grads = self._v_client_step(params, x_clients, y_clients)
+
+        # 2. Server averages client gradients uniformly
+        aggregated_grad = jax.tree.map(lambda g: jnp.mean(g, axis=0), client_grads)
+
+        # 3. Server updates global model parameters
+        updates, new_opt_state = self.optimizer.update(aggregated_grad, opt_state, params)
+        new_params = optax.apply_updates(params, updates)
+
+        metrics = {
+            "loss_mean": jnp.mean(losses),
+            "loss_std": jnp.std(losses),
+        }
+        return new_params, new_opt_state, method_state, metrics

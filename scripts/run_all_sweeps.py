@@ -1,0 +1,115 @@
+"""Batch runner to execute hyperparameter sweeps across all methods and datasets."""
+
+import argparse
+import sys
+from pathlib import Path
+
+# Ensure fedig root is on sys.path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from sweeps.fedavg_sweep import run_sweep as run_fedavg_sweep
+from sweeps.fedig_sweep import run_sweep as run_fedig_sweep
+from sweeps.fediir_sweep import run_sweep as run_fediir_sweep
+from sweeps.fedsr_sweep import run_sweep as run_fedsr_sweep
+from sweeps.vrex_sweep import run_sweep as run_vrex_sweep
+
+ALL_DATASETS = [
+    "pacs",
+    "vlcs",
+    "waterbirds",
+    "irm_prob_colored_mnist",
+]
+
+ALL_METHODS = [
+    "fedig",
+    "fedavg",
+    "fedsr",
+    "fediir",
+    "vrex",
+]
+
+SWEEP_DISPATCH = {
+    "fedig": run_fedig_sweep,
+    "fedavg": run_fedavg_sweep,
+    "fedsr": run_fedsr_sweep,
+    "fediir": run_fediir_sweep,
+    "vrex": run_vrex_sweep,
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run all Optuna hyperparameter sweeps")
+    parser.add_argument(
+        "--methods",
+        type=str,
+        default=",".join(ALL_METHODS),
+        help="Comma-separated list of methods to sweep",
+    )
+    parser.add_argument(
+        "--datasets",
+        type=str,
+        default=",".join(ALL_DATASETS),
+        help="Comma-separated list of datasets to sweep",
+    )
+    parser.add_argument(
+        "--model",
+        type=str,
+        default="simple_cnn",
+        choices=["simple_cnn", "resnet18"],
+        help="Backbone model",
+    )
+    parser.add_argument("--clients", type=int, default=3, help="Number of federated clients")
+    parser.add_argument("--rounds", type=int, default=50, help="Rounds / epochs per trial")
+    parser.add_argument("--n-trials", type=int, default=20, help="Number of Optuna trials per sweep")
+    parser.add_argument("--seed", type=int, default=42, help="Random seed")
+    parser.add_argument("--storage", type=str, default=None, help="Optuna storage URI (e.g. sqlite:///sweeps.db)")
+    parser.add_argument("--data-dir", type=str, default=None, help="Root dataset storage directory")
+    parser.add_argument("--no-log", action="store_true", help="Disable W&B logging")
+
+    args = parser.parse_args()
+
+    methods = [m.strip() for m in args.methods.split(",") if m.strip()]
+    datasets = [d.strip() for d in args.datasets.split(",") if d.strip()]
+
+    print("============================================================")
+    print(" FedIG Master Sweep Runner")
+    print(f" Methods:  {methods}")
+    print(f" Datasets: {datasets}")
+    print(f" Model:    {args.model} | Clients: {args.clients} | Rounds: {args.rounds}")
+    print(f" Trials:   {args.n_trials} per sweep")
+    print("============================================================")
+
+    for d in datasets:
+        for m in methods:
+            if m not in SWEEP_DISPATCH:
+                print(f"Warning: Unknown method '{m}', skipping.")
+                continue
+
+            print(f"\n>>> Starting sweep for method={m}, dataset={d}...")
+            sweep_fn = SWEEP_DISPATCH[m]
+            try:
+                sweep_kwargs = {
+                    "dataset": d,
+                    "model": args.model,
+                    "clients": args.clients,
+                    "n_trials": args.n_trials,
+                    "seed": args.seed,
+                    "data_dir": args.data_dir,
+                    "storage": args.storage,
+                    "no_log": args.no_log,
+                }
+                if m == "vrex":
+                    sweep_kwargs["epochs"] = args.rounds
+                else:
+                    sweep_kwargs["rounds"] = args.rounds
+
+                sweep_fn(**sweep_kwargs)
+            except Exception as e:
+                print(f"Error during sweep {m} on {d}: {e}", file=sys.stderr)
+                continue
+
+    print("\nAll requested sweeps have finished.")
+
+
+if __name__ == "__main__":
+    main()

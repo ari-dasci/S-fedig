@@ -1,0 +1,352 @@
+"""Unit tests for vectorized data loading and image preprocessing."""
+
+import os
+
+import numpy as np
+
+from fedig.config import ExperimentConfig
+from fedig.data import (
+    create_irm_prob_colored_mnist,
+    create_pacs_federated,
+    create_prob_colored_mnist,
+    create_vlcs_federated,
+    create_waterbirds_federated,
+    get_federated_data,
+)
+from fedig.data.colored_mnist import colorize_images_vectorized
+
+
+def test_colorize_images_vectorized():
+    N = 100
+    images = np.ones((N, 28, 28), dtype=np.uint8) * 255
+    digits = np.array([3] * 50 + [7] * 50, dtype=np.uint8)  # 50 label 0, 50 label 1
+
+    colored, binary_labels = colorize_images_vectorized(
+        images=images,
+        digits=digits,
+        delta=1.0,  # perfect correlation
+        label_flip_prob=0.0,
+        seed=42,
+    )
+
+    assert colored.shape == (N, 28, 28, 3)
+    assert binary_labels.shape == (N,)
+    assert set(np.unique(binary_labels)).issubset({0, 1})
+
+    # For delta=1.0, y=1 is purely red (channel 0 == 1, channel 1 == 0)
+    idx_1 = np.where(binary_labels == 1)[0]
+    assert np.all(colored[idx_1, :, :, 0] == 1.0)
+    assert np.all(colored[idx_1, :, :, 1] == 0.0)
+
+    # y=0 is purely green (channel 0 == 0, channel 1 == 1)
+    idx_0 = np.where(binary_labels == 0)[0]
+    assert np.all(colored[idx_0, :, :, 0] == 0.0)
+    assert np.all(colored[idx_0, :, :, 1] == 1.0)
+
+
+def test_irm_prob_colored_mnist_loader():
+    train_loader, test_split = create_irm_prob_colored_mnist(batch_size=16, samples_per_client=100, seed=42)
+    assert train_loader.num_clients == 2
+    batch = train_loader.sample_batch()
+    assert batch.x.shape == (2, 16, 28, 28, 3)
+    assert batch.y.shape == (2, 16)
+    assert len(test_split.x) > 0
+
+
+def test_prob_colored_mnist_loader():
+    train_loader, test_split = create_prob_colored_mnist(num_clients=4, samples_per_client=50, batch_size=8, seed=42)
+    assert train_loader.num_clients == 4
+    batch = train_loader.sample_batch()
+    assert batch.x.shape == (4, 8, 28, 28, 3)
+    assert batch.y.shape == (4, 8)
+
+
+def test_pacs_and_vlcs_loaders():
+    # PACS
+    pacs_loader, pacs_test = create_pacs_federated(test_domain="sketch", image_size=32, batch_size=4)
+    assert pacs_loader.num_clients == 3
+    batch = pacs_loader.sample_batch()
+    assert batch.x.shape == (3, 4, 32, 32, 3)
+
+    # VLCS
+    vlcs_loader, vlcs_test = create_vlcs_federated(test_domain="VOC2007", image_size=32, batch_size=4)
+    assert vlcs_loader.num_clients == 3
+    batch_v = vlcs_loader.sample_batch()
+    assert batch_v.x.shape == (3, 4, 32, 32, 3)
+
+
+def test_waterbirds_loader():
+    wb_loader, wb_test = create_waterbirds_federated(num_clients=4, image_size=32, batch_size=4, max_samples=100)
+    assert wb_loader.num_clients == 4
+    batch = wb_loader.sample_batch()
+    assert batch.x.shape == (4, 4, 32, 32, 3)
+
+
+def test_resolve_dataset_dirs(tmp_path, monkeypatch):
+    """Verify that dataset path resolvers respect custom arguments and environment variables."""
+    from fedig.data import (
+        resolve_mnist_dir,
+        resolve_pacs_dir,
+        resolve_vlcs_dir,
+        resolve_waterbirds_dir,
+    )
+    from scripts.download_datasets import download_all
+
+    # 1. Non-existent path returns None when fallback candidates don't match
+    non_existent = str(tmp_path / "does_not_exist")
+    # Clear env vars for isolation
+    monkeypatch.delenv("DATA_DIR", raising=False)
+    monkeypatch.delenv("FEDIG_DATA_DIR", raising=False)
+    monkeypatch.delenv("FEDDACI_DATA_DIR", raising=False)
+
+    # 2. Populate mock datasets in tmp_path
+    mock_dir = str(tmp_path / "mock_root")
+    download_all(data_dir=mock_dir, mock=True)
+
+    # Test explicit custom_path argument resolution
+    mnist_resolved = resolve_mnist_dir(mock_dir)
+    assert mnist_resolved is not None
+    assert "MNIST" in mnist_resolved
+
+    pacs_resolved = resolve_pacs_dir(mock_dir)
+    assert pacs_resolved is not None
+    assert "PACS" in pacs_resolved
+
+    vlcs_resolved = resolve_vlcs_dir(mock_dir)
+    assert vlcs_resolved is not None
+    assert "VLCS" in vlcs_resolved
+
+    wb_resolved = resolve_waterbirds_dir(mock_dir)
+    assert wb_resolved is not None
+
+    # Test environment variable resolution (DATA_DIR, FEDIG_DATA_DIR)
+    monkeypatch.setenv("DATA_DIR", mock_dir)
+    assert resolve_mnist_dir() is not None
+    assert resolve_pacs_dir() is not None
+    assert resolve_vlcs_dir() is not None
+    assert resolve_waterbirds_dir() is not None
+
+
+def test_mock_datasets_loaded_by_loaders(tmp_path):
+    """Verify that all data loaders successfully load from a directory created by download_datasets."""
+    from scripts.download_datasets import download_all
+
+    mock_dir = str(tmp_path / "datasets")
+    download_all(data_dir=mock_dir, mock=True)
+
+    # Test IRM Colored MNIST with data_dir
+    irm_loader, irm_split = create_irm_prob_colored_mnist(
+        batch_size=8, samples_per_client=10, data_dir=mock_dir, seed=42
+    )
+    assert irm_loader.num_clients == 2
+    batch = irm_loader.sample_batch()
+    assert batch.x.shape == (2, 8, 28, 28, 3)
+
+    # Test Prob Colored MNIST with data_dir
+    prob_loader, prob_split = create_prob_colored_mnist(
+        num_clients=3, samples_per_client=10, batch_size=4, data_dir=mock_dir, seed=42
+    )
+    assert prob_loader.num_clients == 3
+    batch = prob_loader.sample_batch()
+    assert batch.x.shape == (3, 4, 28, 28, 3)
+
+    # Test PACS with data_dir (loads real generated JPEG mock images from disk)
+    pacs_loader, pacs_split = create_pacs_federated(
+        test_domain="sketch", image_size=16, batch_size=2, data_dir=mock_dir, seed=42
+    )
+    assert pacs_loader.num_clients == 3
+    batch = pacs_loader.sample_batch()
+    assert batch.x.shape == (3, 2, 16, 16, 3)
+
+    # Test VLCS with data_dir
+    vlcs_loader, vlcs_split = create_vlcs_federated(
+        test_domain="VOC2007", image_size=16, batch_size=2, data_dir=mock_dir, seed=42
+    )
+    assert vlcs_loader.num_clients == 3
+    batch = vlcs_loader.sample_batch()
+    assert batch.x.shape == (3, 2, 16, 16, 3)
+
+    # Test Waterbirds with data_dir
+    wb_loader, wb_split = create_waterbirds_federated(
+        num_clients=2, image_size=16, batch_size=2, data_dir=mock_dir, seed=42
+    )
+    assert wb_loader.num_clients == 2
+    batch = wb_loader.sample_batch()
+    assert batch.x.shape == (2, 2, 16, 16, 3)
+
+
+def test_get_federated_data_propagates_data_dir(tmp_path):
+    """Verify that get_federated_data forwards data_dir for all supported datasets."""
+    from scripts.download_datasets import download_all
+
+    mock_dir = str(tmp_path / "all_data")
+    download_all(data_dir=mock_dir, mock=True)
+
+    for ds in ["irm_prob_colored_mnist", "prob_colored_mnist", "pacs", "vlcs", "waterbirds"]:
+        img_size = 28 if "mnist" in ds else 16
+        cfg = ExperimentConfig(
+            dataset=ds,
+            num_clients=2,
+            batch_size=2,
+            image_shape=(img_size, img_size, 3),
+            data_dir=mock_dir,
+            samples_per_client=10,
+        )
+        loader, test_split = get_federated_data(cfg)
+        batch = loader.sample_batch()
+        assert batch.x.shape[0] == 2
+        assert batch.x.shape[1] == 2
+
+
+def test_path_resolvers_tilde_expansion(tmp_path, monkeypatch):
+    """Verify that path resolvers expand user home ~ paths properly."""
+    from fedig.data import (
+        resolve_mnist_dir,
+        resolve_pacs_dir,
+        resolve_vlcs_dir,
+        resolve_waterbirds_dir,
+    )
+    from scripts.download_datasets import download_all
+
+    # Mock home directory
+    fake_home = tmp_path / "fake_home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    data_in_home = fake_home / "data"
+    download_all(data_dir=str(data_in_home), mock=True)
+
+    # Resolvers should resolve "~/data" properly
+    assert resolve_mnist_dir("~/data") is not None
+    assert resolve_pacs_dir("~/data") is not None
+    assert resolve_vlcs_dir("~/data") is not None
+    assert resolve_waterbirds_dir("~/data") is not None
+
+    # And via DATA_DIR="~/data"
+    monkeypatch.setenv("DATA_DIR", "~/data")
+    assert resolve_mnist_dir() is not None
+    assert resolve_pacs_dir() is not None
+    assert resolve_vlcs_dir() is not None
+    assert resolve_waterbirds_dir() is not None
+
+
+def test_nested_kfold_pacs_and_case_insensitive_vlcs(tmp_path):
+    """Verify that PACS with nested kfold and VLCS with lowercase folder names resolve cleanly."""
+    import os
+    import shutil
+
+    from fedig.data import (
+        create_pacs_federated,
+        create_vlcs_federated,
+        resolve_pacs_dir,
+        resolve_vlcs_dir,
+    )
+    from scripts.download_datasets import download_pacs, download_vlcs
+
+    root = str(tmp_path / "nested_test")
+    pacs_dir = download_pacs(root, mock=True)
+    vlcs_dir = download_vlcs(root, mock=True)
+
+    # 1. Nest PACS into kfold/
+    kfold_dir = os.path.join(pacs_dir, "kfold")
+    os.makedirs(kfold_dir, exist_ok=True)
+    for domain in ["art_painting", "cartoon", "photo", "sketch"]:
+        src = os.path.join(pacs_dir, domain)
+        dst = os.path.join(kfold_dir, domain)
+        if os.path.isdir(src):
+            shutil.move(src, dst)
+
+    resolved_pacs = resolve_pacs_dir(root)
+    assert resolved_pacs is not None
+    assert "kfold" in resolved_pacs
+    pacs_loader, pacs_split = create_pacs_federated(test_domain="sketch", image_size=16, batch_size=2, data_dir=root)
+    assert pacs_loader.num_clients == 3
+
+    # 2. Rename VLCS domains to lowercase
+    for domain in ["Caltech101", "LabelMe", "SUN09", "VOC2007"]:
+        src = os.path.join(vlcs_dir, domain)
+        dst = os.path.join(vlcs_dir, domain.lower())
+        if os.path.isdir(src) and src != dst:
+            shutil.move(src, dst)
+
+    resolved_vlcs = resolve_vlcs_dir(root)
+    assert resolved_vlcs is not None
+    vlcs_loader, vlcs_split = create_vlcs_federated(test_domain="VOC2007", image_size=16, batch_size=2, data_dir=root)
+    assert vlcs_loader.num_clients == 3
+
+
+def test_mnist_mixed_compressed_and_raw_loading(tmp_path):
+    """Verify that load_mnist_raw handles a mix of compressed and uncompressed files without dropping splits."""
+    import os
+
+    from fedig.data.colored_mnist import load_mnist_raw
+    from scripts.download_datasets import create_mock_mnist
+
+    mnist_dir = str(tmp_path / "mnist_mixed" / "MNIST" / "raw")
+    create_mock_mnist(mnist_dir)
+
+    # Keep train_images uncompressed only, test_images compressed only
+    raw_train = os.path.join(mnist_dir, "train-images-idx3-ubyte")
+    gz_train = raw_train + ".gz"
+    if os.path.isfile(gz_train):
+        os.remove(gz_train)
+
+    raw_test = os.path.join(mnist_dir, "t10k-images-idx3-ubyte")
+    gz_test = raw_test + ".gz"
+    if os.path.isfile(raw_test):
+        os.remove(raw_test)
+
+    # Both train and test should load correctly
+    tr_x, tr_y, te_x, te_y = load_mnist_raw(data_dir=str(tmp_path / "mnist_mixed"))
+    assert len(tr_x) == 100
+    assert len(te_x) == 50  # mock generates 50 test images
+
+
+def test_download_datasets_cli_simulation(tmp_path, monkeypatch):
+    """Verify that download_datasets CLI entry point works for individual and all datasets."""
+    import sys
+
+    from scripts.download_datasets import main
+
+    out_dir = str(tmp_path / "cli_test")
+    # Simulate CLI: python scripts/download_datasets.py --data-dir out_dir --dataset pacs --mock
+    monkeypatch.setattr(sys, "argv", ["download_datasets.py", "--data-dir", out_dir, "--dataset", "pacs", "--mock"])
+    main()
+    assert os.path.isdir(os.path.join(out_dir, "PACS"))
+
+
+def test_vectorized_client_data_loader_replacement_and_edge_cases():
+    """Verify VectorizedClientDataLoader with small population, replacement, and irregular sizes."""
+    from fedig.data.base import VectorizedClientDataLoader
+
+    # Case 1: N < batch_size (requires replace=True)
+    c0 = (np.ones((5, 10), dtype=np.float32), np.zeros((5,), dtype=np.int32))
+    c1 = (np.ones((5, 10), dtype=np.float32) * 2, np.ones((5,), dtype=np.int32))
+    loader = VectorizedClientDataLoader([c0, c1], batch_size=16, seed=42)
+    batch = loader.sample_batch()
+    assert batch.x.shape == (2, 16, 10)
+    assert batch.y.shape == (2, 16)
+
+    # Case 2: N < num_clients * batch_size but N >= batch_size (e.g. N=10, K=2, B=8 -> 10 < 16)
+    # Each client draws 8 from 10 independently without replacement
+    c0 = (np.ones((10, 10), dtype=np.float32), np.zeros((10,), dtype=np.int32))
+    c1 = (np.ones((10, 10), dtype=np.float32) * 2, np.ones((10,), dtype=np.int32))
+    loader = VectorizedClientDataLoader([c0, c1], batch_size=8, seed=42)
+    batch = loader.sample_batch()
+    assert batch.x.shape == (2, 8, 10)
+    assert batch.y.shape == (2, 8)
+
+    # Case 3: Irregular client sizes
+    c0 = (np.ones((5, 10), dtype=np.float32), np.zeros((5,), dtype=np.int32))
+    c1 = (np.ones((15, 10), dtype=np.float32) * 2, np.ones((15,), dtype=np.int32))
+    loader_irreg = VectorizedClientDataLoader([c0, c1], batch_size=8, seed=42)
+    assert not loader_irreg.is_uniform_length
+    batch_irreg = loader_irreg.sample_batch()
+    assert batch_irreg.x.shape == (2, 8, 10)
+    assert batch_irreg.y.shape == (2, 8)
+
+    # Case 4: Zero clients boundary
+    loader_zero = VectorizedClientDataLoader([], batch_size=8, seed=42)
+    batch_zero = loader_zero.sample_batch()
+    assert batch_zero.x.shape[0] == 0
+    assert batch_zero.y.shape[0] == 0
