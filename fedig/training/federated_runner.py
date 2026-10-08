@@ -28,15 +28,19 @@ def run_federated_training(
         logger: Optional initialized WandbLogger instance.
 
     Returns:
-        Dictionary containing best and final test accuracies and losses.
+        Dictionary with validation-selected results. ``best_val_acc`` / ``best_round`` are
+        chosen on the validation split; ``test_acc`` is the test accuracy at that round
+        (test is never used for selection). ``final_*`` are from the last eval round.
     """
     # 1. Device and RNG initialization
     rng = jax.random.PRNGKey(config.seed)
     model_rng, round_rng = jax.random.split(rng)
 
     # 2. Data loading
-    train_loader, test_split = get_federated_data(config)
+    train_loader, val_split, test_split = get_federated_data(config)
+    val_x, val_y = val_split.to_jax()
     test_x, test_y = test_split.to_jax()
+    has_val = len(val_split.x) > 0
 
     # 3. Model construction
     is_fedsr = config.method == "fedsr"
@@ -109,7 +113,10 @@ def run_federated_training(
     method_state = method.init_method_state()
     step_round_jit = jax.jit(method.step_round)
 
-    best_test_acc = -1.0
+    best_val_acc = -1.0
+    test_acc_at_best_val = -1.0
+    test_loss_at_best_val = float("inf")
+    final_val_acc = -1.0
     final_test_acc = -1.0
     final_test_loss = float("inf")
     best_round = -1
@@ -127,6 +134,12 @@ def run_federated_training(
         log_payload = {f"{config.method}/Train/{k}": v for k, v in round_metrics.items()}
         log_payload["round"] = r
 
+        # Generic / standardized training metrics across all algorithms
+        if "loss_mean" in round_metrics:
+            log_payload["train/loss"] = round_metrics["loss_mean"]
+        if "loss_std" in round_metrics:
+            log_payload["train/loss_std"] = round_metrics["loss_std"]
+
         is_eval_round = (r % config.eval_every == 0) or (r == config.rounds)
         if is_eval_round:
             test_loss, test_acc = evaluate_model(
@@ -137,23 +150,75 @@ def run_federated_training(
                 config.num_classes,
                 batch_size=config.eval_batch_size,
             )
+            if has_val:
+                val_loss, val_acc = evaluate_model(
+                    method.graphdef,
+                    params,
+                    val_x,
+                    val_y,
+                    config.num_classes,
+                    batch_size=config.eval_batch_size,
+                )
+            else:
+                val_loss, val_acc = test_loss, test_acc
+            final_val_acc = val_acc
             final_test_acc = test_acc
             final_test_loss = test_loss
-            if test_acc > best_test_acc:
-                best_test_acc = test_acc
+            # Round selection uses validation accuracy only; test accuracy is recorded alongside.
+            if val_acc > best_val_acc:
+                best_val_acc = val_acc
+                test_acc_at_best_val = test_acc
+                test_loss_at_best_val = test_loss
                 best_round = r
 
+            log_payload[f"{config.method}/Val/Loss"] = val_loss
+            log_payload[f"{config.method}/Val/Accuracy"] = val_acc
+            log_payload[f"{config.method}/Val/BestAccuracy"] = best_val_acc
             log_payload[f"{config.method}/Test/Loss"] = test_loss
             log_payload[f"{config.method}/Test/Accuracy"] = test_acc
-            log_payload[f"{config.method}/Test/BestAccuracy"] = best_test_acc
+            log_payload[f"{config.method}/Test/AccuracyAtBestVal"] = test_acc_at_best_val
+
+            # Generic / standardized evaluation metrics across all algorithms
+            log_payload["test/loss"] = test_loss
+            log_payload["test/acc"] = test_acc
+            log_payload["test/test_acc_at_best_val"] = test_acc_at_best_val
+            log_payload["val_acc"] = val_acc
+            log_payload["val_loss"] = val_loss
+            log_payload["accuracy"] = test_acc
+            log_payload["loss"] = test_loss
 
         if logger is not None:
             logger.log(log_payload, step=r)
 
-    return {
-        "best_test_acc": best_test_acc,
+    results = {
+        "best_val_acc": best_val_acc,
+        "best_test_acc": test_acc_at_best_val,
+        "test_acc": test_acc_at_best_val,
+        "test_loss": test_loss_at_best_val,
+        "final_val_acc": final_val_acc,
         "final_test_acc": final_test_acc,
         "final_test_loss": final_test_loss,
         "best_round": best_round,
         "rounds": config.rounds,
     }
+
+    if logger is not None:
+        logger.log_summary(
+            {
+                "best_val_acc": best_val_acc,
+                "final_val_acc": final_val_acc,
+                "final_test_acc": final_test_acc,
+                "final_test_loss": final_test_loss,
+                "best_round": best_round,
+                "val_acc": best_val_acc,
+                "test_acc": test_acc_at_best_val,
+                "test_loss": test_loss_at_best_val,
+                "accuracy": test_acc_at_best_val,
+                "loss": test_loss_at_best_val,
+                f"{config.method}/best_val_acc": best_val_acc,
+                f"{config.method}/test_acc_at_best_val": test_acc_at_best_val,
+                f"{config.method}/final_test_loss": final_test_loss,
+            }
+        )
+
+    return results

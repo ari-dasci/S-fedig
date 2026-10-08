@@ -83,7 +83,7 @@ def main():
     try:
         results = run_centralized_training(config, logger=logger)
         print(
-            f"Centralized V-REx complete! Best test acc: {results['best_test_acc']:.4f} at epoch {results['best_epoch']}"
+            f"Centralized V-REx complete! Best val acc: {results['best_val_acc']:.4f}, test acc at best val: {results['test_acc']:.4f} at epoch {results['best_epoch']}"
         )
     finally:
         if logger is not None:

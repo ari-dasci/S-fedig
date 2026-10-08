@@ -5,7 +5,7 @@ import os
 import numpy as np
 from PIL import Image
 
-from fedig.data.base import DatasetSplit, VectorizedClientDataLoader
+from fedig.data.base import DatasetSplit, VectorizedClientDataLoader, holdout_validation
 
 PACS_DOMAINS = ["art_painting", "cartoon", "photo", "sketch"]
 PACS_CLASSES = ["dog", "elephant", "giraffe", "guitar", "horse", "house", "person"]
@@ -146,7 +146,8 @@ def create_pacs_federated(
     data_dir: str | None = None,
     max_samples_per_domain: int | None = None,
     seed: int = 42,
-) -> tuple[VectorizedClientDataLoader, DatasetSplit]:
+    val_fraction: float = 0.2,
+) -> tuple[VectorizedClientDataLoader, DatasetSplit, DatasetSplit]:
     """Load PACS dataset where each training domain is one client.
 
     Args:
@@ -157,6 +158,11 @@ def create_pacs_federated(
         data_dir: Optional directory override.
         max_samples_per_domain: Optional cap for fast development.
         seed: Random seed.
+        val_fraction: Fraction of each training domain held out as validation (the test
+            domain is never used for model selection).
+
+    Returns:
+        (train_loader, val_split, test_split)
     """
     resolved_dir = resolve_pacs_dir(data_dir)
 
@@ -173,7 +179,12 @@ def create_pacs_federated(
         n_test = max_samples_per_domain or 100
         x_te = rng.normal(size=(n_test, image_size, image_size, 3)).astype(np.float32)
         y_te = rng.integers(0, 7, size=(n_test,)).astype(np.int32)
-        return VectorizedClientDataLoader(train_clients, batch_size=batch_size, seed=seed), DatasetSplit(x=x_te, y=y_te)
+        train_clients, val_split = holdout_validation(train_clients, val_fraction, seed)
+        return (
+            VectorizedClientDataLoader(train_clients, batch_size=batch_size, seed=seed),
+            val_split,
+            DatasetSplit(x=x_te, y=y_te),
+        )
 
     try:
         subdirs_map = {d.lower(): d for d in os.listdir(resolved_dir) if os.path.isdir(os.path.join(resolved_dir, d))}
@@ -194,6 +205,7 @@ def create_pacs_federated(
     test_path = os.path.join(resolved_dir, test_actual_name)
     x_test, y_test = _load_domain_images(test_path, image_size=image_size, max_samples=max_samples_per_domain)
 
+    client_data, val_split = holdout_validation(client_data, val_fraction, seed)
     train_loader = VectorizedClientDataLoader(client_data, batch_size=batch_size, seed=seed)
     test_split = DatasetSplit(x=x_test, y=y_test)
-    return train_loader, test_split
+    return train_loader, val_split, test_split

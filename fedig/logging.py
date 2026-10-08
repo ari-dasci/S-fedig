@@ -4,7 +4,6 @@ import os
 from typing import Any
 
 import wandb
-
 from fedig.config import ExperimentConfig
 
 
@@ -40,15 +39,26 @@ class WandbLogger:
         if extra_config:
             cfg_dict.update(extra_config)
 
-        self.run = wandb.init(
-            project=config.wandb_project,
-            group=group,
-            name=name,
-            tags=tags,
-            config=cfg_dict,
-            mode=mode,
-            reinit=True,
-        )
+        try:
+            self.run = wandb.init(
+                project=config.wandb_project,
+                group=group,
+                name=name,
+                tags=tags,
+                config=cfg_dict,
+                mode=mode,
+                reinit="finish_previous",
+            )
+        except (TypeError, ValueError):
+            self.run = wandb.init(
+                project=config.wandb_project,
+                group=group,
+                name=name,
+                tags=tags,
+                config=cfg_dict,
+                mode=mode,
+                reinit=True,
+            )
 
     def log(self, metrics: dict[str, Any], step: int | None = None) -> None:
         """Log metrics dictionary at a specific communication round or epoch step."""
@@ -58,17 +68,40 @@ class WandbLogger:
         # Ensure all numpy / jax scalars are converted to standard python float/int
         clean_metrics = {}
         for k, v in metrics.items():
+            if v is None:
+                continue
             if hasattr(v, "item"):
                 clean_metrics[k] = v.item()
             elif isinstance(v, (float, int, str, bool)):
                 clean_metrics[k] = v
             else:
-                clean_metrics[k] = float(v)
+                try:
+                    clean_metrics[k] = float(v)
+                except (ValueError, TypeError):
+                    clean_metrics[k] = str(v)
 
         if step is not None:
             self.run.log(clean_metrics, step=step)
         else:
             self.run.log(clean_metrics)
+
+    def log_summary(self, summary_dict: dict[str, Any]) -> None:
+        """Update summary metrics for the run."""
+        if not self.enabled or self.run is None:
+            return
+
+        for k, v in summary_dict.items():
+            if v is None:
+                continue
+            if hasattr(v, "item"):
+                self.run.summary[k] = v.item()
+            elif isinstance(v, (float, int, str, bool)):
+                self.run.summary[k] = v
+            else:
+                try:
+                    self.run.summary[k] = float(v)
+                except (ValueError, TypeError):
+                    self.run.summary[k] = str(v)
 
     def finish(self) -> None:
         """Finalize and close the Weights & Biases run."""

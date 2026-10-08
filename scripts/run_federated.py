@@ -109,7 +109,7 @@ def main():
     try:
         results = run_federated_training(config, logger=logger)
         print(
-            f"Federated training complete! Best test acc: {results['best_test_acc']:.4f} at round {results['best_round']}"
+            f"Federated training complete! Best val acc: {results['best_val_acc']:.4f}, test acc at best val: {results['test_acc']:.4f} at round {results['best_round']}"
         )
     finally:
         if logger is not None:

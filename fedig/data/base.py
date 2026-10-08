@@ -101,3 +101,34 @@ class VectorizedClientDataLoader:
             batch_y = np.stack(by_list, axis=0)
 
         return FederatedBatch(x=jnp.asarray(batch_x), y=jnp.asarray(batch_y))
+
+
+def holdout_validation(
+    client_data: list[tuple[np.ndarray, np.ndarray]],
+    val_fraction: float = 0.2,
+    seed: int = 42,
+) -> tuple[list[tuple[np.ndarray, np.ndarray]], DatasetSplit]:
+    """Hold out a fraction of every training client's data as a pooled validation split.
+
+    The validation set is drawn only from training-domain data, so hyperparameter
+    selection and early stopping never touch the test split.
+    """
+    rng = np.random.default_rng(seed + 12345)
+    train_clients: list[tuple[np.ndarray, np.ndarray]] = []
+    val_x: list[np.ndarray] = []
+    val_y: list[np.ndarray] = []
+    for x_k, y_k in client_data:
+        n = len(x_k)
+        n_val = int(round(n * val_fraction)) if n > 1 else 0
+        n_val = min(max(n_val, 0), max(n - 1, 0))
+        perm = rng.permutation(n)
+        val_idx, tr_idx = perm[:n_val], perm[n_val:]
+        train_clients.append((x_k[tr_idx], y_k[tr_idx]))
+        val_x.append(x_k[val_idx])
+        val_y.append(y_k[val_idx])
+    if val_x and sum(len(v) for v in val_x) > 0:
+        return train_clients, DatasetSplit(x=np.concatenate(val_x, axis=0), y=np.concatenate(val_y, axis=0))
+    trailing = client_data[0][0].shape[1:] if client_data else ()
+    return train_clients, DatasetSplit(
+        x=np.zeros((0, *trailing), dtype=np.float32), y=np.zeros((0,), dtype=np.int32)
+    )

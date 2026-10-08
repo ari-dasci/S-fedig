@@ -9,6 +9,18 @@ import optuna
 LOGGER = logging.getLogger(__name__)
 
 
+DEFAULT_STORAGE = "sqlite:///optuna.db"
+
+
+def get_optuna_storage(storage: str | None = None) -> str | None:
+    """Resolve storage URI, defaulting to SQLite optuna.db unless memory requested."""
+    if storage is None:
+        return DEFAULT_STORAGE
+    if storage in ("memory", ":memory:"):
+        return None
+    return storage
+
+
 def configure_logging() -> None:
     logging.basicConfig(
         level=logging.INFO,
@@ -34,14 +46,16 @@ def create_study_with_retry(
     sleep_seconds: float = 1.0,
 ) -> optuna.study.Study:
     """Create or load Optuna study, handling SQLite concurrency locks on cluster nodes."""
+    resolved_storage = get_optuna_storage(storage)
     for attempt in range(1, max_attempts + 1):
         try:
             return optuna.create_study(
                 study_name=study_name,
-                storage=storage,
+                storage=resolved_storage,
                 direction=direction,
                 load_if_exists=True,
             )
+
         except sqlite3.OperationalError as error:
             message = str(error).lower()
             if "locked" not in message or attempt == max_attempts:

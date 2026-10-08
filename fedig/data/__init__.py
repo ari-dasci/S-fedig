@@ -16,8 +16,11 @@ from fedig.data.waterbirds import create_waterbirds_federated, resolve_waterbird
 
 def get_federated_data(
     config: ExperimentConfig,
-) -> tuple[VectorizedClientDataLoader, DatasetSplit]:
-    """Instantiate the federated data loader and test split based on ExperimentConfig."""
+) -> tuple[VectorizedClientDataLoader, DatasetSplit, DatasetSplit]:
+    """Instantiate the federated train loader, validation split and test split.
+
+    Validation is for hyperparameter/round selection; test is only for final reporting.
+    """
     dataset = config.dataset
     batch_size = config.batch_size
     seed = config.seed
@@ -28,6 +31,7 @@ def get_federated_data(
             samples_per_client=config.samples_per_client,
             data_dir=config.data_dir,
             seed=seed,
+            val_fraction=config.val_fraction,
         )
     elif dataset == "prob_colored_mnist":
         return create_prob_colored_mnist(
@@ -38,6 +42,7 @@ def get_federated_data(
             batch_size=batch_size,
             data_dir=config.data_dir,
             seed=seed,
+            val_fraction=config.val_fraction,
         )
     elif dataset == "pacs":
         test_domain = config.test_domain or "sketch"
@@ -49,6 +54,7 @@ def get_federated_data(
             num_clients=config.num_clients,
             data_dir=config.data_dir,
             seed=seed,
+            val_fraction=config.val_fraction,
         )
     elif dataset == "vlcs":
         test_domain = config.test_domain or "VOC2007"
@@ -60,6 +66,7 @@ def get_federated_data(
             num_clients=config.num_clients,
             data_dir=config.data_dir,
             seed=seed,
+            val_fraction=config.val_fraction,
         )
     elif dataset == "waterbirds":
         img_size = config.image_shape[0]
@@ -85,10 +92,14 @@ def get_federated_data(
             )
             for _ in range(K)
         ]
+        val_x = rng.normal(size=(50, H, W, C)).astype(np.float32)
+        val_y = rng.integers(0, C_out, size=(50,)).astype(np.int32)
         test_x = rng.normal(size=(50, H, W, C)).astype(np.float32)
         test_y = rng.integers(0, C_out, size=(50,)).astype(np.int32)
-        return VectorizedClientDataLoader(client_data, batch_size=batch_size, seed=seed), DatasetSplit(
-            x=test_x, y=test_y
+        return (
+            VectorizedClientDataLoader(client_data, batch_size=batch_size, seed=seed),
+            DatasetSplit(x=val_x, y=val_y),
+            DatasetSplit(x=test_x, y=test_y),
         )
     else:
         raise ValueError(f"Unknown dataset: {dataset}")

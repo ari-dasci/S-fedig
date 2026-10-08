@@ -4,6 +4,20 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 
+def get_dataset_metadata(dataset: str) -> tuple[tuple[int, int, int], int]:
+    """Return default (image_shape, num_classes) for a dataset."""
+    if dataset in ("irm_prob_colored_mnist", "prob_colored_mnist"):
+        return (28, 28, 3), 2
+    elif dataset == "pacs":
+        return (64, 64, 3), 7
+    elif dataset == "vlcs":
+        return (64, 64, 3), 5
+    elif dataset == "waterbirds":
+        return (64, 64, 3), 2
+    else:
+        return (28, 28, 3), 2
+
+
 @dataclass
 class ExperimentConfig:
     """General experiment configuration."""
@@ -28,6 +42,13 @@ class ExperimentConfig:
     num_classes: int = 2
     image_shape: tuple[int, int, int] = (28, 28, 3)
 
+    def __post_init__(self) -> None:
+        default_shape, default_classes = get_dataset_metadata(self.dataset)
+        if self.num_classes == 2 and default_classes != 2:
+            self.num_classes = default_classes
+        if self.image_shape == (28, 28, 3) and default_shape != (28, 28, 3):
+            self.image_shape = default_shape
+
     # Federated / Training Loop
     rounds: int = 100
     seed: int = 42
@@ -41,6 +62,7 @@ class ExperimentConfig:
     # Dataset specific parameters
     data_dir: str | None = None
     samples_per_client: int | None = None
+    val_fraction: float = 0.2  # held-out fraction of training data for validation (model selection)
     beta_alpha: float = 8.5
     beta_beta: float = 2.0
 

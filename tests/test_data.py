@@ -45,7 +45,7 @@ def test_colorize_images_vectorized():
 
 
 def test_irm_prob_colored_mnist_loader():
-    train_loader, test_split = create_irm_prob_colored_mnist(batch_size=16, samples_per_client=100, seed=42)
+    train_loader, _val, test_split = create_irm_prob_colored_mnist(batch_size=16, samples_per_client=100, seed=42)
     assert train_loader.num_clients == 2
     batch = train_loader.sample_batch()
     assert batch.x.shape == (2, 16, 28, 28, 3)
@@ -54,7 +54,9 @@ def test_irm_prob_colored_mnist_loader():
 
 
 def test_prob_colored_mnist_loader():
-    train_loader, test_split = create_prob_colored_mnist(num_clients=4, samples_per_client=50, batch_size=8, seed=42)
+    train_loader, _val, test_split = create_prob_colored_mnist(
+        num_clients=4, samples_per_client=50, batch_size=8, seed=42
+    )
     assert train_loader.num_clients == 4
     batch = train_loader.sample_batch()
     assert batch.x.shape == (4, 8, 28, 28, 3)
@@ -63,20 +65,20 @@ def test_prob_colored_mnist_loader():
 
 def test_pacs_and_vlcs_loaders():
     # PACS
-    pacs_loader, pacs_test = create_pacs_federated(test_domain="sketch", image_size=32, batch_size=4)
+    pacs_loader, _val, pacs_test = create_pacs_federated(test_domain="sketch", image_size=32, batch_size=4)
     assert pacs_loader.num_clients == 3
     batch = pacs_loader.sample_batch()
     assert batch.x.shape == (3, 4, 32, 32, 3)
 
     # VLCS
-    vlcs_loader, vlcs_test = create_vlcs_federated(test_domain="VOC2007", image_size=32, batch_size=4)
+    vlcs_loader, _val, vlcs_test = create_vlcs_federated(test_domain="VOC2007", image_size=32, batch_size=4)
     assert vlcs_loader.num_clients == 3
     batch_v = vlcs_loader.sample_batch()
     assert batch_v.x.shape == (3, 4, 32, 32, 3)
 
 
 def test_waterbirds_loader():
-    wb_loader, wb_test = create_waterbirds_federated(num_clients=4, image_size=32, batch_size=4, max_samples=100)
+    wb_loader, _val, wb_test = create_waterbirds_federated(num_clients=4, image_size=32, batch_size=4, max_samples=100)
     assert wb_loader.num_clients == 4
     batch = wb_loader.sample_batch()
     assert batch.x.shape == (4, 4, 32, 32, 3)
@@ -135,7 +137,7 @@ def test_mock_datasets_loaded_by_loaders(tmp_path):
     download_all(data_dir=mock_dir, mock=True)
 
     # Test IRM Colored MNIST with data_dir
-    irm_loader, irm_split = create_irm_prob_colored_mnist(
+    irm_loader, _val, irm_split = create_irm_prob_colored_mnist(
         batch_size=8, samples_per_client=10, data_dir=mock_dir, seed=42
     )
     assert irm_loader.num_clients == 2
@@ -143,7 +145,7 @@ def test_mock_datasets_loaded_by_loaders(tmp_path):
     assert batch.x.shape == (2, 8, 28, 28, 3)
 
     # Test Prob Colored MNIST with data_dir
-    prob_loader, prob_split = create_prob_colored_mnist(
+    prob_loader, _val, prob_split = create_prob_colored_mnist(
         num_clients=3, samples_per_client=10, batch_size=4, data_dir=mock_dir, seed=42
     )
     assert prob_loader.num_clients == 3
@@ -151,7 +153,7 @@ def test_mock_datasets_loaded_by_loaders(tmp_path):
     assert batch.x.shape == (3, 4, 28, 28, 3)
 
     # Test PACS with data_dir (loads real generated JPEG mock images from disk)
-    pacs_loader, pacs_split = create_pacs_federated(
+    pacs_loader, _val, pacs_split = create_pacs_federated(
         test_domain="sketch", image_size=16, batch_size=2, data_dir=mock_dir, seed=42
     )
     assert pacs_loader.num_clients == 3
@@ -159,7 +161,7 @@ def test_mock_datasets_loaded_by_loaders(tmp_path):
     assert batch.x.shape == (3, 2, 16, 16, 3)
 
     # Test VLCS with data_dir
-    vlcs_loader, vlcs_split = create_vlcs_federated(
+    vlcs_loader, _val, vlcs_split = create_vlcs_federated(
         test_domain="VOC2007", image_size=16, batch_size=2, data_dir=mock_dir, seed=42
     )
     assert vlcs_loader.num_clients == 3
@@ -167,7 +169,7 @@ def test_mock_datasets_loaded_by_loaders(tmp_path):
     assert batch.x.shape == (3, 2, 16, 16, 3)
 
     # Test Waterbirds with data_dir
-    wb_loader, wb_split = create_waterbirds_federated(
+    wb_loader, _val, wb_split = create_waterbirds_federated(
         num_clients=2, image_size=16, batch_size=2, data_dir=mock_dir, seed=42
     )
     assert wb_loader.num_clients == 2
@@ -192,7 +194,7 @@ def test_get_federated_data_propagates_data_dir(tmp_path):
             data_dir=mock_dir,
             samples_per_client=10,
         )
-        loader, test_split = get_federated_data(cfg)
+        loader, _val, test_split = get_federated_data(cfg)
         batch = loader.sample_batch()
         assert batch.x.shape[0] == 2
         assert batch.x.shape[1] == 2
@@ -259,7 +261,9 @@ def test_nested_kfold_pacs_and_case_insensitive_vlcs(tmp_path):
     resolved_pacs = resolve_pacs_dir(root)
     assert resolved_pacs is not None
     assert "kfold" in resolved_pacs
-    pacs_loader, pacs_split = create_pacs_federated(test_domain="sketch", image_size=16, batch_size=2, data_dir=root)
+    pacs_loader, _val, pacs_split = create_pacs_federated(
+        test_domain="sketch", image_size=16, batch_size=2, data_dir=root
+    )
     assert pacs_loader.num_clients == 3
 
     # 2. Rename VLCS domains to lowercase
@@ -271,7 +275,9 @@ def test_nested_kfold_pacs_and_case_insensitive_vlcs(tmp_path):
 
     resolved_vlcs = resolve_vlcs_dir(root)
     assert resolved_vlcs is not None
-    vlcs_loader, vlcs_split = create_vlcs_federated(test_domain="VOC2007", image_size=16, batch_size=2, data_dir=root)
+    vlcs_loader, _val, vlcs_split = create_vlcs_federated(
+        test_domain="VOC2007", image_size=16, batch_size=2, data_dir=root
+    )
     assert vlcs_loader.num_clients == 3
 
 

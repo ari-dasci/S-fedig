@@ -142,14 +142,17 @@ def main():
                     else:
                         results = run_federated_training(config, logger=logger)
 
-                    best_acc = results["best_test_acc"]
-                    print(f"  [Seed {s}] Finished: Best Test Acc = {best_acc:.4f}")
+                    best_acc = results["test_acc"]
+                    print(
+                        f"  [Seed {s}] Finished: Val Acc = {results['best_val_acc']:.4f} | "
+                        f"Test Acc @ best val = {best_acc:.4f}"
+                    )
                     summary_records.append(
                         {
                             "method": m,
                             "dataset": d,
                             "seed": s,
-                            "best_test_acc": best_acc,
+                            "test_acc": best_acc,
                         }
                     )
                 except Exception as e:
@@ -162,7 +165,7 @@ def main():
     print(" Evaluation Summary Across Seeds")
     print("============================================================")
     for r in summary_records:
-        print(f"  {r['method']:<10} | {r['dataset']:<25} | Seed {r['seed']} | Acc: {r['best_test_acc']:.4f}")
+        print(f"  {r['method']:<10} | {r['dataset']:<25} | Seed {r['seed']} | Test Acc @ best val: {r['test_acc']:.4f}")
 
 
 if __name__ == "__main__":

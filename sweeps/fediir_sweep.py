@@ -8,7 +8,7 @@ import optuna
 from fedig.config import ExperimentConfig
 from fedig.logging import WandbLogger
 from fedig.training.federated_runner import run_federated_training
-from sweeps.common import build_study_name, create_study_with_retry
+from sweeps.common import DEFAULT_STORAGE, build_study_name, create_study_with_retry
 
 
 def make_objective(
@@ -42,14 +42,36 @@ def make_objective(
             no_log=no_log,
             wandb_group=f"fediir-sweep-{dataset}",
             wandb_name=f"trial_{trial.number}_lr_{learning_rate:.2e}_gamma_{gamma:.2f}",
+            wandb_tags=["sweep", "fediir", dataset, f"trial_{trial.number}"],
         )
 
         logger = WandbLogger(config) if not no_log else None
         try:
             results = run_federated_training(config, logger=logger)
+            val_acc = results["best_val_acc"]
             trial.set_user_attr("best_round", results["best_round"])
             trial.set_user_attr("final_loss", results["final_test_loss"])
-            return results["best_test_acc"]
+            trial.set_user_attr("test_acc_at_best_val", results["test_acc"])
+            if logger is not None:
+                logger.log_summary(
+                    {
+                        "trial/value": val_acc,
+                        "trial/number": trial.number,
+                        "trial/state": "COMPLETE",
+                        **trial.params,
+                    }
+                )
+            return val_acc
+        except Exception as e:
+            if logger is not None:
+                logger.log_summary(
+                    {
+                        "trial/number": trial.number,
+                        "trial/state": "FAIL",
+                        "error": str(e),
+                    }
+                )
+            raise
         finally:
             if logger is not None:
                 logger.finish()
@@ -65,7 +87,7 @@ def run_sweep(
     n_trials: int = 20,
     seed: int = 42,
     data_dir: str | None = None,
-    storage: str | None = None,
+    storage: str | None = DEFAULT_STORAGE,
     no_log: bool = False,
 ) -> optuna.Study:
     """Run FedIIR Optuna sweep."""
@@ -95,7 +117,9 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=50)
     parser.add_argument("--n-trials", type=int, default=20)
     parser.add_argument("--data-dir", type=str, default=None)
-    parser.add_argument("--storage", type=str, default=None)
+    parser.add_argument(
+        "--storage", type=str, default=DEFAULT_STORAGE, help="Optuna storage URI (default: sqlite:///optuna.db)"
+    )
     parser.add_argument("--no-log", action="store_true")
     args = parser.parse_args()
 

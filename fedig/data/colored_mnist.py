@@ -5,7 +5,7 @@ import os
 
 import numpy as np
 
-from fedig.data.base import DatasetSplit, VectorizedClientDataLoader
+from fedig.data.base import DatasetSplit, VectorizedClientDataLoader, holdout_validation
 
 _DEFAULT_SEARCH_PATHS = [
     "./data/MNIST/raw",
@@ -190,7 +190,8 @@ def create_irm_prob_colored_mnist(
     samples_per_client: int | None = None,
     data_dir: str | None = None,
     seed: int = 42,
-) -> tuple[VectorizedClientDataLoader, DatasetSplit]:
+    val_fraction: float = 0.2,
+) -> tuple[VectorizedClientDataLoader, DatasetSplit, DatasetSplit]:
     """Create the classic IRM benchmark Colored MNIST dataset with 2 train environments.
 
     Environment 0: e = 0.2 (delta = 0.8), flip = 0.25
@@ -216,13 +217,14 @@ def create_irm_prob_colored_mnist(
     # Test Env (anti-correlated)
     te_x, te_y = colorize_images_vectorized(test_x, test_y, delta=0.1, label_flip_prob=0.25, seed=seed + 2)
 
+    client_data, val_split = holdout_validation([(c0_x, c0_y), (c1_x, c1_y)], val_fraction, seed)
     train_loader = VectorizedClientDataLoader(
-        client_data=[(c0_x, c0_y), (c1_x, c1_y)],
+        client_data=client_data,
         batch_size=batch_size,
         seed=seed,
     )
     test_split = DatasetSplit(x=te_x, y=te_y)
-    return train_loader, test_split
+    return train_loader, val_split, test_split
 
 
 def create_prob_colored_mnist(
@@ -233,7 +235,8 @@ def create_prob_colored_mnist(
     batch_size: int = 64,
     data_dir: str | None = None,
     seed: int = 42,
-) -> tuple[VectorizedClientDataLoader, DatasetSplit]:
+    val_fraction: float = 0.2,
+) -> tuple[VectorizedClientDataLoader, DatasetSplit, DatasetSplit]:
     """Create multi-client Probabilistic Colored MNIST with Beta-distributed correlation."""
     train_x, train_y, test_x, test_y = load_mnist_raw(data_dir=data_dir)
     rng = np.random.default_rng(seed)
@@ -261,10 +264,11 @@ def create_prob_colored_mnist(
     # Test is anti-correlated (delta=0.1) or uncorrelated (delta=0.5)
     te_x, te_y = colorize_images_vectorized(test_x, test_y, delta=0.1, label_flip_prob=0.25, seed=seed + 999)
 
+    client_data, val_split = holdout_validation(client_data, val_fraction, seed)
     train_loader = VectorizedClientDataLoader(
         client_data=client_data,
         batch_size=batch_size,
         seed=seed,
     )
     test_split = DatasetSplit(x=te_x, y=te_y)
-    return train_loader, test_split
+    return train_loader, val_split, test_split

@@ -33,7 +33,12 @@ def main():
     parser.add_argument("--rounds", type=int, default=50)
     parser.add_argument("--n-trials", type=int, default=20)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--storage", type=str, default=None, help="SQLite DB URI for persistent multi-node sweeps")
+    parser.add_argument(
+        "--storage",
+        type=str,
+        default="sqlite:///optuna.db",
+        help="SQLite DB URI for persistent multi-node sweeps (default: sqlite:///optuna.db)",
+    )
     parser.add_argument("--data-dir", type=str, default=None, help="Root directory for dataset storage")
     parser.add_argument("--no-log", action="store_true")
 

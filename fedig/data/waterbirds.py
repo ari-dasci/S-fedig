@@ -98,6 +98,30 @@ def _resolve_image_file(base_dir: str, rel_filename: str) -> str | None:
     return None
 
 
+def _load_split(base_dir: str, rows: list[dict], image_size: int) -> DatasetSplit:
+    """Preload an evaluation split (validation or test) from metadata rows."""
+    images = []
+    labels = []
+    for r in rows:
+        img_p = _resolve_image_file(base_dir, r["img_filename"])
+        if img_p is None:
+            continue
+        try:
+            with Image.open(img_p) as img:
+                arr = np.asarray(img.convert("RGB").resize((image_size, image_size)), dtype=np.float32) / 255.0
+                arr = (arr - IMAGENET_MEAN) / IMAGENET_STD
+                images.append(arr)
+                labels.append(int(r["y"]))
+        except Exception:
+            continue
+    if len(images) == 0:
+        return DatasetSplit(
+            x=np.zeros((0, image_size, image_size, 3), dtype=np.float32),
+            y=np.zeros((0,), dtype=np.int32),
+        )
+    return DatasetSplit(x=np.asarray(images, dtype=np.float32), y=np.asarray(labels, dtype=np.int32))
+
+
 def partition_waterbirds_indices(
     groups: np.ndarray,
     num_clients: int,
@@ -145,8 +169,10 @@ def create_waterbirds_federated(
     data_dir: str | None = None,
     max_samples: int | None = None,
     seed: int = 42,
-) -> tuple[VectorizedClientDataLoader, DatasetSplit]:
+) -> tuple[VectorizedClientDataLoader, DatasetSplit, DatasetSplit]:
     """Load Waterbirds dataset and partition training split across clients.
+
+    Uses the official splits: 0 = train, 1 = validation (model selection), 2 = test.
 
     Args:
         num_clients: Number of federated clients.
@@ -156,6 +182,9 @@ def create_waterbirds_federated(
         data_dir: Directory containing metadata.csv.
         max_samples: Optional cap on total loaded samples for fast verification.
         seed: Random seed.
+
+    Returns:
+        (train_loader, val_split, test_split)
     """
     resolved_dir = resolve_waterbirds_dir(data_dir)
 
@@ -167,10 +196,17 @@ def create_waterbirds_federated(
             x_syn = rng.normal(size=(n_per_client, image_size, image_size, 3)).astype(np.float32)
             y_syn = rng.integers(0, 2, size=(n_per_client,)).astype(np.int32)
             client_data.append((x_syn, y_syn))
+        n_val = 200
+        x_val = rng.normal(size=(n_val, image_size, image_size, 3)).astype(np.float32)
+        y_val = rng.integers(0, 2, size=(n_val,)).astype(np.int32)
         n_te = 200
         x_te = rng.normal(size=(n_te, image_size, image_size, 3)).astype(np.float32)
         y_te = rng.integers(0, 2, size=(n_te,)).astype(np.int32)
-        return VectorizedClientDataLoader(client_data, batch_size=batch_size, seed=seed), DatasetSplit(x=x_te, y=y_te)
+        return (
+            VectorizedClientDataLoader(client_data, batch_size=batch_size, seed=seed),
+            DatasetSplit(x=x_val, y=y_val),
+            DatasetSplit(x=x_te, y=y_te),
+        )
 
     if resolved_dir is None:
         return _synthetic_fallback()
@@ -178,6 +214,7 @@ def create_waterbirds_federated(
     # Read metadata.csv
     meta_path = os.path.join(resolved_dir, "metadata.csv")
     train_rows = []
+    val_rows = []
     test_rows = []
 
     try:
@@ -187,6 +224,8 @@ def create_waterbirds_federated(
                 split = int(row["split"])
                 if split == 0:
                     train_rows.append(row)
+                elif split == 1:
+                    val_rows.append(row)
                 elif split == 2:
                     test_rows.append(row)
     except Exception:
@@ -194,6 +233,7 @@ def create_waterbirds_federated(
 
     if max_samples is not None:
         train_rows = train_rows[:max_samples]
+        val_rows = val_rows[: max(1, max_samples // 4)]
         test_rows = test_rows[: max(1, max_samples // 4)]
 
     # Preload train images and groups
@@ -240,29 +280,8 @@ def create_waterbirds_federated(
             )
         client_data.append((train_images[idx_k], train_labels[idx_k]))
 
-    # Preload test images
-    test_images = []
-    test_labels = []
-    for r in test_rows:
-        img_p = _resolve_image_file(resolved_dir, r["img_filename"])
-        if img_p is None:
-            continue
-        try:
-            with Image.open(img_p) as img:
-                arr = np.asarray(img.convert("RGB").resize((image_size, image_size)), dtype=np.float32) / 255.0
-                arr = (arr - IMAGENET_MEAN) / IMAGENET_STD
-                test_images.append(arr)
-                test_labels.append(int(r["y"]))
-        except Exception:
-            continue
-
-    if len(test_images) == 0:
-        test_images = np.zeros((0, image_size, image_size, 3), dtype=np.float32)
-        test_labels = np.zeros((0,), dtype=np.int32)
-    else:
-        test_images = np.asarray(test_images, dtype=np.float32)
-        test_labels = np.asarray(test_labels, dtype=np.int32)
+    val_split = _load_split(resolved_dir, val_rows, image_size)
+    test_split = _load_split(resolved_dir, test_rows, image_size)
 
     train_loader = VectorizedClientDataLoader(client_data, batch_size=batch_size, seed=seed)
-    test_split = DatasetSplit(x=test_images, y=test_labels)
-    return train_loader, test_split
+    return train_loader, val_split, test_split

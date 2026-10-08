@@ -62,7 +62,9 @@ def main():
     parser.add_argument("--rounds", type=int, default=50, help="Rounds / epochs per trial")
     parser.add_argument("--n-trials", type=int, default=20, help="Number of Optuna trials per sweep")
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
-    parser.add_argument("--storage", type=str, default=None, help="Optuna storage URI (e.g. sqlite:///sweeps.db)")
+    parser.add_argument(
+        "--storage", type=str, default="sqlite:///optuna.db", help="Optuna storage URI (default: sqlite:///optuna.db)"
+    )
     parser.add_argument("--data-dir", type=str, default=None, help="Root dataset storage directory")
     parser.add_argument("--no-log", action="store_true", help="Disable W&B logging")
 
