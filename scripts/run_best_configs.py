@@ -133,6 +133,8 @@ def main():
                 }
                 # Apply method-specific tuned hyperparameters
                 cfg_kwargs.update(m_params)
+                if m == "vrex":
+                    cfg_kwargs.setdefault("epochs", args.rounds)
                 config = ExperimentConfig(**cfg_kwargs)
 
                 logger = WandbLogger(config) if not config.no_log else None
