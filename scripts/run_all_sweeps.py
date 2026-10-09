@@ -66,6 +66,13 @@ def main():
         "--storage", type=str, default="sqlite:///optuna.db", help="Optuna storage URI (default: sqlite:///optuna.db)"
     )
     parser.add_argument("--data-dir", type=str, default=None, help="Root dataset storage directory")
+    parser.add_argument(
+        "--skew-mode",
+        type=str,
+        default="unidirectional",
+        choices=["unidirectional", "bidirectional", "extreme"],
+        help="Client correlation skew mode for Waterbirds (unidirectional, bidirectional, extreme)",
+    )
     parser.add_argument("--no-log", action="store_true", help="Disable W&B logging")
 
     args = parser.parse_args()
@@ -75,10 +82,11 @@ def main():
 
     print("============================================================")
     print(" FedIG Master Sweep Runner")
-    print(f" Methods:  {methods}")
-    print(f" Datasets: {datasets}")
-    print(f" Model:    {args.model} | Clients: {args.clients} | Rounds: {args.rounds}")
-    print(f" Trials:   {args.n_trials} per sweep")
+    print(f" Methods:   {methods}")
+    print(f" Datasets:  {datasets}")
+    print(f" Skew Mode: {args.skew_mode}")
+    print(f" Model:     {args.model} | Clients: {args.clients} | Rounds: {args.rounds}")
+    print(f" Trials:    {args.n_trials} per sweep")
     print("============================================================")
 
     for d in datasets:
@@ -87,7 +95,7 @@ def main():
                 print(f"Warning: Unknown method '{m}', skipping.")
                 continue
 
-            print(f"\n>>> Starting sweep for method={m}, dataset={d}...")
+            print(f"\n>>> Starting sweep for method={m}, dataset={d} (skew={args.skew_mode})...")
             sweep_fn = SWEEP_DISPATCH[m]
             try:
                 sweep_kwargs = {
@@ -97,6 +105,7 @@ def main():
                     "n_trials": args.n_trials,
                     "seed": args.seed,
                     "data_dir": args.data_dir,
+                    "skew_mode": args.skew_mode,
                     "storage": args.storage,
                     "no_log": args.no_log,
                 }

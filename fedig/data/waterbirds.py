@@ -167,13 +167,33 @@ def partition_waterbirds_indices(
     alpha: float = 8.5,
     beta: float = 2.0,
     seed: int = 42,
+    skew_mode: str = "unidirectional",
 ) -> list[list[int]]:
-    """Partition sample indices across num_clients based on Beta correlation skew."""
+    """Partition sample indices across num_clients based on Beta correlation skew.
+
+    Args:
+        groups: Array of group IDs (0 to 3).
+        num_clients: Number of clients to partition into.
+        alpha, beta: Beta distribution shape parameters.
+        seed: Random seed.
+        skew_mode: Correlation skew diversity mode:
+            - 'unidirectional': all clients sampled from Beta(alpha, beta) (default, delta ~ 0.8)
+            - 'bidirectional': half from Beta(alpha, beta), half from Beta(beta, alpha) (bimodal shift)
+            - 'extreme': all clients sampled from Beta(0.5, 0.5) (U-shaped high diversity)
+    """
     rng = np.random.default_rng(seed)
     client_indices: list[list[int]] = [[] for _ in range(num_clients)]
 
-    # Draw client target correlation strengths from Beta(alpha, beta)
-    deltas = np.array([rng.beta(alpha, beta) for _ in range(num_clients)])
+    # Draw client target correlation strengths according to skew_mode
+    if skew_mode == "bidirectional":
+        half = num_clients // 2
+        deltas = np.zeros(num_clients)
+        deltas[:half] = rng.beta(alpha, beta, size=half)
+        deltas[half:] = rng.beta(beta, alpha, size=num_clients - half)
+    elif skew_mode in ("extreme", "u_shaped"):
+        deltas = rng.beta(0.5, 0.5, size=num_clients)
+    else:
+        deltas = np.array([rng.beta(alpha, beta) for _ in range(num_clients)])
 
     # Group 0: (landbird, land) - majority
     # Group 1: (landbird, water) - minority
@@ -209,6 +229,7 @@ def create_waterbirds_federated(
     max_samples: int | None = None,
     seed: int = 42,
     use_embeddings: bool = True,
+    skew_mode: str = "unidirectional",
 ) -> tuple[VectorizedClientDataLoader, DatasetSplit, DatasetSplit]:
     """Load Waterbirds dataset and partition training split across clients.
 
@@ -257,7 +278,12 @@ def create_waterbirds_federated(
                     test_groups = test_groups[: max(1, max_samples // 4)]
 
                 client_indices = partition_waterbirds_indices(
-                    train_groups, num_clients=num_clients, alpha=alpha, beta=beta, seed=seed
+                    train_groups,
+                    num_clients=num_clients,
+                    alpha=alpha,
+                    beta=beta,
+                    seed=seed,
+                    skew_mode=skew_mode,
                 )
 
                 client_data = []
@@ -360,7 +386,12 @@ def create_waterbirds_federated(
 
     # Partition train across clients
     client_indices = partition_waterbirds_indices(
-        train_groups, num_clients=num_clients, alpha=alpha, beta=beta, seed=seed
+        train_groups,
+        num_clients=num_clients,
+        alpha=alpha,
+        beta=beta,
+        seed=seed,
+        skew_mode=skew_mode,
     )
 
     client_data = []

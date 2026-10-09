@@ -13,3 +13,4 @@ optuna.db
 *.db
 wandb/
 data/
+results/

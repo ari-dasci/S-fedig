@@ -367,3 +367,31 @@ def test_vectorized_client_data_loader_replacement_and_edge_cases():
     batch_zero = loader_zero.sample_batch()
     assert batch_zero.x.shape[0] == 0
     assert batch_zero.y.shape[0] == 0
+
+
+def test_waterbirds_skew_modes():
+    """Verify that partition_waterbirds_indices and create_waterbirds_federated support all skew_modes."""
+    from fedig.data.waterbirds import partition_waterbirds_indices
+
+    # Synthetic groups: 0, 1, 2, 3
+    groups = np.array([0] * 100 + [1] * 20 + [2] * 20 + [3] * 100, dtype=np.int32)
+    for mode in ["unidirectional", "bidirectional", "extreme"]:
+        parts = partition_waterbirds_indices(groups, num_clients=4, seed=42, skew_mode=mode)
+        assert len(parts) == 4
+        # All samples partitioned
+        total_idx = sum(len(p) for p in parts)
+        assert total_idx == len(groups)
+
+    # Test through create_waterbirds_federated
+    for mode in ["unidirectional", "bidirectional", "extreme"]:
+        cfg = ExperimentConfig(
+            dataset="waterbirds",
+            num_clients=4,
+            batch_size=8,
+            skew_mode=mode,
+        )
+        loader, val_split, test_split = get_federated_data(cfg)
+        assert loader.num_clients == 4
+        batch = loader.sample_batch()
+        assert batch.x.shape[0] == 4
+        assert batch.x.shape[1] == 8

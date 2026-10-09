@@ -40,6 +40,13 @@ def main():
         help="SQLite DB URI for persistent multi-node sweeps (default: sqlite:///optuna.db)",
     )
     parser.add_argument("--data-dir", type=str, default=None, help="Root directory for dataset storage")
+    parser.add_argument(
+        "--skew-mode",
+        type=str,
+        default="unidirectional",
+        choices=["unidirectional", "bidirectional", "extreme"],
+        help="Client correlation skew mode (unidirectional, bidirectional, extreme)",
+    )
     parser.add_argument("--no-log", action="store_true")
 
     args = parser.parse_args()
@@ -53,6 +60,7 @@ def main():
             n_trials=args.n_trials,
             seed=args.seed,
             data_dir=args.data_dir,
+            skew_mode=args.skew_mode,
             storage=args.storage,
             no_log=args.no_log,
         )
@@ -65,6 +73,7 @@ def main():
             n_trials=args.n_trials,
             seed=args.seed,
             data_dir=args.data_dir,
+            skew_mode=args.skew_mode,
             storage=args.storage,
             no_log=args.no_log,
         )
@@ -77,6 +86,7 @@ def main():
             n_trials=args.n_trials,
             seed=args.seed,
             data_dir=args.data_dir,
+            skew_mode=args.skew_mode,
             storage=args.storage,
             no_log=args.no_log,
         )
@@ -89,6 +99,7 @@ def main():
             n_trials=args.n_trials,
             seed=args.seed,
             data_dir=args.data_dir,
+            skew_mode=args.skew_mode,
             storage=args.storage,
             no_log=args.no_log,
         )
@@ -101,6 +112,7 @@ def main():
             n_trials=args.n_trials,
             seed=args.seed,
             data_dir=args.data_dir,
+            skew_mode=args.skew_mode,
             storage=args.storage,
             no_log=args.no_log,
         )

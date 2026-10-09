@@ -18,6 +18,7 @@ def make_objective(
     epochs: int = 50,
     seed: int = 42,
     data_dir: str | None = None,
+    skew_mode: str = "unidirectional",
     no_log: bool = False,
     storage: str | None = None,
 ) -> Callable[[optuna.Trial], float]:
@@ -28,6 +29,7 @@ def make_objective(
         learning_rate = trial.suggest_float("learning_rate", 1e-5, 1e-2, log=True)
         variance_weight = trial.suggest_float("variance_weight", 1e-2, 1e2, log=True)
 
+        group_suffix = f"-{skew_mode}" if skew_mode != "unidirectional" else ""
         config = ExperimentConfig(
             method="vrex",
             model=model,  # type: ignore
@@ -36,11 +38,12 @@ def make_objective(
             epochs=epochs,
             seed=seed,
             data_dir=data_dir,
+            skew_mode=skew_mode,
             optimizer=optimizer,
             learning_rate=learning_rate,
             variance_weight=variance_weight,
             no_log=no_log,
-            wandb_group=f"vrex-sweep-{dataset}",
+            wandb_group=f"vrex-sweep-{dataset}{group_suffix}",
             wandb_name=f"trial_{trial.number}_lr_{learning_rate:.2e}_var_{variance_weight:.2f}",
             wandb_tags=["sweep", "vrex", dataset, f"trial_{trial.number}"],
         )
@@ -91,11 +94,12 @@ def run_sweep(
     n_trials: int = 20,
     seed: int = 42,
     data_dir: str | None = None,
+    skew_mode: str = "unidirectional",
     storage: str | None = DEFAULT_STORAGE,
     no_log: bool = False,
 ) -> optuna.Study:
     """Run Centralized V-REx Optuna sweep."""
-    study_name = build_study_name("vrex-centralized", dataset, clients, epochs)
+    study_name = build_study_name("vrex-centralized", dataset, clients, epochs, skew_mode=skew_mode)
     study = create_study_with_retry(study_name=study_name, storage=storage, direction="maximize")
     objective = make_objective(
         dataset=dataset,
@@ -104,6 +108,7 @@ def run_sweep(
         epochs=epochs,
         seed=seed,
         data_dir=data_dir,
+        skew_mode=skew_mode,
         no_log=no_log,
         storage=storage,
     )
@@ -122,6 +127,13 @@ if __name__ == "__main__":
     parser.add_argument("--n-trials", type=int, default=20)
     parser.add_argument("--data-dir", type=str, default=None)
     parser.add_argument(
+        "--skew-mode",
+        type=str,
+        default="unidirectional",
+        choices=["unidirectional", "bidirectional", "extreme"],
+        help="Client correlation skew mode (unidirectional, bidirectional, extreme)",
+    )
+    parser.add_argument(
         "--storage", type=str, default=DEFAULT_STORAGE, help="Optuna storage URI (default: sqlite:///optuna.db)"
     )
     parser.add_argument("--no-log", action="store_true")
@@ -134,6 +146,7 @@ if __name__ == "__main__":
         epochs=args.epochs,
         n_trials=args.n_trials,
         data_dir=args.data_dir,
+        skew_mode=args.skew_mode,
         storage=args.storage,
         no_log=args.no_log,
     )

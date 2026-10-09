@@ -33,8 +33,11 @@ def build_study_name(
     dataset: str,
     clients: int,
     rounds: int,
+    skew_mode: str = "unidirectional",
 ) -> str:
     """Standardized Optuna study naming convention."""
+    if skew_mode and skew_mode != "unidirectional":
+        return f"{method_name}-sweep-{dataset}-{skew_mode}-c{clients}-r{rounds}"
     return f"{method_name}-sweep-{dataset}-c{clients}-r{rounds}"
 
 

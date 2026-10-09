@@ -78,6 +78,7 @@ def get_federated_data(
             beta=config.beta_beta,
             data_dir=config.data_dir,
             seed=seed,
+            skew_mode=config.skew_mode,
         )
     elif dataset == "synthetic":
         rng = np.random.default_rng(seed)

@@ -84,6 +84,13 @@ def main():
     parser.add_argument("--clients", type=int, default=3, help="Number of clients")
     parser.add_argument("--rounds", type=int, default=200, help="Communication rounds / epochs")
     parser.add_argument("--batch-size", type=int, default=64, help="Batch size")
+    parser.add_argument(
+        "--skew-mode",
+        type=str,
+        default="unidirectional",
+        choices=["unidirectional", "bidirectional", "extreme"],
+        help="Client correlation skew mode for Waterbirds (unidirectional, bidirectional, extreme)",
+    )
     parser.add_argument("--data-dir", type=str, default=None, help="Root dataset storage directory")
     parser.add_argument("--wandb-project", type=str, default="fedig-best-configs", help="W&B project name")
     parser.add_argument("--no-log", action="store_true", help="Disable W&B logging")
@@ -125,6 +132,7 @@ def main():
                     "batch_size": args.batch_size,
                     "seed": s,
                     "data_dir": args.data_dir,
+                    "skew_mode": args.skew_mode,
                     "no_log": args.no_log,
                     "wandb_project": args.wandb_project,
                     "wandb_group": f"{m}_{d}_{args.model}",
@@ -133,8 +141,9 @@ def main():
                 }
                 # Apply method-specific tuned hyperparameters
                 cfg_kwargs.update(m_params)
+                cfg_kwargs["rounds"] = args.rounds
                 if m == "vrex":
-                    cfg_kwargs.setdefault("epochs", args.rounds)
+                    cfg_kwargs["epochs"] = args.rounds
                 config = ExperimentConfig(**cfg_kwargs)
 
                 logger = WandbLogger(config) if not config.no_log else None

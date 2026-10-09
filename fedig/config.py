@@ -65,6 +65,7 @@ class ExperimentConfig:
     val_fraction: float = 0.2  # held-out fraction of training data for validation (model selection)
     beta_alpha: float = 8.5
     beta_beta: float = 2.0
+    skew_mode: Literal["unidirectional", "bidirectional", "extreme"] = "unidirectional"
 
     # Logging (Weights & Biases only)
     no_log: bool = False

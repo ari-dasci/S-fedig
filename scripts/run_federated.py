@@ -33,6 +33,13 @@ def main():
         default=None,
         help="Root directory for datasets (defaults to DATA_DIR env or ./data)",
     )
+    parser.add_argument(
+        "--skew-mode",
+        type=str,
+        default="unidirectional",
+        choices=["unidirectional", "bidirectional", "extreme"],
+        help="Client correlation skew mode for Waterbirds (unidirectional, bidirectional, extreme)",
+    )
     parser.add_argument("--optimizer", type=str, default="adam", choices=["adam", "sgd"])
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=0.0)
@@ -86,6 +93,7 @@ def main():
         eval_every=args.eval_every,
         seed=args.seed,
         data_dir=args.data_dir,
+        skew_mode=args.skew_mode,
         optimizer=args.optimizer,
         learning_rate=args.lr,
         weight_decay=args.weight_decay,

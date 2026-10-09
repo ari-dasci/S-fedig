@@ -73,3 +73,20 @@ def test_sweep_creates_sqlite_db(tmp_path):
     assert len(study.trials) == 1
     assert study.best_trial.value is not None
     assert "trial/value" not in study.best_trial.params  # params are suggested params
+
+
+def test_build_study_name_skew_mode():
+    """Verify build_study_name handles default and custom skew_modes."""
+    assert build_study_name("fedig", "waterbirds", 15, 300) == "fedig-sweep-waterbirds-c15-r300"
+    assert (
+        build_study_name("fedig", "waterbirds", 15, 300, skew_mode="unidirectional")
+        == "fedig-sweep-waterbirds-c15-r300"
+    )
+    assert (
+        build_study_name("fedig", "waterbirds", 15, 300, skew_mode="extreme")
+        == "fedig-sweep-waterbirds-extreme-c15-r300"
+    )
+    assert (
+        build_study_name("fedig", "waterbirds", 15, 300, skew_mode="bidirectional")
+        == "fedig-sweep-waterbirds-bidirectional-c15-r300"
+    )
