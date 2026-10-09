@@ -5,6 +5,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import optax
 from flax import nnx
 
@@ -28,29 +29,65 @@ def evaluate_model(
     x: jnp.ndarray,
     y: jnp.ndarray,
     num_classes: int,
+    groups: np.ndarray | None = None,
     batch_size: int = 256,
-) -> tuple[float, float]:
-    """Evaluate model on dataset (x, y) in minibatches to avoid OOM."""
+    return_groups: bool = False,
+) -> tuple[float, float] | tuple[float, float, float | None, dict[int, float]]:
+    """Evaluate model on dataset (x, y) in minibatches to avoid OOM.
+
+    Args:
+        graphdef: Model graph structure.
+        params: Model parameters.
+        x: Input array (images or embeddings).
+        y: Ground truth labels.
+        num_classes: Number of classes.
+        groups: Optional group array (for worst-group accuracy).
+        batch_size: Evaluation batch size.
+        return_groups: If True, returns (loss, acc, wga, group_accs).
+            If False, returns (loss, acc) for backward compatibility.
+    """
     m = nnx.merge(graphdef, params)
     n_samples = x.shape[0]
 
     total_loss = 0.0
     total_acc = 0.0
-    n_batches = 0
+    all_preds = []
 
     for i in range(0, n_samples, batch_size):
         xb = x[i : i + batch_size]
         yb = y[i : i + batch_size]
         logits = m(xb)
         loss = cross_entropy_loss(logits, yb, num_classes)
-        acc = compute_accuracy(logits, yb)
+        preds = jnp.argmax(logits, axis=-1)
+        acc = jnp.mean(preds == yb)
 
         total_loss += float(loss) * len(xb)
         total_acc += float(acc) * len(xb)
-        n_batches += 1
+        if groups is not None:
+            all_preds.append(np.asarray(preds))
 
     denom = max(n_samples, 1)
-    return total_loss / denom, total_acc / denom
+    avg_loss = total_loss / denom
+    avg_acc = total_acc / denom
+
+    if not return_groups:
+        return avg_loss, avg_acc
+
+    wga = None
+    group_accs = {}
+    if groups is not None and len(all_preds) > 0:
+        flat_preds = np.concatenate(all_preds, axis=0)
+        y_np = np.asarray(y)
+        groups_np = np.asarray(groups)
+        unique_groups = np.unique(groups_np)
+        for g in unique_groups:
+            mask = groups_np == g
+            if np.sum(mask) > 0:
+                group_accs[int(g)] = float(np.mean(flat_preds[mask] == y_np[mask]))
+        if len(group_accs) > 0:
+            wga = float(min(group_accs.values()))
+
+    return avg_loss, avg_acc, wga, group_accs
 
 
 class BaseFederatedMethod(ABC):

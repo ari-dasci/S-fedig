@@ -52,20 +52,24 @@ def make_objective(
         logger = WandbLogger(config) if not no_log else None
         try:
             results = run_federated_training(config, logger=logger)
-            val_acc = results["best_val_acc"]
+            obj_val = results["best_val_wga"] if results.get("best_val_wga") is not None else results["best_val_acc"]
             trial.set_user_attr("best_round", results["best_round"])
             trial.set_user_attr("final_loss", results["final_test_loss"])
             trial.set_user_attr("test_acc_at_best_val", results["test_acc"])
+            if results.get("test_wga") is not None:
+                trial.set_user_attr("test_wga_at_best_val", results["test_wga"])
+            if results.get("best_val_wga") is not None:
+                trial.set_user_attr("best_val_wga", results["best_val_wga"])
             if logger is not None:
                 logger.log_summary(
                     {
-                        "trial/value": val_acc,
+                        "trial/value": obj_val,
                         "trial/number": trial.number,
                         "trial/state": "COMPLETE",
                         **trial.params,
                     }
                 )
-            return val_acc
+            return obj_val
         except Exception as e:
             if logger is not None:
                 logger.log_summary(

@@ -18,8 +18,9 @@ class FederatedBatch:
 class DatasetSplit:
     """An in-memory dataset split (e.g. test or validation)."""
 
-    x: np.ndarray  # Shape: (N, H, W, C)
+    x: np.ndarray  # Shape: (N, H, W, C) or (N, D)
     y: np.ndarray  # Shape: (N,)
+    groups: np.ndarray | None = None  # Shape: (N,) optional group IDs
 
     def to_jax(self) -> tuple[jnp.ndarray, jnp.ndarray]:
         return jnp.asarray(self.x), jnp.asarray(self.y)

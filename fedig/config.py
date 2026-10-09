@@ -24,7 +24,7 @@ class ExperimentConfig:
 
     # Method & Model
     method: Literal["fedig", "fedavg", "fedsr", "fediir", "vrex"] = "fedig"
-    model: Literal["simple_cnn", "resnet18"] = "simple_cnn"
+    model: Literal["simple_cnn", "resnet18", "mlp"] = "simple_cnn"
 
     # Dataset & Partitioning
     dataset: Literal[

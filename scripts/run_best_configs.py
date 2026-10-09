@@ -145,9 +145,13 @@ def main():
                         results = run_federated_training(config, logger=logger)
 
                     best_acc = results["test_acc"]
+                    test_wga = results.get("test_wga")
+                    wga_str = f" | Test WGA = {test_wga:.4f}" if test_wga is not None else ""
+                    val_wga = results.get("best_val_wga")
+                    val_wga_str = f" (Val WGA = {val_wga:.4f})" if val_wga is not None else ""
                     print(
-                        f"  [Seed {s}] Finished: Val Acc = {results['best_val_acc']:.4f} | "
-                        f"Test Acc @ best val = {best_acc:.4f}"
+                        f"  [Seed {s}] Finished: Val Acc = {results['best_val_acc']:.4f}{val_wga_str} | "
+                        f"Test Acc @ best val = {best_acc:.4f}{wga_str}"
                     )
                     summary_records.append(
                         {
@@ -155,6 +159,7 @@ def main():
                             "dataset": d,
                             "seed": s,
                             "test_acc": best_acc,
+                            "test_wga": test_wga,
                         }
                     )
                 except Exception as e:
@@ -167,7 +172,8 @@ def main():
     print(" Evaluation Summary Across Seeds")
     print("============================================================")
     for r in summary_records:
-        print(f"  {r['method']:<10} | {r['dataset']:<25} | Seed {r['seed']} | Test Acc @ best val: {r['test_acc']:.4f}")
+        wga_str = f" | Test WGA: {r['test_wga']:.4f}" if r.get("test_wga") is not None else ""
+        print(f"  {r['method']:<10} | {r['dataset']:<25} | Seed {r['seed']} | Test Acc: {r['test_acc']:.4f}{wga_str}")
 
 
 if __name__ == "__main__":

@@ -78,10 +78,21 @@ def test_pacs_and_vlcs_loaders():
 
 
 def test_waterbirds_loader():
-    wb_loader, _val, wb_test = create_waterbirds_federated(num_clients=4, image_size=32, batch_size=4, max_samples=100)
+    # Test raw image loading
+    wb_loader, _val, wb_test = create_waterbirds_federated(
+        num_clients=4, image_size=32, batch_size=4, max_samples=100, use_embeddings=False
+    )
     assert wb_loader.num_clients == 4
     batch = wb_loader.sample_batch()
     assert batch.x.shape == (4, 4, 32, 32, 3)
+
+    # Test pre-extracted embeddings loading
+    wb_loader_emb, _val_emb, wb_test_emb = create_waterbirds_federated(
+        num_clients=4, batch_size=4, max_samples=100, use_embeddings=True
+    )
+    assert wb_loader_emb.num_clients == 4
+    batch_emb = wb_loader_emb.sample_batch()
+    assert batch_emb.x.shape == (4, 4, 2048)
 
 
 def test_resolve_dataset_dirs(tmp_path, monkeypatch):

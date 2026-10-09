@@ -44,9 +44,16 @@ def run_federated_training(
 
     # 3. Model construction
     is_fedsr = config.method == "fedsr"
-    in_channels = config.image_shape[-1]
+    is_feature_input = (val_split.x.ndim == 2) if has_val else (test_split.x.ndim == 2)
+    if is_feature_input:
+        in_channels = val_split.x.shape[-1] if has_val else test_split.x.shape[-1]
+        model_name = "mlp"
+    else:
+        in_channels = config.image_shape[-1]
+        model_name = config.model
+
     model = create_model(
-        model_name=config.model,
+        model_name=model_name,
         num_classes=config.num_classes,
         in_channels=in_channels,
         is_fedsr=is_fedsr,
@@ -114,10 +121,14 @@ def run_federated_training(
     step_round_jit = jax.jit(method.step_round)
 
     best_val_acc = -1.0
+    best_val_wga = -1.0
     test_acc_at_best_val = -1.0
+    test_wga_at_best_val = -1.0
     test_loss_at_best_val = float("inf")
     final_val_acc = -1.0
+    final_val_wga = -1.0
     final_test_acc = -1.0
+    final_test_wga = -1.0
     final_test_loss = float("inf")
     best_round = -1
 
@@ -142,32 +153,47 @@ def run_federated_training(
 
         is_eval_round = (r % config.eval_every == 0) or (r == config.rounds)
         if is_eval_round:
-            test_loss, test_acc = evaluate_model(
+            test_loss, test_acc, test_wga, test_group_accs = evaluate_model(
                 method.graphdef,
                 params,
                 test_x,
                 test_y,
                 config.num_classes,
+                groups=test_split.groups,
                 batch_size=config.eval_batch_size,
+                return_groups=True,
             )
             if has_val:
-                val_loss, val_acc = evaluate_model(
+                val_loss, val_acc, val_wga, val_group_accs = evaluate_model(
                     method.graphdef,
                     params,
                     val_x,
                     val_y,
                     config.num_classes,
+                    groups=val_split.groups,
                     batch_size=config.eval_batch_size,
+                    return_groups=True,
                 )
             else:
-                val_loss, val_acc = test_loss, test_acc
+                val_loss, val_acc, val_wga, val_group_accs = test_loss, test_acc, test_wga, test_group_accs
+
             final_val_acc = val_acc
+            final_val_wga = val_wga if val_wga is not None else -1.0
             final_test_acc = test_acc
+            final_test_wga = test_wga if test_wga is not None else -1.0
             final_test_loss = test_loss
-            # Round selection uses validation accuracy only; test accuracy is recorded alongside.
-            if val_acc > best_val_acc:
+
+            # Model selection: use validation WGA when groups exist (following Sagawa et al.); otherwise overall val acc
+            if val_wga is not None:
+                is_better = val_wga > best_val_wga
+            else:
+                is_better = val_acc > best_val_acc
+
+            if is_better:
                 best_val_acc = val_acc
+                best_val_wga = val_wga if val_wga is not None else -1.0
                 test_acc_at_best_val = test_acc
+                test_wga_at_best_val = test_wga if test_wga is not None else -1.0
                 test_loss_at_best_val = test_loss
                 best_round = r
 
@@ -177,6 +203,20 @@ def run_federated_training(
             log_payload[f"{config.method}/Test/Loss"] = test_loss
             log_payload[f"{config.method}/Test/Accuracy"] = test_acc
             log_payload[f"{config.method}/Test/AccuracyAtBestVal"] = test_acc_at_best_val
+
+            # Group metrics logging
+            if val_wga is not None:
+                log_payload[f"{config.method}/Val/WGA"] = val_wga
+                log_payload["val/wga"] = val_wga
+                log_payload["val/best_wga"] = best_val_wga
+            if test_wga is not None:
+                log_payload[f"{config.method}/Test/WGA"] = test_wga
+                log_payload["test/wga"] = test_wga
+                log_payload["test/wga_at_best_val"] = test_wga_at_best_val
+            for g_id, g_acc in val_group_accs.items():
+                log_payload[f"val/group_{g_id}_acc"] = g_acc
+            for g_id, g_acc in test_group_accs.items():
+                log_payload[f"test/group_{g_id}_acc"] = g_acc
 
             # Generic / standardized evaluation metrics across all algorithms
             log_payload["test/loss"] = test_loss
@@ -192,33 +232,41 @@ def run_federated_training(
 
     results = {
         "best_val_acc": best_val_acc,
+        "best_val_wga": best_val_wga if best_val_wga >= 0 else None,
         "best_test_acc": test_acc_at_best_val,
         "test_acc": test_acc_at_best_val,
+        "test_wga": test_wga_at_best_val if test_wga_at_best_val >= 0 else None,
         "test_loss": test_loss_at_best_val,
         "final_val_acc": final_val_acc,
+        "final_val_wga": final_val_wga if final_val_wga >= 0 else None,
         "final_test_acc": final_test_acc,
+        "final_test_wga": final_test_wga if final_test_wga >= 0 else None,
         "final_test_loss": final_test_loss,
         "best_round": best_round,
         "rounds": config.rounds,
     }
 
     if logger is not None:
-        logger.log_summary(
-            {
-                "best_val_acc": best_val_acc,
-                "final_val_acc": final_val_acc,
-                "final_test_acc": final_test_acc,
-                "final_test_loss": final_test_loss,
-                "best_round": best_round,
-                "val_acc": best_val_acc,
-                "test_acc": test_acc_at_best_val,
-                "test_loss": test_loss_at_best_val,
-                "accuracy": test_acc_at_best_val,
-                "loss": test_loss_at_best_val,
-                f"{config.method}/best_val_acc": best_val_acc,
-                f"{config.method}/test_acc_at_best_val": test_acc_at_best_val,
-                f"{config.method}/final_test_loss": final_test_loss,
-            }
-        )
+        summary_dict = {
+            "best_val_acc": best_val_acc,
+            "final_val_acc": final_val_acc,
+            "final_test_acc": final_test_acc,
+            "final_test_loss": final_test_loss,
+            "best_round": best_round,
+            "val_acc": best_val_acc,
+            "test_acc": test_acc_at_best_val,
+            "test_loss": test_loss_at_best_val,
+            "accuracy": test_acc_at_best_val,
+            "loss": test_loss_at_best_val,
+            f"{config.method}/best_val_acc": best_val_acc,
+            f"{config.method}/test_acc_at_best_val": test_acc_at_best_val,
+            f"{config.method}/final_test_loss": final_test_loss,
+        }
+        if best_val_wga >= 0:
+            summary_dict["best_val_wga"] = best_val_wga
+            summary_dict["test_wga_at_best_val"] = test_wga_at_best_val
+            summary_dict[f"{config.method}/best_val_wga"] = best_val_wga
+            summary_dict[f"{config.method}/test_wga_at_best_val"] = test_wga_at_best_val
+        logger.log_summary(summary_dict)
 
     return results
