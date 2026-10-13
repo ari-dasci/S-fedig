@@ -10,7 +10,14 @@ from fedig.data.base import (
     FederatedClientDataSource,
     VectorizedClientDataLoader,
 )
-from fedig.data.camelyon17 import create_camelyon17_federated, resolve_camelyon17_dir
+from fedig.data.camelyon17 import (
+    Camelyon17ParquetSource,
+    LazyJaxParquetArray,
+    LazyParquetArray,
+    LazyParquetDatasetSplit,
+    create_camelyon17_federated,
+    resolve_camelyon17_dir,
+)
 from fedig.data.colored_mnist import (
     create_irm_prob_colored_mnist,
     create_prob_colored_mnist,
@@ -155,10 +162,14 @@ def get_federated_data(
 
 
 __all__ = [
+    "Camelyon17ParquetSource",
     "ClientSliceDataSource",
     "DatasetSplit",
     "FederatedBatch",
     "FederatedClientDataSource",
+    "LazyJaxParquetArray",
+    "LazyParquetArray",
+    "LazyParquetDatasetSplit",
     "VectorizedClientDataLoader",
     "create_camelyon17_federated",
     "create_irm_prob_colored_mnist",

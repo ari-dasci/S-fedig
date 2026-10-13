@@ -26,11 +26,14 @@ class FederatedBatch:
 class DatasetSplit:
     """An in-memory dataset split (e.g. test or validation)."""
 
-    x: np.ndarray  # Shape: (N, H, W, C) or (N, D)
+    x: Any  # Shape: (N, H, W, C) or (N, D)
     y: np.ndarray  # Shape: (N,)
     groups: np.ndarray | None = None  # Shape: (N,) optional group IDs
+    source: Any = None  # Optional underlying DataSource if streaming/lazy
 
-    def to_jax(self) -> tuple[jnp.ndarray, jnp.ndarray]:
+    def to_jax(self) -> tuple[Any, jnp.ndarray]:
+        if hasattr(self.x, "to_jax"):
+            return self.x.to_jax(), jnp.asarray(self.y)
         return jnp.asarray(self.x), jnp.asarray(self.y)
 
 
@@ -78,7 +81,7 @@ class FederatedClientDataSource(grain.sources.RandomAccessDataSource):
 
     def __init__(
         self,
-        client_data: list[tuple[np.ndarray, np.ndarray]],
+        client_data: Sequence[tuple[np.ndarray, np.ndarray] | grain.sources.RandomAccessDataSource],
         batch_size: int = 64,
         seed: int = 42,
     ):
@@ -86,14 +89,33 @@ class FederatedClientDataSource(grain.sources.RandomAccessDataSource):
         self.batch_size = batch_size
         self.seed = seed
 
-        self.client_x: list[np.ndarray] = []
-        self.client_y: list[np.ndarray] = []
+        self.client_x: list[Any] = []
+        self.client_y: list[Any] = []
         self.client_sizes: list[int] = []
+        self.client_sources: list[grain.sources.RandomAccessDataSource] = []
 
-        for x_k, y_k in client_data:
-            self.client_x.append(np.asarray(x_k, dtype=np.float32))
-            self.client_y.append(np.asarray(y_k, dtype=np.int32))
-            self.client_sizes.append(len(x_k))
+        all_in_memory = True
+        for item in client_data:
+            if isinstance(item, tuple) and len(item) == 2:
+                x_k, y_k = item
+                arr_x = np.asarray(x_k, dtype=np.float32)
+                arr_y = np.asarray(y_k, dtype=np.int32)
+                self.client_x.append(arr_x)
+                self.client_y.append(arr_y)
+                self.client_sizes.append(len(arr_x))
+                self.client_sources.append(ClientSliceDataSource(arr_x, arr_y))
+            elif isinstance(item, grain.sources.RandomAccessDataSource) or hasattr(item, "__len__"):
+                all_in_memory = False
+                self.client_sources.append(item)
+                self.client_sizes.append(len(item))
+                if hasattr(item, "x") and hasattr(item, "y"):
+                    self.client_x.append(item.x)
+                    self.client_y.append(item.y)
+                else:
+                    self.client_x.append(None)
+                    self.client_y.append(None)
+            else:
+                raise TypeError(f"Unsupported client data item: {type(item)}")
 
         if self.num_clients > 0 and any(s == 0 for s in self.client_sizes):
             empty_clients = [i for i, s in enumerate(self.client_sizes) if s == 0]
@@ -103,7 +125,7 @@ class FederatedClientDataSource(grain.sources.RandomAccessDataSource):
             )
 
         self.is_uniform_length = len(set(self.client_sizes)) == 1
-        if self.is_uniform_length and self.num_clients > 0:
+        if all_in_memory and self.is_uniform_length and self.num_clients > 0:
             self.stacked_x = np.stack(self.client_x, axis=0)  # (K, N, ...)
             self.stacked_y = np.stack(self.client_y, axis=0)  # (K, N)
         else:
@@ -150,8 +172,18 @@ class FederatedClientDataSource(grain.sources.RandomAccessDataSource):
                 N_k = self.client_sizes[k]
                 replace = N_k < self.batch_size
                 sub_idx = rng.choice(N_k, size=self.batch_size, replace=replace)
-                bx_list.append(self.client_x[k][sub_idx])
-                by_list.append(self.client_y[k][sub_idx])
+                src = self.client_sources[k]
+                if hasattr(src, "get_batch"):
+                    bx, by = src.get_batch(sub_idx)
+                elif hasattr(src, "x") and hasattr(src, "y") and src.x is not None and isinstance(src.x, np.ndarray):
+                    bx = src.x[sub_idx]
+                    by = src.y[sub_idx]
+                else:
+                    items = [src[i] for i in sub_idx]
+                    bx = np.stack([item["x"] for item in items], axis=0)
+                    by = np.stack([item["y"] for item in items], axis=0)
+                bx_list.append(bx)
+                by_list.append(by)
             batch_x = np.stack(bx_list, axis=0)
             batch_y = np.stack(by_list, axis=0)
 
@@ -282,13 +314,13 @@ class VectorizedClientDataLoader:
         """Return the logical number of batches in one federated epoch."""
         return self._grain_source.epoch_batches
 
-    def get_client_source(self, client_id: int) -> ClientSliceDataSource:
+    def get_client_source(self, client_id: int) -> grain.sources.RandomAccessDataSource:
         """Return a Grain RandomAccessDataSource for a single client."""
         if client_id < 0:
             client_id = client_id + self.num_clients
         if not (0 <= client_id < self.num_clients):
             raise IndexError(f"Client index {client_id} out of bounds (total clients: {self.num_clients})")
-        return ClientSliceDataSource(self.client_x[client_id], self.client_y[client_id])
+        return self._grain_source.client_sources[client_id]
 
     def get_client_dataset(
         self,
@@ -332,7 +364,11 @@ class VectorizedClientDataLoader:
     def sample_batch(self) -> FederatedBatch:
         """Sample a batch of size `batch_size` from all clients simultaneously using Grain."""
         if self.num_clients == 0:
-            trailing_shape = self.client_x[0].shape[1:] if self.client_x else ()
+            trailing_shape = (
+                self.client_x[0].shape[1:]
+                if (self.client_x and self.client_x[0] is not None and hasattr(self.client_x[0], "shape"))
+                else ()
+            )
             return FederatedBatch(
                 x=jnp.empty((0, self.batch_size, *trailing_shape), dtype=jnp.float32),
                 y=jnp.empty((0, self.batch_size), dtype=jnp.int32),
@@ -379,29 +415,50 @@ class VectorizedClientDataLoader:
 
 
 def holdout_validation(
-    client_data: list[tuple[np.ndarray, np.ndarray]],
+    client_data: list[Any],
     val_fraction: float = 0.2,
     seed: int = 42,
-) -> tuple[list[tuple[np.ndarray, np.ndarray]], DatasetSplit]:
+) -> tuple[list[Any], DatasetSplit]:
     """Hold out a fraction of every training client's data as a pooled validation split.
 
     The validation set is drawn only from training-domain data, so hyperparameter
     selection and early stopping never touch the test split.
     """
     rng = np.random.default_rng(seed + 12345)
-    train_clients: list[tuple[np.ndarray, np.ndarray]] = []
-    val_x: list[np.ndarray] = []
-    val_y: list[np.ndarray] = []
-    for x_k, y_k in client_data:
-        n = len(x_k)
-        n_val = int(round(n * val_fraction)) if n > 1 else 0
-        n_val = min(max(n_val, 0), max(n - 1, 0))
-        perm = rng.permutation(n)
-        val_idx, tr_idx = perm[:n_val], perm[n_val:]
-        train_clients.append((x_k[tr_idx], y_k[tr_idx]))
-        val_x.append(x_k[val_idx])
-        val_y.append(y_k[val_idx])
-    if val_x and sum(len(v) for v in val_x) > 0:
+    train_clients: list[Any] = []
+    val_x: list[Any] = []
+    val_y: list[Any] = []
+    for item in client_data:
+        if isinstance(item, tuple) and len(item) == 2:
+            x_k, y_k = item
+            n = len(x_k)
+            n_val = int(round(n * val_fraction)) if n > 1 else 0
+            n_val = min(max(n_val, 0), max(n - 1, 0))
+            perm = rng.permutation(n)
+            val_idx, tr_idx = perm[:n_val], perm[n_val:]
+            train_clients.append((x_k[tr_idx], y_k[tr_idx]))
+            val_x.append(x_k[val_idx])
+            val_y.append(y_k[val_idx])
+        elif hasattr(item, "subset") and hasattr(item, "labels"):
+            n = len(item)
+            n_val = int(round(n * val_fraction)) if n > 1 else 0
+            n_val = min(max(n_val, 0), max(n - 1, 0))
+            perm = rng.permutation(n)
+            val_idx, tr_idx = perm[:n_val], perm[n_val:]
+            train_clients.append(item.subset(tr_idx))
+            if len(val_idx) > 0:
+                val_x.append(item.subset(val_idx))
+                val_y.append(item.labels[val_idx])
+
+    if val_x and any(isinstance(v, np.ndarray) for v in val_x):
         return train_clients, DatasetSplit(x=np.concatenate(val_x, axis=0), y=np.concatenate(val_y, axis=0))
-    trailing = client_data[0][0].shape[1:] if client_data else ()
+    elif val_x and hasattr(val_x[0], "concatenate"):
+        combined = val_x[0].concatenate(val_x)
+        return train_clients, DatasetSplit(
+            x=combined.x,
+            y=combined.labels,
+            groups=getattr(combined, "slides", getattr(combined, "groups", None)),
+            source=combined,
+        )
+    trailing = client_data[0][0].shape[1:] if (client_data and isinstance(client_data[0], tuple)) else ()
     return train_clients, DatasetSplit(x=np.zeros((0, *trailing), dtype=np.float32), y=np.zeros((0,), dtype=np.int32))

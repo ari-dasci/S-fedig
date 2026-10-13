@@ -2,6 +2,7 @@
 
 import os
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -646,4 +647,372 @@ def test_grain_edge_cases_and_error_handling():
     batch = next(iter(dl))
     assert np.all(batch["y"] == 10)
     op_loader.close()
+    loader.close()
+
+
+def test_camelyon17_streaming_parquet_details():
+    """Verify detailed behavior of Camelyon17 streaming loader, LazyParquetArray, and LazyJaxParquetArray."""
+    from fedig.data.camelyon17 import (
+        Camelyon17ParquetSource,
+        LazyJaxParquetArray,
+        LazyParquetDatasetSplit,
+    )
+
+    cam_loader, val_split, test_split = create_camelyon17_federated(
+        image_size=32, batch_size=4, max_samples_per_client=10, max_samples_eval=15, seed=123
+    )
+    assert cam_loader.num_clients == 3
+    # Check that each client source is a Camelyon17ParquetSource
+    for k in range(3):
+        src = cam_loader.get_client_source(k)
+        assert isinstance(src, Camelyon17ParquetSource)
+        assert len(src) == 10
+        item = src[0]
+        assert item["x"].shape == (32, 32, 3)
+        assert isinstance(item["y"], (int, np.integer))
+
+    # Check batch sampling
+    batch = cam_loader.sample_batch()
+    assert batch.x.shape == (3, 4, 32, 32, 3)
+    assert batch.y.shape == (3, 4)
+
+    # Check val_split and test_split
+    assert isinstance(val_split, LazyParquetDatasetSplit)
+    assert isinstance(test_split, LazyParquetDatasetSplit)
+    assert len(val_split.x) == 15
+    assert len(test_split.x) == 15
+    assert val_split.x.shape == (15, 32, 32, 3)
+    assert val_split.x.ndim == 4
+    assert val_split.x.dtype == np.float32
+
+    # Test lazy indexing and slicing
+    single_img = val_split.x[0]
+    assert single_img.shape == (32, 32, 3)
+    assert isinstance(single_img, np.ndarray)
+    slice_img = val_split.x[0:3]
+    assert slice_img.shape == (3, 32, 32, 3)
+    assert isinstance(slice_img, np.ndarray)
+
+    # Test to_jax
+    val_x_jax, val_y_jax = val_split.to_jax()
+    assert isinstance(val_x_jax, LazyJaxParquetArray)
+    assert val_x_jax.shape == (15, 32, 32, 3)
+    assert val_x_jax.ndim == 4
+    jax_slice = val_x_jax[0:2]
+    assert jax_slice.shape == (2, 32, 32, 3)
+
+    cam_loader.close()
+
+
+def test_camelyon17_parquet_subpartitioning_and_holdout():
+    """Verify client sub-partitioning (num_clients > 3) and holdout validation with streaming parquet."""
+    # Test sub-partitioning
+    loader_6, val_split, test_split = create_camelyon17_federated(
+        image_size=32, batch_size=2, num_clients=6, max_samples_per_client=20, seed=42
+    )
+    assert loader_6.num_clients == 6
+    b6 = loader_6.sample_batch()
+    assert b6.x.shape == (6, 2, 32, 32, 3)
+    assert b6.y.shape == (6, 2)
+    loader_6.close()
+
+    # Test holdout validation
+    loader_holdout, val_holdout, test_holdout = create_camelyon17_federated(
+        image_size=32, batch_size=2, max_samples_per_client=20, val_fraction=0.25, seed=42
+    )
+    assert loader_holdout.num_clients == 3
+    # Check that training clients are smaller due to holdout
+    assert len(loader_holdout.get_client_source(0)) == 15
+    # Check that val split has combined holdout samples
+    assert len(val_holdout.x) > 0
+    bh = loader_holdout.sample_batch()
+    assert bh.x.shape == (3, 2, 32, 32, 3)
+    loader_holdout.close()
+
+
+def test_camelyon17_mock_parquet_shards(tmp_path):
+    """Test streaming Parquet pipeline against generated small mock Parquet shards."""
+    import io
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from PIL import Image
+
+    parquet_dir = tmp_path / "mock_parquet" / "data"
+    parquet_dir.mkdir(parents=True)
+
+    # Create dummy PNG bytes
+    img = Image.new("RGB", (16, 16), color=(255, 0, 0))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    # Shard 0: center 0 (5 samples), center 1 (3 samples)
+    data0 = {
+        "image": [{"bytes": png_bytes}] * 8,
+        "label": [0, 1, 0, 1, 0, 1, 0, 1],
+        "center": [0, 0, 0, 0, 0, 1, 1, 1],
+        "slide": [10, 10, 10, 11, 11, 20, 20, 20],
+    }
+    t0 = pa.Table.from_pydict(data0)
+    pq.write_table(t0, str(parquet_dir / "train-00000-of-00002.parquet"))
+
+    # Shard 1: center 3 (4 samples), center 4 (4 samples), center 2 (3 samples)
+    data1 = {
+        "image": [{"bytes": png_bytes}] * 11,
+        "label": [1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1],
+        "center": [3, 3, 3, 3, 4, 4, 4, 4, 2, 2, 2],
+        "slide": [30, 30, 31, 31, 40, 40, 41, 41, 50, 50, 50],
+    }
+    t1 = pa.Table.from_pydict(data1)
+    pq.write_table(t1, str(parquet_dir / "train-00001-of-00002.parquet"))
+
+    # Load via create_camelyon17_federated
+    loader, val_split, test_split = create_camelyon17_federated(
+        image_size=16,
+        batch_size=2,
+        data_dir=str(tmp_path / "mock_parquet"),
+        seed=42,
+    )
+    assert loader.num_clients == 3
+    batch = loader.sample_batch()
+    assert batch.x.shape == (3, 2, 16, 16, 3)
+    assert batch.y.shape == (3, 2)
+    assert len(val_split.x) == 3
+    assert len(test_split.x) == 3
+    loader.close()
+
+
+def test_camelyon17_end_to_end_round(tmp_path):
+    """Verify that run_federated_training executes rounds with streaming Camelyon17 data."""
+    import io
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from PIL import Image
+
+    from fedig.training.federated_runner import run_federated_training
+
+    parquet_dir = tmp_path / "cam17_smoke" / "data"
+    parquet_dir.mkdir(parents=True)
+
+    img = Image.new("RGB", (32, 32), color=(100, 150, 200))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    # 3 training centers: 0, 3, 4; 1 val center: 1; 1 test center: 2
+    # 4 samples each center
+    centers = [0] * 4 + [3] * 4 + [4] * 4 + [1] * 4 + [2] * 4
+    labels = [0, 1] * 10
+    slides = [1] * len(centers)
+    data = {
+        "image": [{"bytes": png_bytes}] * len(centers),
+        "label": labels,
+        "center": centers,
+        "slide": slides,
+    }
+    t = pa.Table.from_pydict(data)
+    pq.write_table(t, str(parquet_dir / "train-00000-of-00001.parquet"))
+
+    cfg = ExperimentConfig(
+        dataset="camelyon17",
+        model="simple_cnn",
+        method="fedig",
+        num_clients=3,
+        batch_size=2,
+        image_shape=(32, 32, 3),
+        rounds=1,
+        eval_every=1,
+        data_dir=str(tmp_path / "cam17_smoke"),
+        no_log=True,
+    )
+    res = run_federated_training(cfg, logger=None)
+    assert res["rounds"] == 1
+    assert 0.0 <= res["final_test_acc"] <= 1.0
+
+
+def test_camelyon17_parquet_domain_selection(tmp_path):
+    """Verify that any center (e.g. center 0 test, center 3 val) can be selected across parquet shards."""
+    import io
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from PIL import Image
+
+    parquet_dir = tmp_path / "domain_shards" / "data"
+    parquet_dir.mkdir(parents=True)
+
+    img = Image.new("RGB", (16, 16), color=(50, 100, 150))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    # Create shards with centers 0, 1, 2, 3, 4
+    centers = [0] * 5 + [1] * 5 + [2] * 5 + [3] * 5 + [4] * 5
+    data = {
+        "image": [{"bytes": png_bytes}] * len(centers),
+        "label": [0, 1] * 12 + [0],
+        "center": centers,
+        "slide": [1] * len(centers),
+    }
+    t = pa.Table.from_pydict(data)
+    pq.write_table(t, str(parquet_dir / "data-00000.parquet"))
+
+    # Select non-default domains: test_center=0, val_center=3, train should be 1, 2, 4
+    loader, val_split, test_split = create_camelyon17_federated(
+        test_center=0,
+        val_center=3,
+        image_size=16,
+        batch_size=2,
+        data_dir=str(tmp_path / "domain_shards"),
+        seed=42,
+    )
+    assert loader.num_clients == 3
+    assert len(test_split.x) == 5
+    assert len(val_split.x) == 5
+    b = loader.sample_batch()
+    assert b.x.shape == (3, 2, 16, 16, 3)
+    loader.close()
+
+
+def test_camelyon17_parquet_schema_variations(tmp_path):
+    """Verify loading from parquet files with missing slide column and alternative column names."""
+    import io
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from PIL import Image
+
+    parquet_dir = tmp_path / "schema_var" / "data"
+    parquet_dir.mkdir(parents=True)
+
+    img = Image.new("RGB", (16, 16), color=(200, 50, 50))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    # Column 'tumor' instead of 'label', missing 'slide'
+    centers = [0] * 4 + [3] * 4 + [4] * 4 + [1] * 4 + [2] * 4
+    data = {
+        "image": [{"bytes": png_bytes}] * len(centers),
+        "tumor": [0, 1] * 10,
+        "center": centers,
+    }
+    t = pa.Table.from_pydict(data)
+    pq.write_table(t, str(parquet_dir / "shards-00001.parquet"))
+
+    loader, val_split, test_split = create_camelyon17_federated(
+        image_size=16,
+        batch_size=2,
+        data_dir=str(tmp_path / "schema_var"),
+        seed=42,
+    )
+    assert loader.num_clients == 3
+    assert len(val_split.x) == 4
+    assert len(test_split.x) == 4
+    # Slides should default cleanly to zeros
+    assert np.all(val_split.groups == 0)
+    b = loader.sample_batch()
+    assert b.x.shape == (3, 2, 16, 16, 3)
+    loader.close()
+
+
+def test_camelyon17_lazy_array_slicing_and_size(tmp_path):
+    """Verify tuple slicing, .size property, and array conversion on LazyParquetArray and LazyJaxParquetArray."""
+    import io
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from PIL import Image
+
+    from fedig.data.camelyon17 import LazyJaxParquetArray
+
+    parquet_dir = tmp_path / "slice_test" / "data"
+    parquet_dir.mkdir(parents=True)
+
+    img = Image.new("RGB", (16, 16), color=(10, 20, 30))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    centers = [0] * 6 + [3] * 6 + [4] * 6 + [1] * 6 + [2] * 6
+    data = {
+        "image": [{"bytes": png_bytes}] * len(centers),
+        "label": [0, 1] * 15,
+        "center": centers,
+        "slide": [1] * len(centers),
+    }
+    t = pa.Table.from_pydict(data)
+    pq.write_table(t, str(parquet_dir / "train-00000.parquet"))
+
+    loader, val_split, test_split = create_camelyon17_federated(
+        image_size=16,
+        batch_size=2,
+        data_dir=str(tmp_path / "slice_test"),
+        seed=42,
+    )
+    lazy_x = val_split.x
+    assert lazy_x.size == 6 * 16 * 16 * 3
+
+    # Multi-dimensional slicing
+    sub_slice = lazy_x[0:2, ...]
+    assert sub_slice.shape == (2, 16, 16, 3)
+    sub_slice2 = lazy_x[0:2, 0:8, 0:8, :]
+    assert sub_slice2.shape == (2, 8, 8, 3)
+
+    # Conversion to numpy and jax
+    arr_np = np.asarray(lazy_x)
+    assert arr_np.shape == (6, 16, 16, 3)
+
+    jax_lazy = LazyJaxParquetArray(lazy_x)
+    assert jax_lazy.size == lazy_x.size
+    arr_jax = jnp.asarray(jax_lazy)
+    assert arr_jax.shape == (6, 16, 16, 3)
+
+    # Single int with tuple indexing
+    single = lazy_x[0, 0:4, 0:4, :]
+    assert single.shape == (4, 4, 3)
+
+    loader.close()
+
+
+def test_camelyon17_subpartitioning_lossless(tmp_path):
+    """Verify that num_clients > len(centers) divides data losslessly without dropping samples."""
+    import io
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from PIL import Image
+
+    parquet_dir = tmp_path / "subpart_lossless" / "data"
+    parquet_dir.mkdir(parents=True)
+
+    img = Image.new("RGB", (16, 16), color=(70, 80, 90))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    # 3 training centers: 0, 3, 4 with 10 samples each
+    centers = [0] * 10 + [3] * 10 + [4] * 10 + [1] * 5 + [2] * 5
+    data = {
+        "image": [{"bytes": png_bytes}] * len(centers),
+        "label": [0] * len(centers),
+        "center": centers,
+        "slide": [1] * len(centers),
+    }
+    t = pa.Table.from_pydict(data)
+    pq.write_table(t, str(parquet_dir / "train-00000.parquet"))
+
+    # Request 5 clients across 3 centers (divides 2, 2, 1 -> 5 clients total)
+    loader, _val, _test = create_camelyon17_federated(
+        num_clients=5,
+        image_size=16,
+        batch_size=2,
+        data_dir=str(tmp_path / "subpart_lossless"),
+        seed=42,
+    )
+    assert loader.num_clients == 5
+    total_samples = sum(len(loader.get_client_source(k)) for k in range(5))
+    assert total_samples == 30  # All 30 samples preserved, zero data dropped!
     loader.close()

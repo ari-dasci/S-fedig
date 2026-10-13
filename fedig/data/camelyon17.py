@@ -1,8 +1,14 @@
-"""In-memory CAMELYON17-WILDS Dataset loader for federated domain generalization."""
+"""On-demand streaming CAMELYON17-WILDS Dataset loader for federated domain generalization."""
 
 import csv
+import io
 import os
+import threading
+from dataclasses import dataclass
+from typing import Any
 
+import grain
+import jax.numpy as jnp
 import numpy as np
 from PIL import Image
 
@@ -208,7 +214,7 @@ def _load_center_samples(
     )
 
 
-def _find_parquet_files(base_dir: str, prefix: str) -> list[str]:
+def _find_parquet_files(base_dir: str, prefix: str = "") -> list[str]:
     """Find all parquet files matching prefix (e.g. 'train-', 'validation-', 'test-')."""
     candidates = []
     dirs_to_check = [base_dir, os.path.join(base_dir, "data")]
@@ -216,11 +222,469 @@ def _find_parquet_files(base_dir: str, prefix: str) -> list[str]:
         if os.path.isdir(d):
             try:
                 for f in sorted(os.listdir(d)):
-                    if f.startswith(prefix) and f.endswith(".parquet"):
-                        candidates.append(os.path.join(d, f))
+                    if f.endswith(".parquet") and (not prefix or f.startswith(prefix)):
+                        candidates.append(os.path.abspath(os.path.join(d, f)))
             except OSError:
                 continue
-    return candidates
+    return list(dict.fromkeys(candidates))
+
+
+class LazyParquetArray:
+    """Lazy array interface backed by Camelyon17ParquetSource.
+
+    Behaves like a NumPy array of shape (N, H, W, C) for slicing, shape inspection,
+    and length checks, but decodes images on demand in minibatches to prevent OOM.
+    """
+
+    def __init__(self, source: "Camelyon17ParquetSource"):
+        self._source = source
+        self.shape = (len(source), source.image_size, source.image_size, 3)
+        self.dtype = np.dtype(np.float32)
+        self.ndim = 4
+
+    def __len__(self) -> int:
+        return len(self._source)
+
+    @property
+    def size(self) -> int:
+        return int(np.prod(self.shape))
+
+    def __getitem__(self, key: Any) -> np.ndarray:
+        if isinstance(key, tuple):
+            if len(key) == 0:
+                return self[:]
+            first = key[0]
+            rest = key[1:]
+            batch = self[first]
+            if len(rest) > 0:
+                if isinstance(first, (int, np.integer)):
+                    return batch[rest]
+                return batch[(slice(None), *rest)]
+            return batch
+        elif isinstance(key, slice):
+            start, stop, step = key.indices(len(self._source))
+            if step != 1:
+                indices = np.arange(start, stop, step, dtype=np.int32)
+                if len(indices) == 0:
+                    return np.zeros((0, *self.shape[1:]), dtype=np.float32)
+                return self._source.get_batch(indices)[0]
+            indices = np.arange(start, stop, dtype=np.int32)
+            if len(indices) == 0:
+                return np.zeros((0, *self.shape[1:]), dtype=np.float32)
+            return self._source.get_batch(indices)[0]
+        elif isinstance(key, (int, np.integer)):
+            idx = int(key)
+            if idx < 0:
+                idx = idx + len(self._source)
+            if idx < 0 or idx >= len(self._source):
+                raise IndexError(f"Index {key} out of range [0, {len(self._source)})")
+            return self._source[idx]["x"]
+        elif isinstance(key, (list, np.ndarray)):
+            indices = np.asarray(key, dtype=np.int32)
+            if len(indices) == 0:
+                return np.zeros((0, *self.shape[1:]), dtype=np.float32)
+            return self._source.get_batch(indices)[0]
+        else:
+            raise TypeError(f"Unsupported key type for LazyParquetArray: {type(key)}")
+
+    def to_jax(self) -> "LazyJaxParquetArray":
+        return LazyJaxParquetArray(self)
+
+    def __array__(self, dtype: Any = None) -> np.ndarray:
+        if len(self._source) == 0:
+            return np.zeros((0, *self.shape[1:]), dtype=dtype or np.float32)
+        chunks = []
+        chunk_size = 256
+        for start in range(0, len(self._source), chunk_size):
+            end = min(start + chunk_size, len(self._source))
+            indices = np.arange(start, end, dtype=np.int32)
+            chunk, _ = self._source.get_batch(indices)
+            chunks.append(chunk)
+        arr = np.concatenate(chunks, axis=0)
+        if dtype is not None:
+            return arr.astype(dtype)
+        return arr
+
+    def __repr__(self) -> str:
+        return f"LazyParquetArray(shape={self.shape}, dtype={self.dtype})"
+
+
+class LazyJaxParquetArray:
+    """Lazy JAX-compatible array that returns JAX DeviceArrays on slicing."""
+
+    def __init__(self, lazy_array: Any):
+        if isinstance(lazy_array, LazyJaxParquetArray):
+            self._lazy_array = lazy_array._lazy_array
+        else:
+            self._lazy_array = lazy_array
+        self.shape = self._lazy_array.shape
+        self.dtype = np.dtype(np.float32)
+        self.ndim = self._lazy_array.ndim
+
+    def __len__(self) -> int:
+        return len(self._lazy_array)
+
+    @property
+    def size(self) -> int:
+        return int(np.prod(self.shape))
+
+    def __getitem__(self, key: Any) -> jnp.ndarray:
+        batch_np = self._lazy_array[key]
+        return jnp.asarray(batch_np)
+
+    def __array__(self, dtype: Any = None) -> np.ndarray:
+        return self._lazy_array.__array__(dtype=dtype)
+
+    def __jax_array__(self) -> jnp.ndarray:
+        return jnp.asarray(self.__array__())
+
+    def __repr__(self) -> str:
+        return f"LazyJaxParquetArray(shape={self.shape}, dtype={self.dtype})"
+
+
+@dataclass
+class LazyParquetDatasetSplit(DatasetSplit):
+    """DatasetSplit subclass backed by LazyParquetArray for memory-efficient evaluation."""
+
+    x: LazyParquetArray
+    y: np.ndarray
+    groups: np.ndarray | None = None
+    source: Any = None
+
+    def to_jax(self) -> tuple[LazyJaxParquetArray, jnp.ndarray]:
+        return LazyJaxParquetArray(self.x), jnp.asarray(self.y)
+
+
+class _ParquetFileReader:
+    """Fast row-group indexed reader for a single Parquet file."""
+
+    def __init__(self, file_path: str):
+        import pyarrow.parquet as pq
+
+        self.file_path = file_path
+        self.pf = pq.ParquetFile(file_path)
+        names = self.pf.schema_arrow.names
+        self.image_col = next((c for c in ["image", "img"] if c in names), names[0])
+        self.rg_sizes = [self.pf.metadata.row_group(i).num_rows for i in range(self.pf.num_row_groups)]
+        self.rg_offsets = np.cumsum([0] + self.rg_sizes)
+        self.total_rows = int(self.rg_offsets[-1])
+
+    def get_row_group_and_offset(self, row_idx: int) -> tuple[int, int]:
+        rg = int(np.searchsorted(self.rg_offsets[1:], row_idx, side="right"))
+        off = row_idx - int(self.rg_offsets[rg])
+        return rg, off
+
+
+class Camelyon17ParquetSource(grain.sources.RandomAccessDataSource):
+    """Grain RandomAccessDataSource streaming CAMELYON17 samples from Parquet shards on demand."""
+
+    def __init__(
+        self,
+        file_paths: list[str],
+        file_indices: np.ndarray,
+        row_indices: np.ndarray,
+        labels: np.ndarray,
+        slides: np.ndarray,
+        image_size: int = 96,
+    ):
+        self.file_paths = list(file_paths)
+        self.file_indices = np.asarray(file_indices, dtype=np.int16)
+        self.row_indices = np.asarray(row_indices, dtype=np.int32)
+        self.labels = np.asarray(labels, dtype=np.int32)
+        self.slides = np.asarray(slides, dtype=np.int32)
+        self.image_size = image_size
+
+        self._lock = threading.Lock()
+        self._readers: dict[int, _ParquetFileReader] = {}
+        self.x = LazyParquetArray(self)
+        self.y = self.labels
+        self.groups = self.slides
+
+    def __len__(self) -> int:
+        return len(self.file_indices)
+
+    def _get_reader(self, f_idx: int) -> _ParquetFileReader:
+        with self._lock:
+            if f_idx not in self._readers:
+                self._readers[f_idx] = _ParquetFileReader(self.file_paths[f_idx])
+            return self._readers[f_idx]
+
+    def _decode_image(self, b: bytes | Any) -> np.ndarray:
+        if b is None:
+            return np.zeros((self.image_size, self.image_size, 3), dtype=np.float32)
+        try:
+            if isinstance(b, Image.Image):
+                img_rgb = b.convert("RGB")
+                if img_rgb.size != (self.image_size, self.image_size):
+                    img_rgb = img_rgb.resize((self.image_size, self.image_size))
+                arr = np.asarray(img_rgb, dtype=np.float32) / 255.0
+                return (arr - IMAGENET_MEAN) / IMAGENET_STD
+            if isinstance(b, np.ndarray):
+                if b.ndim == 3 and b.shape == (self.image_size, self.image_size, 3):
+                    arr = b.astype(np.float32)
+                    if arr.max() > 1.0:
+                        arr = arr / 255.0
+                    return (arr - IMAGENET_MEAN) / IMAGENET_STD
+            raw_bytes = b if isinstance(b, (bytes, bytearray)) else bytes(b)
+            with Image.open(io.BytesIO(raw_bytes)) as img:
+                img_rgb = img.convert("RGB")
+                if img_rgb.size != (self.image_size, self.image_size):
+                    img_rgb = img_rgb.resize((self.image_size, self.image_size))
+                arr = np.asarray(img_rgb, dtype=np.float32) / 255.0
+                return (arr - IMAGENET_MEAN) / IMAGENET_STD
+        except Exception:
+            return np.zeros((self.image_size, self.image_size, 3), dtype=np.float32)
+
+    def read_image_bytes(self, f_idx: int, row_idx: int) -> bytes:
+        try:
+            reader = self._get_reader(f_idx)
+            rg, off = reader.get_row_group_and_offset(row_idx)
+            with self._lock:
+                tbl = reader.pf.read_row_group(rg, columns=[reader.image_col])
+            raw = tbl[reader.image_col][off].as_py()
+            if isinstance(raw, dict) and "bytes" in raw:
+                return raw["bytes"]
+            return raw
+        except Exception:
+            return b""
+
+    def __getitem__(self, idx: int) -> dict[str, np.ndarray]:
+        if idx < 0:
+            idx = idx + len(self)
+        if idx < 0 or idx >= len(self):
+            raise IndexError(f"Index {idx} out of range [0, {len(self)}) for Camelyon17ParquetSource.")
+        f_idx = int(self.file_indices[idx])
+        r_idx = int(self.row_indices[idx])
+        b = self.read_image_bytes(f_idx, r_idx)
+        arr = self._decode_image(b)
+        return {"x": arr, "y": self.labels[idx]}
+
+    def get_batch(self, sub_idx: np.ndarray | list[int]) -> tuple[np.ndarray, np.ndarray]:
+        sub_idx = np.asarray(sub_idx, dtype=np.int32)
+        n_samples = len(sub_idx)
+        if n_samples == 0:
+            return (
+                np.zeros((0, self.image_size, self.image_size, 3), dtype=np.float32),
+                np.zeros((0,), dtype=np.int32),
+            )
+
+        f_ids = self.file_indices[sub_idx]
+        r_ids = self.row_indices[sub_idx]
+        batch_labels = self.labels[sub_idx]
+
+        batch_images: list[np.ndarray | None] = [None] * n_samples
+        unique_f = np.unique(f_ids)
+
+        for f_idx in unique_f:
+            f_int = int(f_idx)
+            reader = self._get_reader(f_int)
+            mask = f_ids == f_idx
+            positions = np.where(mask)[0]
+            target_rows = r_ids[positions]
+
+            # Map target rows to row groups
+            rg_groups: dict[int, list[tuple[int, int]]] = {}
+            for pos, r in zip(positions, target_rows):
+                r_int = int(r)
+                rg, off = reader.get_row_group_and_offset(r_int)
+                rg_groups.setdefault(rg, []).append((pos, off))
+
+            for rg, items in rg_groups.items():
+                try:
+                    with self._lock:
+                        tbl = reader.pf.read_row_group(rg, columns=[reader.image_col])
+                    col = tbl[reader.image_col]
+                    decoded_cache: dict[int, np.ndarray] = {}
+                    for pos, off in items:
+                        if off not in decoded_cache:
+                            raw_val = col[off].as_py()
+                            b = raw_val["bytes"] if isinstance(raw_val, dict) and "bytes" in raw_val else raw_val
+                            decoded_cache[off] = self._decode_image(b)
+                        batch_images[pos] = decoded_cache[off]
+                except Exception:
+                    for pos, _ in items:
+                        batch_images[pos] = np.zeros((self.image_size, self.image_size, 3), dtype=np.float32)
+
+        for pos in range(n_samples):
+            if batch_images[pos] is None:
+                batch_images[pos] = np.zeros((self.image_size, self.image_size, 3), dtype=np.float32)
+
+        batch_x = np.stack(batch_images, axis=0)
+        return batch_x, batch_labels
+
+    def subset(self, indices: np.ndarray | list[int]) -> "Camelyon17ParquetSource":
+        idx = np.asarray(indices, dtype=np.int32)
+        return Camelyon17ParquetSource(
+            file_paths=self.file_paths,
+            file_indices=self.file_indices[idx],
+            row_indices=self.row_indices[idx],
+            labels=self.labels[idx],
+            slides=self.slides[idx],
+            image_size=self.image_size,
+        )
+
+    @classmethod
+    def concatenate(cls, sources: list["Camelyon17ParquetSource"]) -> "Camelyon17ParquetSource":
+        if not sources:
+            raise ValueError("Cannot concatenate empty list of sources")
+        if len(sources) == 1:
+            return sources[0]
+
+        all_paths: list[str] = []
+        path_to_id: dict[str, int] = {}
+        for s in sources:
+            for p in s.file_paths:
+                if p not in path_to_id:
+                    path_to_id[p] = len(all_paths)
+                    all_paths.append(p)
+
+        concat_f_idx = []
+        concat_r_idx = []
+        concat_labels = []
+        concat_slides = []
+        for s in sources:
+            source_map = np.array([path_to_id[p] for p in s.file_paths], dtype=np.int16)
+            remap = source_map[s.file_indices]
+            concat_f_idx.append(remap)
+            concat_r_idx.append(s.row_indices)
+            concat_labels.append(s.labels)
+            concat_slides.append(s.slides)
+
+        return cls(
+            file_paths=all_paths,
+            file_indices=np.concatenate(concat_f_idx, axis=0),
+            row_indices=np.concatenate(concat_r_idx, axis=0),
+            labels=np.concatenate(concat_labels, axis=0),
+            slides=np.concatenate(concat_slides, axis=0),
+            image_size=sources[0].image_size,
+        )
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = self.__dict__.copy()
+        state["_readers"] = {}
+        state["_lock"] = None
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._lock = threading.Lock()
+        self._readers = {}
+
+    def __repr__(self) -> str:
+        return f"Camelyon17ParquetSource(num_samples={len(self)}, image_size={self.image_size})"
+
+
+_PARQUET_INDEX_CACHE: dict[tuple[str, ...], dict[int, dict[str, np.ndarray]]] = {}
+
+
+def _create_parquet_sources_by_center(
+    parquet_files: list[str],
+    centers: list[int],
+    image_size: int = 96,
+    max_samples_per_center: int | None = None,
+) -> list[Camelyon17ParquetSource]:
+    """Create streaming Camelyon17ParquetSource objects partitioned by hospital center."""
+    try:
+        import pyarrow.parquet as pq
+    except ImportError as err:
+        raise ImportError(
+            "pyarrow is required to load CAMELYON17 parquet shards. "
+            "Please install it in your environment (e.g. `uv add pyarrow` or `pip install pyarrow`)."
+        ) from err
+
+    parquet_files = sorted(os.path.abspath(f) for f in parquet_files)
+    cache_key = tuple(parquet_files)
+
+    if cache_key not in _PARQUET_INDEX_CACHE:
+        center_f_idx: dict[int, list[np.ndarray]] = {}
+        center_r_idx: dict[int, list[np.ndarray]] = {}
+        center_labels: dict[int, list[np.ndarray]] = {}
+        center_slides: dict[int, list[np.ndarray]] = {}
+
+        for f_idx, pf in enumerate(parquet_files):
+            try:
+                schema = pq.read_schema(pf)
+                available = schema.names
+                center_col = next((c for c in ["center", "hospital", "domain"] if c in available), None)
+                label_col = next((c for c in ["label", "tumor", "y"] if c in available), None)
+                slide_col = next((c for c in ["slide", "slide_id", "patient", "node"] if c in available), None)
+
+                if center_col is None:
+                    continue
+
+                cols_to_read = [center_col]
+                if label_col:
+                    cols_to_read.append(label_col)
+                if slide_col:
+                    cols_to_read.append(slide_col)
+
+                table = pq.read_table(pf, columns=cols_to_read)
+            except Exception:
+                continue
+
+            c_raw = table[center_col].to_numpy()
+            try:
+                c_arr = c_raw.astype(np.int32)
+            except Exception:
+                continue
+
+            l_arr = table[label_col].to_numpy().astype(np.int32) if label_col else np.zeros(len(table), dtype=np.int32)
+            s_arr = table[slide_col].to_numpy().astype(np.int32) if slide_col else np.zeros(len(table), dtype=np.int32)
+
+            unique_c = np.unique(c_arr)
+            for c in unique_c:
+                c_int = int(c)
+                mask = c_arr == c
+                rows = np.where(mask)[0].astype(np.int32)
+                center_f_idx.setdefault(c_int, []).append(np.full(len(rows), f_idx, dtype=np.int16))
+                center_r_idx.setdefault(c_int, []).append(rows)
+                center_labels.setdefault(c_int, []).append(l_arr[rows])
+                center_slides.setdefault(c_int, []).append(s_arr[rows])
+
+        indexed: dict[int, dict[str, np.ndarray]] = {}
+        for c, f_list in center_f_idx.items():
+            if f_list:
+                indexed[c] = {
+                    "file_indices": np.concatenate(f_list, axis=0),
+                    "row_indices": np.concatenate(center_r_idx[c], axis=0),
+                    "labels": np.concatenate(center_labels[c], axis=0),
+                    "slides": np.concatenate(center_slides[c], axis=0),
+                }
+        _PARQUET_INDEX_CACHE[cache_key] = indexed
+
+    index_map = _PARQUET_INDEX_CACHE[cache_key]
+    sources: list[Camelyon17ParquetSource] = []
+
+    for c in centers:
+        data = index_map.get(int(c))
+        if data is None or len(data["file_indices"]) == 0:
+            raise RuntimeError(
+                f"CAMELYON17 loader found 0 samples for hospital center {c} in {parquet_files}. "
+                "Ensure parquet shards in data/ are downloaded and valid."
+            )
+
+        f_idx = data["file_indices"]
+        r_idx = data["row_indices"]
+        labels = data["labels"]
+        slides = data["slides"]
+
+        if max_samples_per_center is not None:
+            f_idx = f_idx[:max_samples_per_center]
+            r_idx = r_idx[:max_samples_per_center]
+            labels = labels[:max_samples_per_center]
+            slides = slides[:max_samples_per_center]
+
+        src = Camelyon17ParquetSource(
+            file_paths=parquet_files,
+            file_indices=f_idx,
+            row_indices=r_idx,
+            labels=labels,
+            slides=slides,
+            image_size=image_size,
+        )
+        sources.append(src)
+
+    return sources
 
 
 def _load_center_samples_parquet(
@@ -230,69 +694,20 @@ def _load_center_samples_parquet(
     max_samples: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Load and preprocess images from Hugging Face parquet shards for a given hospital center."""
-    try:
-        import io
-
-        import pyarrow.parquet as pq
-    except ImportError as err:
-        raise ImportError(
-            "pyarrow is required to load CAMELYON17 parquet shards. "
-            "Please install it in your environment (e.g. `uv add pyarrow` or `pip install pyarrow`)."
-        ) from err
-
-    images = []
-    labels = []
-    slides = []
-
-    for pf in parquet_files:
-        try:
-            table = pq.read_table(pf, columns=["image", "label", "center", "slide"])
-        except Exception:
-            continue
-
-        center_col = table["center"]
-        label_col = table["label"]
-        slide_col = table["slide"]
-        image_col = table["image"]
-
-        for i in range(table.num_rows):
-            if center_col[i].as_py() != center:
-                continue
-
-            raw_img = image_col[i]
-            # Hugging Face image struct contains 'bytes'
-            b = raw_img["bytes"].as_py() if hasattr(raw_img, "__getitem__") else raw_img.as_py()
-            try:
-                with Image.open(io.BytesIO(b)) as img:
-                    img_rgb = img.convert("RGB")
-                    if img_rgb.size != (image_size, image_size):
-                        img_rgb = img_rgb.resize((image_size, image_size))
-                    arr = np.asarray(img_rgb, dtype=np.float32) / 255.0
-                    arr = (arr - IMAGENET_MEAN) / IMAGENET_STD
-                    images.append(arr)
-                    labels.append(int(label_col[i].as_py()))
-                    slides.append(int(slide_col[i].as_py()))
-            except Exception:
-                continue
-
-            if max_samples is not None and len(images) >= max_samples:
-                break
-
-        if max_samples is not None and len(images) >= max_samples:
-            break
-
-    if len(images) == 0:
+    sources = _create_parquet_sources_by_center(
+        parquet_files=parquet_files,
+        centers=[center],
+        image_size=image_size,
+        max_samples_per_center=max_samples,
+    )
+    if not sources or len(sources[0]) == 0:
         return (
             np.zeros((0, image_size, image_size, 3), dtype=np.float32),
             np.zeros((0,), dtype=np.int32),
             np.zeros((0,), dtype=np.int32),
         )
-
-    return (
-        np.asarray(images, dtype=np.float32),
-        np.asarray(labels, dtype=np.int32),
-        np.asarray(slides, dtype=np.int32),
-    )
+    src = sources[0]
+    return np.asarray(src.x), src.labels, src.slides
 
 
 def create_camelyon17_federated(
@@ -415,43 +830,37 @@ def create_camelyon17_federated(
         )
 
     # Check if directory contains Hugging Face parquet shards
-    train_parquet = _find_parquet_files(resolved_dir, "train-")
-    val_parquet = _find_parquet_files(resolved_dir, "validation-")
-    test_parquet = _find_parquet_files(resolved_dir, "test-")
-    has_parquet = len(train_parquet) > 0 or len(test_parquet) > 0
+    all_parquet = _find_parquet_files(resolved_dir, "")
+    has_parquet = len(all_parquet) > 0
 
     if has_parquet:
         training_centers = [c for c in CAMELYON17_CENTERS if c != test_center and c != val_center]
         if num_clients is not None and num_clients < len(training_centers):
             training_centers = training_centers[:num_clients]
 
-        raw_clients: list[tuple[np.ndarray, np.ndarray]] = []
-        for c in training_centers:
-            x_c, y_c, _ = _load_center_samples_parquet(
-                parquet_files=train_parquet,
-                center=c,
-                image_size=image_size,
-                max_samples=max_samples_per_client,
-            )
-            if len(x_c) == 0:
-                raise RuntimeError(
-                    f"CAMELYON17 loader found 0 samples for hospital center {c} in {resolved_dir}. "
-                    "Ensure parquet shards in data/ are downloaded and valid."
-                )
-            raw_clients.append((x_c, y_c))
+        train_sources = _create_parquet_sources_by_center(
+            parquet_files=all_parquet,
+            centers=training_centers,
+            image_size=image_size,
+            max_samples_per_center=max_samples_per_client,
+        )
 
-        if num_clients is not None and num_clients > len(raw_clients) and len(raw_clients) > 0:
-            sub_clients: list[tuple[np.ndarray, np.ndarray]] = []
-            clients_per_center = int(np.ceil(num_clients / len(raw_clients)))
-            for x_c, y_c in raw_clients:
-                if len(x_c) == 0:
+        if num_clients is not None and num_clients > len(train_sources) and len(train_sources) > 0:
+            sub_sources: list[Camelyon17ParquetSource] = []
+            base_k = num_clients // len(train_sources)
+            rem = num_clients % len(train_sources)
+            for idx_src, src in enumerate(train_sources):
+                n = len(src)
+                if n == 0:
                     continue
-                splits_x = np.array_split(x_c, clients_per_center)
-                splits_y = np.array_split(y_c, clients_per_center)
-                for sx, sy in zip(splits_x, splits_y):
-                    if len(sub_clients) < num_clients:
-                        sub_clients.append((sx, sy))
-            raw_clients = sub_clients
+                k_c = base_k + (1 if idx_src < rem else 0)
+                if k_c <= 1:
+                    sub_sources.append(src)
+                else:
+                    splits = np.array_split(np.arange(n, dtype=np.int32), k_c)
+                    for s in splits:
+                        sub_sources.append(src.subset(s))
+            train_sources = sub_sources
 
         eval_cap = (
             max_samples_eval
@@ -459,36 +868,60 @@ def create_camelyon17_federated(
             else (max_samples_per_client * 2 if max_samples_per_client is not None else None)
         )
 
-        x_val, y_val, groups_val = _load_center_samples_parquet(
-            parquet_files=val_parquet if len(val_parquet) > 0 else train_parquet,
-            center=val_center,
+        val_sources = _create_parquet_sources_by_center(
+            parquet_files=all_parquet,
+            centers=[val_center],
             image_size=image_size,
-            max_samples=eval_cap,
+            max_samples_per_center=eval_cap,
         )
-        val_split = DatasetSplit(x=x_val, y=y_val, groups=groups_val)
+        val_src = val_sources[0]
+        val_split = LazyParquetDatasetSplit(
+            x=LazyParquetArray(val_src),
+            y=val_src.labels,
+            groups=val_src.slides,
+            source=val_src,
+        )
 
-        x_test, y_test, groups_test = _load_center_samples_parquet(
-            parquet_files=test_parquet if len(test_parquet) > 0 else train_parquet,
-            center=test_center,
+        test_sources = _create_parquet_sources_by_center(
+            parquet_files=all_parquet,
+            centers=[test_center],
             image_size=image_size,
-            max_samples=eval_cap,
+            max_samples_per_center=eval_cap,
         )
-        test_split = DatasetSplit(x=x_test, y=y_test, groups=groups_test)
+        test_src = test_sources[0]
+        test_split = LazyParquetDatasetSplit(
+            x=LazyParquetArray(test_src),
+            y=test_src.labels,
+            groups=test_src.slides,
+            source=test_src,
+        )
 
         if val_fraction > 0:
-            raw_clients, extra_val = holdout_validation(raw_clients, val_fraction, seed)
+            train_sources, extra_val = holdout_validation(train_sources, val_fraction, seed)
             if len(extra_val.x) > 0:
-                if len(val_split.x) > 0:
-                    val_split = DatasetSplit(
-                        x=np.concatenate([val_split.x, extra_val.x], axis=0),
-                        y=np.concatenate([val_split.y, extra_val.y], axis=0),
+                extra_src = getattr(extra_val, "source", getattr(extra_val.x, "_source", None))
+                if len(val_split.x) > 0 and hasattr(val_split, "source") and val_split.source is not None:
+                    if extra_src is not None:
+                        combined_val_src = Camelyon17ParquetSource.concatenate([val_split.source, extra_src])
+                        val_split = LazyParquetDatasetSplit(
+                            x=LazyParquetArray(combined_val_src),
+                            y=combined_val_src.labels,
+                            groups=combined_val_src.slides,
+                            source=combined_val_src,
+                        )
+                elif extra_src is not None:
+                    val_split = LazyParquetDatasetSplit(
+                        x=LazyParquetArray(extra_src),
+                        y=extra_src.labels,
+                        groups=extra_src.slides,
+                        source=extra_src,
                     )
                 else:
                     val_split = extra_val
 
         return (
             VectorizedClientDataLoader(
-                raw_clients,
+                train_sources,
                 batch_size=batch_size,
                 seed=seed,
                 worker_count=worker_count,
@@ -591,3 +1024,18 @@ def create_camelyon17_federated(
         prefetch_buffer_size=prefetch_buffer_size,
     )
     return loader, val_split, test_split
+
+
+__all__ = [
+    "CAMELYON17_CENTERS",
+    "DEFAULT_TEST_CENTER",
+    "DEFAULT_TRAIN_CENTERS",
+    "DEFAULT_VAL_CENTER",
+    "Camelyon17ParquetSource",
+    "LazyJaxParquetArray",
+    "LazyParquetArray",
+    "LazyParquetDatasetSplit",
+    "create_camelyon17_federated",
+    "resolve_camelyon17_dir",
+    "resolve_camelyon17_embeddings_file",
+]
