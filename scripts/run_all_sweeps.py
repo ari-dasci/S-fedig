@@ -77,6 +77,40 @@ def main():
         choices=["unidirectional", "bidirectional", "extreme"],
         help="Client correlation skew mode for Waterbirds (unidirectional, bidirectional, extreme)",
     )
+    parser.add_argument(
+        "--precision",
+        type=str,
+        default="bfloat16",
+        choices=["float32", "bfloat16"],
+        help="Compute precision: 'bfloat16' for Tensor Cores or 'float32'",
+    )
+    parser.add_argument(
+        "--data-workers",
+        "--workers",
+        type=int,
+        default=0,
+        help="Grain multi-process workers (0 = in-process)",
+    )
+    parser.add_argument(
+        "--data-threads",
+        "--threads",
+        type=int,
+        default=8,
+        help="Async background threads for Grain prefetching and parallel PNG decoding",
+    )
+    parser.add_argument(
+        "--data-prefetch",
+        "--prefetch",
+        type=int,
+        default=4,
+        help="H2D device prefetch queue buffer depth",
+    )
+    parser.add_argument(
+        "--max-samples-eval",
+        type=int,
+        default=None,
+        help="Cap evaluation split size (e.g. 5000) to eliminate evaluation bottlenecks during sweeps",
+    )
     parser.add_argument("--no-log", action="store_true", help="Disable W&B logging")
 
     args = parser.parse_args()
@@ -90,6 +124,11 @@ def main():
     print(f" Datasets:  {datasets}")
     print(f" Skew Mode: {args.skew_mode}")
     print(f" Model:     {args.model} | Clients: {args.clients} | Rounds: {args.rounds} | Batch Size: {args.batch_size}")
+    print(
+        f" Precision: {args.precision} | Workers: {args.data_workers} | Threads: {args.data_threads} | Prefetch: {args.data_prefetch}"
+    )
+    if args.max_samples_eval:
+        print(f" Eval Cap:  {args.max_samples_eval} samples per split")
     print(f" Trials:    {args.n_trials} per sweep")
     print("============================================================")
 
@@ -115,6 +154,11 @@ def main():
                     "batch_size": args.batch_size,
                     "eval_batch_size": args.eval_batch_size,
                     "eval_every": args.eval_every,
+                    "precision": args.precision,
+                    "data_workers": args.data_workers,
+                    "data_threads": args.data_threads,
+                    "data_prefetch": args.data_prefetch,
+                    "max_samples_eval": args.max_samples_eval,
                 }
                 if m == "vrex":
                     sweep_kwargs["epochs"] = args.rounds

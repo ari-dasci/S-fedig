@@ -23,6 +23,8 @@ class FedSRModel(nnx.Module):
         z_dim: int = 128,
         num_classes: int = 2,
         *,
+        dtype: jnp.dtype = jnp.float32,
+        param_dtype: jnp.dtype = jnp.float32,
         rngs: nnx.Rngs,
     ):
         self.backbone = backbone
@@ -30,9 +32,9 @@ class FedSRModel(nnx.Module):
         self.z_dim = z_dim
         self.num_classes = num_classes
 
-        self.mu_layer = nnx.Linear(emb_dim, z_dim, rngs=rngs)
-        self.log_var_layer = nnx.Linear(emb_dim, z_dim, rngs=rngs)
-        self.classifier = nnx.Linear(z_dim, num_classes, rngs=rngs)
+        self.mu_layer = nnx.Linear(emb_dim, z_dim, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
+        self.log_var_layer = nnx.Linear(emb_dim, z_dim, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
+        self.classifier = nnx.Linear(z_dim, num_classes, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
 
     def __call__(
         self,
@@ -51,7 +53,7 @@ class FedSRModel(nnx.Module):
         else:
             z = mu
 
-        logits = self.classifier(z)
+        logits = self.classifier(z).astype(jnp.float32)
         if return_embedding:
-            return logits, mu, log_var, z
+            return logits, mu.astype(jnp.float32), log_var.astype(jnp.float32), z.astype(jnp.float32)
         return logits

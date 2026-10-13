@@ -13,13 +13,21 @@ class SimpleCNNBackbone(nnx.Module):
         hidden_dim: int = 32,
         emb_dim: int = 64,
         *,
+        dtype: jnp.dtype = jnp.float32,
+        param_dtype: jnp.dtype = jnp.float32,
         rngs: nnx.Rngs,
     ):
         self.emb_dim = emb_dim
-        self.conv1 = nnx.Conv(in_channels, hidden_dim, (3, 3), padding=1, rngs=rngs)
-        self.conv2 = nnx.Conv(hidden_dim, hidden_dim, (3, 3), strides=(2, 2), padding=1, rngs=rngs)
-        self.conv3 = nnx.Conv(hidden_dim, emb_dim, (3, 3), strides=(2, 2), padding=1, rngs=rngs)
-        self.fc = nnx.Linear(emb_dim, emb_dim, rngs=rngs)
+        self.conv1 = nnx.Conv(
+            in_channels, hidden_dim, (3, 3), padding=1, dtype=dtype, param_dtype=param_dtype, rngs=rngs
+        )
+        self.conv2 = nnx.Conv(
+            hidden_dim, hidden_dim, (3, 3), strides=(2, 2), padding=1, dtype=dtype, param_dtype=param_dtype, rngs=rngs
+        )
+        self.conv3 = nnx.Conv(
+            hidden_dim, emb_dim, (3, 3), strides=(2, 2), padding=1, dtype=dtype, param_dtype=param_dtype, rngs=rngs
+        )
+        self.fc = nnx.Linear(emb_dim, emb_dim, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
 
     def __call__(self, x: jnp.ndarray) -> jnp.ndarray:
         # Expected input shape: (B, H, W, C)
@@ -40,16 +48,18 @@ class StandardClassifier(nnx.Module):
         emb_dim: int,
         num_classes: int = 2,
         *,
+        dtype: jnp.dtype = jnp.float32,
+        param_dtype: jnp.dtype = jnp.float32,
         rngs: nnx.Rngs,
     ):
         self.backbone = backbone
-        self.classifier = nnx.Linear(emb_dim, num_classes, rngs=rngs)
+        self.classifier = nnx.Linear(emb_dim, num_classes, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
         self.num_classes = num_classes
         self.emb_dim = emb_dim
 
     def __call__(self, x: jnp.ndarray, return_emb: bool = False) -> jnp.ndarray | tuple[jnp.ndarray, jnp.ndarray]:
         emb = self.backbone(x)
-        logits = self.classifier(emb)
+        logits = self.classifier(emb).astype(jnp.float32)
         if return_emb:
             return logits, emb
         return logits

@@ -3,6 +3,7 @@
 from typing import Any
 
 import jax
+import jax.numpy as jnp
 import optax
 from flax import nnx
 
@@ -37,11 +38,14 @@ def run_centralized_training(
         in_channels = config.image_shape[-1]
         model_name = config.model
 
+    compute_dtype = jnp.bfloat16 if getattr(config, "precision", "bfloat16") == "bfloat16" else jnp.float32
     model = create_model(
         model_name=model_name,
         num_classes=config.num_classes,
         in_channels=in_channels,
         is_fedsr=False,
+        dtype=compute_dtype,
+        param_dtype=jnp.float32,
         rngs=nnx.Rngs(params=int(model_rng[0])),
     )
 

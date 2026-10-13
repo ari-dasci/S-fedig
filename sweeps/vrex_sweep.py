@@ -24,6 +24,12 @@ def make_objective(
     batch_size: int = 64,
     eval_batch_size: int = 256,
     eval_every: int = 5,
+    precision: str = "bfloat16",
+    data_workers: int = 0,
+    data_threads: int = 4,
+    data_prefetch: int = 4,
+    max_samples_eval: int | None = None,
+    **kwargs,
 ) -> Callable[[optuna.Trial], float]:
     """Create objective function for Centralized V-REx hyperparameter sweep."""
 
@@ -37,6 +43,7 @@ def make_objective(
             method="vrex",
             model=model,  # type: ignore
             dataset=dataset,  # type: ignore
+            precision=precision,  # type: ignore
             num_clients=clients,
             epochs=epochs,
             batch_size=batch_size,
@@ -45,6 +52,10 @@ def make_objective(
             seed=seed,
             data_dir=data_dir,
             skew_mode=skew_mode,
+            data_workers=data_workers,
+            data_threads=data_threads,
+            data_prefetch=data_prefetch,
+            max_samples_eval=max_samples_eval,
             optimizer=optimizer,
             learning_rate=learning_rate,
             variance_weight=variance_weight,
@@ -106,6 +117,12 @@ def run_sweep(
     batch_size: int = 64,
     eval_batch_size: int = 256,
     eval_every: int = 5,
+    precision: str = "bfloat16",
+    data_workers: int = 0,
+    data_threads: int = 4,
+    data_prefetch: int = 4,
+    max_samples_eval: int | None = None,
+    **kwargs,
 ) -> optuna.Study:
     """Run Centralized V-REx Optuna sweep."""
     study_name = build_study_name(
@@ -125,6 +142,12 @@ def run_sweep(
         batch_size=batch_size,
         eval_batch_size=eval_batch_size,
         eval_every=eval_every,
+        precision=precision,
+        data_workers=data_workers,
+        data_threads=data_threads,
+        data_prefetch=data_prefetch,
+        max_samples_eval=max_samples_eval,
+        **kwargs,
     )
     study.optimize(objective, n_trials=n_trials)
     print(f"V-REx Sweep finished! Best trial: {study.best_trial.value:.4f}")

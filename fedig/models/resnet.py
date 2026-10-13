@@ -4,15 +4,32 @@ import jax.numpy as jnp
 from flax import nnx
 
 
-def get_norm_layer(features: int, norm_type: str = "group_norm", rngs: nnx.Rngs | None = None) -> nnx.Module:
+def get_norm_layer(
+    features: int,
+    norm_type: str = "group_norm",
+    dtype: jnp.dtype = jnp.float32,
+    param_dtype: jnp.dtype = jnp.float32,
+    rngs: nnx.Rngs | None = None,
+) -> nnx.Module:
     """Create normalization layer (GroupNorm or LayerNorm) compatible with DG."""
     if norm_type == "group_norm":
         num_groups = min(32, features)
         while features % num_groups != 0 and num_groups > 1:
             num_groups //= 2
-        return nnx.GroupNorm(num_groups=num_groups, num_features=features, rngs=rngs)
+        return nnx.GroupNorm(
+            num_features=features,
+            num_groups=num_groups,
+            dtype=dtype,
+            param_dtype=param_dtype,
+            rngs=rngs,
+        )
     elif norm_type == "layer_norm":
-        return nnx.LayerNorm(num_features=features, rngs=rngs)
+        return nnx.LayerNorm(
+            num_features=features,
+            dtype=dtype,
+            param_dtype=param_dtype,
+            rngs=rngs,
+        )
     else:
         raise ValueError(f"Unsupported norm_type: {norm_type}")
 
@@ -27,6 +44,8 @@ class BasicBlock(nnx.Module):
         stride: int = 1,
         norm_type: str = "group_norm",
         *,
+        dtype: jnp.dtype = jnp.float32,
+        param_dtype: jnp.dtype = jnp.float32,
         rngs: nnx.Rngs,
     ):
         self.conv1 = nnx.Conv(
@@ -36,9 +55,11 @@ class BasicBlock(nnx.Module):
             strides=(stride, stride),
             padding=1,
             use_bias=False,
+            dtype=dtype,
+            param_dtype=param_dtype,
             rngs=rngs,
         )
-        self.norm1 = get_norm_layer(out_features, norm_type, rngs=rngs)
+        self.norm1 = get_norm_layer(out_features, norm_type, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
         self.conv2 = nnx.Conv(
             out_features,
             out_features,
@@ -46,9 +67,11 @@ class BasicBlock(nnx.Module):
             strides=(1, 1),
             padding=1,
             use_bias=False,
+            dtype=dtype,
+            param_dtype=param_dtype,
             rngs=rngs,
         )
-        self.norm2 = get_norm_layer(out_features, norm_type, rngs=rngs)
+        self.norm2 = get_norm_layer(out_features, norm_type, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
 
         if stride != 1 or in_features != out_features:
             self.shortcut = nnx.Sequential(
@@ -58,9 +81,11 @@ class BasicBlock(nnx.Module):
                     kernel_size=(1, 1),
                     strides=(stride, stride),
                     use_bias=False,
+                    dtype=dtype,
+                    param_dtype=param_dtype,
                     rngs=rngs,
                 ),
-                get_norm_layer(out_features, norm_type, rngs=rngs),
+                get_norm_layer(out_features, norm_type, dtype=dtype, param_dtype=param_dtype, rngs=rngs),
             )
         else:
             self.shortcut = None
@@ -86,6 +111,8 @@ class ResNet18Backbone(nnx.Module):
         first_conv_stride: int = 1,
         norm_type: str = "group_norm",
         *,
+        dtype: jnp.dtype = jnp.float32,
+        param_dtype: jnp.dtype = jnp.float32,
         rngs: nnx.Rngs,
     ):
         self.emb_dim = 512
@@ -96,25 +123,27 @@ class ResNet18Backbone(nnx.Module):
             strides=(first_conv_stride, first_conv_stride),
             padding=1,
             use_bias=False,
+            dtype=dtype,
+            param_dtype=param_dtype,
             rngs=rngs,
         )
-        self.norm1 = get_norm_layer(64, norm_type, rngs=rngs)
+        self.norm1 = get_norm_layer(64, norm_type, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
 
         self.layer1 = nnx.Sequential(
-            BasicBlock(64, 64, stride=1, norm_type=norm_type, rngs=rngs),
-            BasicBlock(64, 64, stride=1, norm_type=norm_type, rngs=rngs),
+            BasicBlock(64, 64, stride=1, norm_type=norm_type, dtype=dtype, param_dtype=param_dtype, rngs=rngs),
+            BasicBlock(64, 64, stride=1, norm_type=norm_type, dtype=dtype, param_dtype=param_dtype, rngs=rngs),
         )
         self.layer2 = nnx.Sequential(
-            BasicBlock(64, 128, stride=2, norm_type=norm_type, rngs=rngs),
-            BasicBlock(128, 128, stride=1, norm_type=norm_type, rngs=rngs),
+            BasicBlock(64, 128, stride=2, norm_type=norm_type, dtype=dtype, param_dtype=param_dtype, rngs=rngs),
+            BasicBlock(128, 128, stride=1, norm_type=norm_type, dtype=dtype, param_dtype=param_dtype, rngs=rngs),
         )
         self.layer3 = nnx.Sequential(
-            BasicBlock(128, 256, stride=2, norm_type=norm_type, rngs=rngs),
-            BasicBlock(256, 256, stride=1, norm_type=norm_type, rngs=rngs),
+            BasicBlock(128, 256, stride=2, norm_type=norm_type, dtype=dtype, param_dtype=param_dtype, rngs=rngs),
+            BasicBlock(256, 256, stride=1, norm_type=norm_type, dtype=dtype, param_dtype=param_dtype, rngs=rngs),
         )
         self.layer4 = nnx.Sequential(
-            BasicBlock(256, 512, stride=2, norm_type=norm_type, rngs=rngs),
-            BasicBlock(512, 512, stride=1, norm_type=norm_type, rngs=rngs),
+            BasicBlock(256, 512, stride=2, norm_type=norm_type, dtype=dtype, param_dtype=param_dtype, rngs=rngs),
+            BasicBlock(512, 512, stride=1, norm_type=norm_type, dtype=dtype, param_dtype=param_dtype, rngs=rngs),
         )
 
     def __call__(self, x: jnp.ndarray) -> jnp.ndarray:
