@@ -61,6 +61,9 @@ def main():
     )
     parser.add_argument("--clients", type=int, default=3, help="Number of federated clients")
     parser.add_argument("--rounds", type=int, default=50, help="Rounds / epochs per trial")
+    parser.add_argument("--batch-size", type=int, default=64, help="Minibatch size per client")
+    parser.add_argument("--eval-batch-size", type=int, default=256, help="Evaluation minibatch size")
+    parser.add_argument("--eval-every", type=int, default=5, help="Evaluate every N rounds")
     parser.add_argument("--n-trials", type=int, default=20, help="Number of Optuna trials per sweep")
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     parser.add_argument(
@@ -86,7 +89,7 @@ def main():
     print(f" Methods:   {methods}")
     print(f" Datasets:  {datasets}")
     print(f" Skew Mode: {args.skew_mode}")
-    print(f" Model:     {args.model} | Clients: {args.clients} | Rounds: {args.rounds}")
+    print(f" Model:     {args.model} | Clients: {args.clients} | Rounds: {args.rounds} | Batch Size: {args.batch_size}")
     print(f" Trials:    {args.n_trials} per sweep")
     print("============================================================")
 
@@ -109,6 +112,9 @@ def main():
                     "skew_mode": args.skew_mode,
                     "storage": args.storage,
                     "no_log": args.no_log,
+                    "batch_size": args.batch_size,
+                    "eval_batch_size": args.eval_batch_size,
+                    "eval_every": args.eval_every,
                 }
                 if m == "vrex":
                     sweep_kwargs["epochs"] = args.rounds

@@ -21,6 +21,9 @@ def make_objective(
     skew_mode: str = "unidirectional",
     no_log: bool = False,
     storage: str | None = None,
+    batch_size: int = 64,
+    eval_batch_size: int = 256,
+    eval_every: int = 5,
 ) -> Callable[[optuna.Trial], float]:
     """Create objective function for FedAvg hyperparameter sweep."""
 
@@ -36,6 +39,9 @@ def make_objective(
             dataset=dataset,  # type: ignore
             num_clients=clients,
             rounds=rounds,
+            batch_size=batch_size,
+            eval_batch_size=eval_batch_size,
+            eval_every=eval_every,
             seed=seed,
             data_dir=data_dir,
             skew_mode=skew_mode,
@@ -97,9 +103,12 @@ def run_sweep(
     skew_mode: str = "unidirectional",
     storage: str | None = DEFAULT_STORAGE,
     no_log: bool = False,
+    batch_size: int = 64,
+    eval_batch_size: int = 256,
+    eval_every: int = 5,
 ) -> optuna.Study:
     """Run FedAvg Optuna sweep."""
-    study_name = build_study_name("fedavg", dataset, clients, rounds, skew_mode=skew_mode)
+    study_name = build_study_name("fedavg", dataset, clients, rounds, skew_mode=skew_mode, batch_size=batch_size)
     study = create_study_with_retry(study_name=study_name, storage=storage, direction="maximize")
     objective = make_objective(
         dataset=dataset,
@@ -111,6 +120,9 @@ def run_sweep(
         skew_mode=skew_mode,
         no_log=no_log,
         storage=storage,
+        batch_size=batch_size,
+        eval_batch_size=eval_batch_size,
+        eval_every=eval_every,
     )
     study.optimize(objective, n_trials=n_trials)
     print(f"FedAvg Sweep finished! Best trial: {study.best_trial.value:.4f}")
@@ -124,6 +136,9 @@ if __name__ == "__main__":
     parser.add_argument("--model", type=str, default="simple_cnn")
     parser.add_argument("--clients", type=int, default=2)
     parser.add_argument("--rounds", type=int, default=50)
+    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--eval-batch-size", type=int, default=256)
+    parser.add_argument("--eval-every", type=int, default=5)
     parser.add_argument("--n-trials", type=int, default=20)
     parser.add_argument("--data-dir", type=str, default=None)
     parser.add_argument(
@@ -149,4 +164,7 @@ if __name__ == "__main__":
         skew_mode=args.skew_mode,
         storage=args.storage,
         no_log=args.no_log,
+        batch_size=args.batch_size,
+        eval_batch_size=args.eval_batch_size,
+        eval_every=args.eval_every,
     )

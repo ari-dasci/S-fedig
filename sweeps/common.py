@@ -34,11 +34,16 @@ def build_study_name(
     clients: int,
     rounds: int,
     skew_mode: str = "unidirectional",
+    batch_size: int = 64,
 ) -> str:
     """Standardized Optuna study naming convention."""
+    base = f"{method_name}-sweep-{dataset}"
     if skew_mode and skew_mode != "unidirectional":
-        return f"{method_name}-sweep-{dataset}-{skew_mode}-c{clients}-r{rounds}"
-    return f"{method_name}-sweep-{dataset}-c{clients}-r{rounds}"
+        base = f"{base}-{skew_mode}"
+    base = f"{base}-c{clients}-r{rounds}"
+    if batch_size != 64:
+        base = f"{base}-b{batch_size}"
+    return base
 
 
 def create_study_with_retry(

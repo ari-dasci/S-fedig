@@ -40,6 +40,9 @@ def main():
     parser.add_argument("--clients", type=int, default=2)
     parser.add_argument("--rounds", type=int, default=50)
     parser.add_argument("--n-trials", type=int, default=20)
+    parser.add_argument("--batch-size", type=int, default=64, help="Minibatch size per client")
+    parser.add_argument("--eval-batch-size", type=int, default=256, help="Evaluation minibatch size")
+    parser.add_argument("--eval-every", type=int, default=5, help="Evaluate every N rounds")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--storage",
@@ -59,70 +62,45 @@ def main():
 
     args = parser.parse_args()
 
+    sweep_common_args = {
+        "dataset": args.dataset,
+        "model": args.model,
+        "clients": args.clients,
+        "n_trials": args.n_trials,
+        "seed": args.seed,
+        "data_dir": args.data_dir,
+        "skew_mode": args.skew_mode,
+        "storage": args.storage,
+        "no_log": args.no_log,
+        "batch_size": args.batch_size,
+        "eval_batch_size": args.eval_batch_size,
+        "eval_every": args.eval_every,
+    }
+
     if args.method == "fedig":
         run_fedig_sweep(
-            dataset=args.dataset,
-            model=args.model,
-            clients=args.clients,
             rounds=args.rounds,
-            n_trials=args.n_trials,
-            seed=args.seed,
-            data_dir=args.data_dir,
-            skew_mode=args.skew_mode,
-            storage=args.storage,
-            no_log=args.no_log,
+            **sweep_common_args,
         )
     elif args.method == "fedavg":
         run_fedavg_sweep(
-            dataset=args.dataset,
-            model=args.model,
-            clients=args.clients,
             rounds=args.rounds,
-            n_trials=args.n_trials,
-            seed=args.seed,
-            data_dir=args.data_dir,
-            skew_mode=args.skew_mode,
-            storage=args.storage,
-            no_log=args.no_log,
+            **sweep_common_args,
         )
     elif args.method == "fedsr":
         run_fedsr_sweep(
-            dataset=args.dataset,
-            model=args.model,
-            clients=args.clients,
             rounds=args.rounds,
-            n_trials=args.n_trials,
-            seed=args.seed,
-            data_dir=args.data_dir,
-            skew_mode=args.skew_mode,
-            storage=args.storage,
-            no_log=args.no_log,
+            **sweep_common_args,
         )
     elif args.method == "fediir":
         run_fediir_sweep(
-            dataset=args.dataset,
-            model=args.model,
-            clients=args.clients,
             rounds=args.rounds,
-            n_trials=args.n_trials,
-            seed=args.seed,
-            data_dir=args.data_dir,
-            skew_mode=args.skew_mode,
-            storage=args.storage,
-            no_log=args.no_log,
+            **sweep_common_args,
         )
     elif args.method == "vrex":
         run_vrex_sweep(
-            dataset=args.dataset,
-            model=args.model,
-            clients=args.clients,
             epochs=args.rounds,
-            n_trials=args.n_trials,
-            seed=args.seed,
-            data_dir=args.data_dir,
-            skew_mode=args.skew_mode,
-            storage=args.storage,
-            no_log=args.no_log,
+            **sweep_common_args,
         )
 
 
