@@ -191,6 +191,9 @@ def create_irm_prob_colored_mnist(
     data_dir: str | None = None,
     seed: int = 42,
     val_fraction: float = 0.2,
+    worker_count: int = 0,
+    num_threads: int = 0,
+    prefetch_buffer_size: int = 2,
 ) -> tuple[VectorizedClientDataLoader, DatasetSplit, DatasetSplit]:
     """Create the classic IRM benchmark Colored MNIST dataset with 2 train environments.
 
@@ -222,6 +225,9 @@ def create_irm_prob_colored_mnist(
         client_data=client_data,
         batch_size=batch_size,
         seed=seed,
+        worker_count=worker_count,
+        num_threads=num_threads,
+        prefetch_buffer_size=prefetch_buffer_size,
     )
     test_split = DatasetSplit(x=te_x, y=te_y)
     return train_loader, val_split, test_split
@@ -236,6 +242,9 @@ def create_prob_colored_mnist(
     data_dir: str | None = None,
     seed: int = 42,
     val_fraction: float = 0.2,
+    worker_count: int = 0,
+    num_threads: int = 0,
+    prefetch_buffer_size: int = 2,
 ) -> tuple[VectorizedClientDataLoader, DatasetSplit, DatasetSplit]:
     """Create multi-client Probabilistic Colored MNIST with Beta-distributed correlation."""
     train_x, train_y, test_x, test_y = load_mnist_raw(data_dir=data_dir)
@@ -269,6 +278,9 @@ def create_prob_colored_mnist(
         client_data=client_data,
         batch_size=batch_size,
         seed=seed,
+        worker_count=worker_count,
+        num_threads=num_threads,
+        prefetch_buffer_size=prefetch_buffer_size,
     )
     test_split = DatasetSplit(x=te_x, y=te_y)
     return train_loader, val_split, test_split

@@ -3,7 +3,13 @@
 import numpy as np
 
 from fedig.config import ExperimentConfig
-from fedig.data.base import DatasetSplit, FederatedBatch, VectorizedClientDataLoader
+from fedig.data.base import (
+    ClientSliceDataSource,
+    DatasetSplit,
+    FederatedBatch,
+    FederatedClientDataSource,
+    VectorizedClientDataLoader,
+)
 from fedig.data.colored_mnist import (
     create_irm_prob_colored_mnist,
     create_prob_colored_mnist,
@@ -24,6 +30,9 @@ def get_federated_data(
     dataset = config.dataset
     batch_size = config.batch_size
     seed = config.seed
+    worker_count = config.data_workers
+    num_threads = config.data_threads
+    prefetch_buffer_size = config.data_prefetch
 
     if dataset == "irm_prob_colored_mnist":
         return create_irm_prob_colored_mnist(
@@ -32,6 +41,9 @@ def get_federated_data(
             data_dir=config.data_dir,
             seed=seed,
             val_fraction=config.val_fraction,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
         )
     elif dataset == "prob_colored_mnist":
         return create_prob_colored_mnist(
@@ -43,6 +55,9 @@ def get_federated_data(
             data_dir=config.data_dir,
             seed=seed,
             val_fraction=config.val_fraction,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
         )
     elif dataset == "pacs":
         test_domain = config.test_domain or "sketch"
@@ -55,6 +70,9 @@ def get_federated_data(
             data_dir=config.data_dir,
             seed=seed,
             val_fraction=config.val_fraction,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
         )
     elif dataset == "vlcs":
         test_domain = config.test_domain or "VOC2007"
@@ -67,6 +85,9 @@ def get_federated_data(
             data_dir=config.data_dir,
             seed=seed,
             val_fraction=config.val_fraction,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
         )
     elif dataset == "waterbirds":
         img_size = config.image_shape[0]
@@ -79,6 +100,9 @@ def get_federated_data(
             data_dir=config.data_dir,
             seed=seed,
             skew_mode=config.skew_mode,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
         )
     elif dataset == "synthetic":
         rng = np.random.default_rng(seed)
@@ -98,7 +122,14 @@ def get_federated_data(
         test_x = rng.normal(size=(50, H, W, C)).astype(np.float32)
         test_y = rng.integers(0, C_out, size=(50,)).astype(np.int32)
         return (
-            VectorizedClientDataLoader(client_data, batch_size=batch_size, seed=seed),
+            VectorizedClientDataLoader(
+                client_data,
+                batch_size=batch_size,
+                seed=seed,
+                worker_count=worker_count,
+                num_threads=num_threads,
+                prefetch_buffer_size=prefetch_buffer_size,
+            ),
             DatasetSplit(x=val_x, y=val_y),
             DatasetSplit(x=test_x, y=test_y),
         )
@@ -107,8 +138,10 @@ def get_federated_data(
 
 
 __all__ = [
+    "ClientSliceDataSource",
     "DatasetSplit",
     "FederatedBatch",
+    "FederatedClientDataSource",
     "VectorizedClientDataLoader",
     "create_irm_prob_colored_mnist",
     "create_pacs_federated",

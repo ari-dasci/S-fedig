@@ -3,6 +3,7 @@
 import os
 
 import numpy as np
+import pytest
 
 from fedig.config import ExperimentConfig
 from fedig.data import (
@@ -395,3 +396,219 @@ def test_waterbirds_skew_modes():
         batch = loader.sample_batch()
         assert batch.x.shape[0] == 4
         assert batch.x.shape[1] == 8
+
+
+def test_grain_data_sources_direct():
+    """Verify Grain FederatedClientDataSource and ClientSliceDataSource interfaces directly."""
+    from fedig.data.base import ClientSliceDataSource, FederatedClientDataSource
+
+    # 1. ClientSliceDataSource
+    x = np.ones((10, 4), dtype=np.float32)
+    y = np.arange(10, dtype=np.int32)
+    slice_src = ClientSliceDataSource(x, y)
+    assert len(slice_src) == 10
+    assert "ClientSliceDataSource" in repr(slice_src)
+    item = slice_src[3]
+    assert item["x"].shape == (4,)
+    assert item["y"] == 3
+
+    # 2. FederatedClientDataSource - uniform lengths
+    c0 = (np.ones((10, 4), dtype=np.float32), np.zeros(10, dtype=np.int32))
+    c1 = (np.ones((10, 4), dtype=np.float32) * 2, np.ones(10, dtype=np.int32))
+    fed_src = FederatedClientDataSource([c0, c1], batch_size=4, seed=42)
+    assert fed_src.is_uniform_length
+    assert fed_src.num_clients == 2
+    assert "FederatedClientDataSource" in repr(fed_src)
+    batch = fed_src[0]
+    assert batch["x"].shape == (2, 4, 4)
+    assert batch["y"].shape == (2, 4)
+
+    # 3. FederatedClientDataSource - irregular lengths
+    c2 = (np.ones((7, 4), dtype=np.float32) * 3, np.ones(7, dtype=np.int32) * 2)
+    fed_irreg = FederatedClientDataSource([c0, c2], batch_size=4, seed=42)
+    assert not fed_irreg.is_uniform_length
+    batch_irreg = fed_irreg[0]
+    assert batch_irreg["x"].shape == (2, 4, 4)
+    assert batch_irreg["y"].shape == (2, 4)
+
+
+def test_grain_threading_prefetch_and_iterator():
+    """Verify VectorizedClientDataLoader with multithreading prefetching and Python iteration."""
+    from fedig.data.base import VectorizedClientDataLoader
+
+    c0 = (np.random.randn(20, 8).astype(np.float32), np.zeros(20, dtype=np.int32))
+    c1 = (np.random.randn(20, 8).astype(np.float32), np.ones(20, dtype=np.int32))
+
+    loader = VectorizedClientDataLoader(
+        [c0, c1],
+        batch_size=4,
+        seed=42,
+        num_threads=2,
+        prefetch_buffer_size=4,
+    )
+
+    assert loader.grain_source is not None
+    assert loader.grain_dataset is not None
+    assert loader.grain_iter_dataset is not None
+
+    # Test sample_batch
+    batch1 = loader.sample_batch()
+    assert batch1.x.shape == (2, 4, 8)
+    assert batch1.y.shape == (2, 4)
+
+    # Test Python iterator interface
+    count = 0
+    for batch in loader:
+        assert batch.x.shape == (2, 4, 8)
+        assert batch.y.shape == (2, 4)
+        count += 1
+        if count >= 5:
+            break
+
+    loader.close()
+
+
+def test_grain_multiprocessing_workers():
+    """Verify VectorizedClientDataLoader with multi-process workers (worker_count > 0)."""
+    from fedig.data.base import VectorizedClientDataLoader
+
+    c0 = (np.random.randn(30, 4).astype(np.float32), np.zeros(30, dtype=np.int32))
+    c1 = (np.random.randn(30, 4).astype(np.float32), np.ones(30, dtype=np.int32))
+
+    with VectorizedClientDataLoader(
+        [c0, c1],
+        batch_size=8,
+        seed=100,
+        worker_count=2,
+        prefetch_buffer_size=2,
+    ) as loader:
+        b1 = loader.sample_batch()
+        b2 = loader.sample_batch()
+        assert b1.x.shape == (2, 8, 4)
+        assert b1.y.shape == (2, 8)
+        assert b2.x.shape == (2, 8, 4)
+        assert b2.y.shape == (2, 8)
+
+
+def test_grain_operations_transform():
+    """Verify passing transformations to VectorizedClientDataLoader via operations argument."""
+    from fedig.data.base import VectorizedClientDataLoader
+
+    def double_features(element):
+        element["x"] = element["x"] * 2.0
+        return element
+
+    c0 = (np.ones((10, 4), dtype=np.float32), np.zeros(10, dtype=np.int32))
+    c1 = (np.ones((10, 4), dtype=np.float32) * 2, np.ones(10, dtype=np.int32))
+
+    loader = VectorizedClientDataLoader(
+        [c0, c1],
+        batch_size=4,
+        seed=42,
+        operations=[double_features],
+    )
+
+    batch = loader.sample_batch()
+    assert np.allclose(batch.x[0], 2.0)
+    assert np.allclose(batch.x[1], 4.0)
+    loader.close()
+
+
+def test_grain_per_client_dataset_access():
+    """Verify get_client_source and get_client_dataset on VectorizedClientDataLoader."""
+    from fedig.data.base import VectorizedClientDataLoader
+
+    c0 = (np.ones((15, 6), dtype=np.float32), np.zeros(15, dtype=np.int32))
+    c1 = (np.ones((25, 6), dtype=np.float32) * 5, np.ones(25, dtype=np.int32))
+
+    loader = VectorizedClientDataLoader([c0, c1], batch_size=4, seed=42)
+
+    src0 = loader.get_client_source(0)
+    assert len(src0) == 15
+    src1 = loader.get_client_source(1)
+    assert len(src1) == 25
+
+    ds0 = loader.get_client_dataset(0, shuffle=True, repeat=False)
+    assert len(ds0) == 15
+    item0 = ds0[0]
+    assert item0["x"].shape == (6,)
+
+    classic_loader = loader.as_grain_dataloader()
+    it = iter(classic_loader)
+    first_b = next(it)
+    assert first_b["x"].shape == (2, 4, 6)
+    assert first_b["y"].shape == (2, 4)
+
+    loader.close()
+
+
+def test_grain_config_propagation():
+    """Verify that ExperimentConfig grain options propagate through get_federated_data."""
+    cfg = ExperimentConfig(
+        dataset="synthetic",
+        num_clients=2,
+        batch_size=4,
+        image_shape=(16, 16, 3),
+        data_workers=0,
+        data_threads=2,
+        data_prefetch=3,
+    )
+    loader, val_split, test_split = get_federated_data(cfg)
+    assert loader.num_threads == 2
+    assert loader.prefetch_buffer_size == 3
+    batch = loader.sample_batch()
+    assert batch.x.shape == (2, 4, 16, 16, 3)
+    loader.close()
+
+
+def test_grain_edge_cases_and_error_handling():
+    """Verify bounds checking, negative index wrapping, and zero-client handling."""
+    from fedig.data.base import FederatedClientDataSource, VectorizedClientDataLoader
+
+    # 1. Empty DataSource
+    empty_src = FederatedClientDataSource([], batch_size=4, seed=42)
+    assert len(empty_src) == 0
+    with pytest.raises(IndexError):
+        _ = empty_src[0]
+
+    # 2. Out of bounds and negative indexing on non-empty DataSource
+    c0 = (np.ones((10, 4), dtype=np.float32), np.zeros(10, dtype=np.int32))
+    fed_src = FederatedClientDataSource([c0], batch_size=2, seed=42)
+    # Negative indexing within bounds should wrap
+    last_item = fed_src[-1]
+    assert last_item["x"].shape == (1, 2, 4)
+    # Out of bounds should raise IndexError
+    with pytest.raises(IndexError):
+        _ = fed_src[10_000_000]
+    with pytest.raises(IndexError):
+        _ = fed_src[-10_000_001]
+
+    # 3. Empty VectorizedClientDataLoader iteration stops immediately
+    loader_zero = VectorizedClientDataLoader([], batch_size=4, seed=42)
+    with pytest.raises(StopIteration):
+        next(loader_zero)
+    # Empty loader cannot construct Grain DataLoader
+    with pytest.raises(ValueError):
+        loader_zero.as_grain_dataloader()
+
+    # 4. Negative client indexing on VectorizedClientDataLoader
+    c1 = (np.ones((10, 4), dtype=np.float32) * 2, np.ones(10, dtype=np.int32))
+    loader = VectorizedClientDataLoader([c0, c1], batch_size=2, seed=42)
+    src_last = loader.get_client_source(-1)
+    assert np.allclose(src_last.x, 2.0)
+    with pytest.raises(IndexError):
+        loader.get_client_source(5)
+    with pytest.raises(IndexError):
+        loader.get_client_source(-5)
+
+    # 5. Operations propagated to as_grain_dataloader
+    def add_ten(element):
+        element["y"] = element["y"] + 10
+        return element
+
+    op_loader = VectorizedClientDataLoader([c0], batch_size=2, seed=42, operations=[add_ten])
+    dl = op_loader.as_grain_dataloader()
+    batch = next(iter(dl))
+    assert np.all(batch["y"] == 10)
+    op_loader.close()
+    loader.close()

@@ -66,6 +66,9 @@ class ExperimentConfig:
     beta_alpha: float = 8.5
     beta_beta: float = 2.0
     skew_mode: Literal["unidirectional", "bidirectional", "extreme"] = "unidirectional"
+    data_workers: int = 0  # Number of multi-process workers for Grain (0 = in-process)
+    data_threads: int = 0  # Number of reader threads for Grain prefetching
+    data_prefetch: int = 2  # Buffer size for Grain prefetching
 
     # Logging (Weights & Biases only)
     no_log: bool = False

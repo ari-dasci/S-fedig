@@ -136,6 +136,9 @@ def create_vlcs_federated(
     max_samples_per_domain: int | None = None,
     seed: int = 42,
     val_fraction: float = 0.2,
+    worker_count: int = 0,
+    num_threads: int = 0,
+    prefetch_buffer_size: int = 2,
 ) -> tuple[VectorizedClientDataLoader, DatasetSplit, DatasetSplit]:
     """Load VLCS dataset where each training domain is one client.
 
@@ -149,6 +152,9 @@ def create_vlcs_federated(
         seed: Random seed.
         val_fraction: Fraction of each training domain held out as validation (the test
             domain is never used for model selection).
+        worker_count: Number of worker processes for Grain.
+        num_threads: Number of background threads for Grain prefetching.
+        prefetch_buffer_size: Buffer size for Grain prefetching.
 
     Returns:
         (train_loader, val_split, test_split)
@@ -170,7 +176,14 @@ def create_vlcs_federated(
         y_te = rng.integers(0, 5, size=(n_test,)).astype(np.int32)
         train_clients, val_split = holdout_validation(train_clients, val_fraction, seed)
         return (
-            VectorizedClientDataLoader(train_clients, batch_size=batch_size, seed=seed),
+            VectorizedClientDataLoader(
+                train_clients,
+                batch_size=batch_size,
+                seed=seed,
+                worker_count=worker_count,
+                num_threads=num_threads,
+                prefetch_buffer_size=prefetch_buffer_size,
+            ),
             val_split,
             DatasetSplit(x=x_te, y=y_te),
         )
@@ -195,6 +208,13 @@ def create_vlcs_federated(
     x_test, y_test = _load_domain_images(test_path, image_size=image_size, max_samples=max_samples_per_domain)
 
     client_data, val_split = holdout_validation(client_data, val_fraction, seed)
-    train_loader = VectorizedClientDataLoader(client_data, batch_size=batch_size, seed=seed)
+    train_loader = VectorizedClientDataLoader(
+        client_data,
+        batch_size=batch_size,
+        seed=seed,
+        worker_count=worker_count,
+        num_threads=num_threads,
+        prefetch_buffer_size=prefetch_buffer_size,
+    )
     test_split = DatasetSplit(x=x_test, y=y_test)
     return train_loader, val_split, test_split

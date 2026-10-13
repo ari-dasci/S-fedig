@@ -1,16 +1,24 @@
-"""Vectorized data structures and federated batch samplers for JAX."""
+"""Vectorized data structures and federated batch samplers powered by Grain for JAX."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
+import grain
 import jax.numpy as jnp
 import numpy as np
+from absl import flags
+
+# Ensure Grain absl flags are parsed in non-absl environments
+if not flags.FLAGS.is_parsed():
+    flags.FLAGS.mark_as_parsed()
 
 
 @dataclass
 class FederatedBatch:
     """A synchronized multi-client batch ready for vectorized processing with JAX vmap."""
 
-    x: jnp.ndarray  # Shape: (num_clients, batch_size, H, W, C)
+    x: jnp.ndarray  # Shape: (num_clients, batch_size, H, W, C) or (num_clients, batch_size, D)
     y: jnp.ndarray  # Shape: (num_clients, batch_size)
 
 
@@ -26,11 +34,46 @@ class DatasetSplit:
         return jnp.asarray(self.x), jnp.asarray(self.y)
 
 
-class VectorizedClientDataLoader:
-    """Vectorized data loader storing client datasets in memory.
+def _wrap_for_dataloader(op: Any) -> Any:
+    """Ensure an operation is compatible with classic grain.DataLoader iterator protocol."""
+    if isinstance(op, grain.transforms.Transformation):
+        return op
 
-    Provides fast, reproducible, vectorized batch generation across all clients
-    simultaneously for synchronized communication rounds.
+    def _iter_transform(parent: Any) -> Any:
+        for element in parent:
+            if hasattr(element, "data") and hasattr(element, "metadata"):
+                new_data = op(element.data)
+                yield grain.Record(metadata=element.metadata, data=new_data)
+            else:
+                yield op(element)
+
+    return _iter_transform
+
+
+class ClientSliceDataSource(grain.sources.RandomAccessDataSource):
+    """Grain RandomAccessDataSource for a single federated client's local dataset."""
+
+    def __init__(self, x: np.ndarray, y: np.ndarray):
+        self.x = np.asarray(x, dtype=np.float32)
+        self.y = np.asarray(y, dtype=np.int32)
+
+    def __len__(self) -> int:
+        return len(self.x)
+
+    def __getitem__(self, idx: int) -> dict[str, np.ndarray]:
+        return {"x": self.x[idx], "y": self.y[idx]}
+
+    def __repr__(self) -> str:
+        return f"ClientSliceDataSource(num_samples={len(self.x)})"
+
+
+class FederatedClientDataSource(grain.sources.RandomAccessDataSource):
+    """Grain RandomAccessDataSource for synchronized multi-client federated batches.
+
+    For each record index, generates a multi-client batch of shape:
+        x: (num_clients, batch_size, ...)
+        y: (num_clients, batch_size)
+    ready for parallel vectorized execution across clients via JAX vmap.
     """
 
     def __init__(
@@ -39,15 +82,9 @@ class VectorizedClientDataLoader:
         batch_size: int = 64,
         seed: int = 42,
     ):
-        """
-        Args:
-            client_data: List of (x_k, y_k) arrays for each client k.
-            batch_size: Per-client batch size.
-            seed: Initial random seed.
-        """
         self.num_clients = len(client_data)
         self.batch_size = batch_size
-        self.rng = np.random.default_rng(seed)
+        self.seed = seed
 
         self.client_x: list[np.ndarray] = []
         self.client_y: list[np.ndarray] = []
@@ -58,17 +95,237 @@ class VectorizedClientDataLoader:
             self.client_y.append(np.asarray(y_k, dtype=np.int32))
             self.client_sizes.append(len(x_k))
 
-        # Check if all clients have the same sample count (for fully vectorized array slicing)
         self.is_uniform_length = len(set(self.client_sizes)) == 1
         if self.is_uniform_length and self.num_clients > 0:
-            self.stacked_x = np.stack(self.client_x, axis=0)  # (K, N, H, W, C)
+            self.stacked_x = np.stack(self.client_x, axis=0)  # (K, N, ...)
             self.stacked_y = np.stack(self.client_y, axis=0)  # (K, N)
         else:
             self.stacked_x = None
             self.stacked_y = None
 
+        max_client_size = max(self.client_sizes) if self.client_sizes else 0
+        self.epoch_batches = (
+            max(1, (max_client_size + self.batch_size - 1) // self.batch_size)
+            if max_client_size > 0
+            else 0
+        )
+
+    def __len__(self) -> int:
+        if self.num_clients == 0:
+            return 0
+        # Virtual sequence length enabling Grain's repeat/sampler pipelines to stream continuously
+        return 10_000_000
+
+    def __getitem__(self, idx: int) -> dict[str, np.ndarray]:
+        if self.num_clients == 0 or len(self) == 0:
+            raise IndexError("Index out of bounds: FederatedClientDataSource has 0 clients.")
+
+        if idx < 0:
+            idx = idx + len(self)
+        if idx < 0 or idx >= len(self):
+            raise IndexError(f"Index {idx} out of range [0, {len(self)}) for FederatedClientDataSource.")
+
+        seed = int((self.seed + idx) & 0x7FFFFFFF)
+        rng = np.random.default_rng(seed)
+
+        if self.is_uniform_length and self.stacked_x is not None and self.stacked_y is not None:
+            N = self.stacked_x.shape[1]
+            replace = N < self.batch_size
+            indices = np.stack(
+                [rng.choice(N, size=self.batch_size, replace=replace) for _ in range(self.num_clients)],
+                axis=0,
+            )
+            row_idx = np.arange(self.num_clients)[:, None]
+            batch_x = self.stacked_x[row_idx, indices]
+            batch_y = self.stacked_y[row_idx, indices]
+        else:
+            bx_list = []
+            by_list = []
+            for k in range(self.num_clients):
+                N_k = self.client_sizes[k]
+                replace = N_k < self.batch_size
+                sub_idx = rng.choice(N_k, size=self.batch_size, replace=replace)
+                bx_list.append(self.client_x[k][sub_idx])
+                by_list.append(self.client_y[k][sub_idx])
+            batch_x = np.stack(bx_list, axis=0)
+            batch_y = np.stack(by_list, axis=0)
+
+        return {"x": batch_x, "y": batch_y}
+
+    def __repr__(self) -> str:
+        return f"FederatedClientDataSource(num_clients={self.num_clients}, batch_size={self.batch_size})"
+
+
+class VectorizedClientDataLoader:
+    """Vectorized data loader storing client datasets in memory and powered by Grain.
+
+    Provides fast, reproducible, vectorized batch generation across all clients
+    simultaneously for synchronized communication rounds using Grain underneath.
+    Supports multithreading, multiple worker processes, and prefetching.
+    """
+
+    def __init__(
+        self,
+        client_data: list[tuple[np.ndarray, np.ndarray]],
+        batch_size: int = 64,
+        seed: int = 42,
+        *,
+        worker_count: int = 0,
+        num_workers: int | None = None,
+        num_threads: int = 0,
+        prefetch_buffer_size: int = 2,
+        worker_buffer_size: int | None = None,
+        operations: Sequence[Any] | None = None,
+    ):
+        """
+        Args:
+            client_data: List of (x_k, y_k) arrays for each client k.
+            batch_size: Per-client batch size.
+            seed: Initial random seed.
+            worker_count: Number of multi-process workers for Grain (0 = in-process).
+            num_workers: Alias for worker_count.
+            num_threads: Number of background reader threads for Grain prefetching.
+            prefetch_buffer_size: Buffer size for Grain prefetching.
+            worker_buffer_size: Buffer size per worker process. Defaults to prefetch_buffer_size.
+            operations: Optional sequence of Grain transformations to apply to batches.
+        """
+        self.num_clients = len(client_data)
+        self.batch_size = batch_size
+        self.seed = seed
+        self.rng = np.random.default_rng(seed)
+
+        self.worker_count = num_workers if num_workers is not None else worker_count
+        self.num_threads = num_threads
+        self.prefetch_buffer_size = prefetch_buffer_size
+        self.worker_buffer_size = worker_buffer_size or prefetch_buffer_size
+        self.operations = list(operations) if operations is not None else []
+
+        # Create the underlying Grain DataSource
+        self._grain_source = FederatedClientDataSource(
+            client_data=client_data,
+            batch_size=batch_size,
+            seed=seed,
+        )
+
+        # Expose legacy attributes for full backward compatibility
+        self.client_x = self._grain_source.client_x
+        self.client_y = self._grain_source.client_y
+        self.client_sizes = self._grain_source.client_sizes
+        self.is_uniform_length = self._grain_source.is_uniform_length
+        self.stacked_x = self._grain_source.stacked_x
+        self.stacked_y = self._grain_source.stacked_y
+
+        # Build Grain dataset pipeline
+        self._build_grain_pipeline()
+
+    def _build_grain_pipeline(self) -> None:
+        """Construct the Grain MapDataset -> IterDataset pipeline with prefetching/workers."""
+        if self.num_clients == 0:
+            self._grain_dataset = None
+            self._grain_iter_dataset = None
+            self._grain_iterator = None
+            return
+
+        ds = grain.MapDataset.source(self._grain_source).repeat(None)
+
+        for op in self.operations:
+            if hasattr(ds, "apply") and isinstance(op, grain.transforms.Transformation):
+                ds = ds.apply(op)
+            else:
+                ds = ds.map(op)
+
+        self._grain_dataset = ds
+
+        read_options = (
+            grain.ReadOptions(
+                num_threads=self.num_threads,
+                prefetch_buffer_size=self.prefetch_buffer_size,
+            )
+            if self.num_threads > 0
+            else None
+        )
+
+        iter_ds = ds.to_iter_dataset(read_options=read_options)
+
+        if self.worker_count > 0:
+            mp_opts = grain.MultiprocessingOptions(
+                num_workers=self.worker_count,
+                per_worker_buffer_size=self.worker_buffer_size,
+            )
+            iter_ds = iter_ds.mp_prefetch(options=mp_opts)
+
+        self._grain_iter_dataset = iter_ds
+        self._grain_iterator = iter(iter_ds)
+
+    @property
+    def grain_source(self) -> FederatedClientDataSource:
+        """Return the underlying Grain DataSource."""
+        return self._grain_source
+
+    @property
+    def grain_dataset(self) -> grain.MapDataset | None:
+        """Return the underlying Grain MapDataset."""
+        return self._grain_dataset
+
+    @property
+    def grain_iter_dataset(self) -> grain.IterDataset | None:
+        """Return the underlying Grain IterDataset."""
+        return self._grain_iter_dataset
+
+    @property
+    def epoch_batches(self) -> int:
+        """Return the logical number of batches in one federated epoch."""
+        return self._grain_source.epoch_batches
+
+    def get_client_source(self, client_id: int) -> ClientSliceDataSource:
+        """Return a Grain RandomAccessDataSource for a single client."""
+        if client_id < 0:
+            client_id = client_id + self.num_clients
+        if not (0 <= client_id < self.num_clients):
+            raise IndexError(f"Client index {client_id} out of bounds (total clients: {self.num_clients})")
+        return ClientSliceDataSource(self.client_x[client_id], self.client_y[client_id])
+
+    def get_client_dataset(
+        self,
+        client_id: int,
+        shuffle: bool = True,
+        repeat: bool = True,
+        seed: int | None = None,
+    ) -> grain.MapDataset:
+        """Return a Grain MapDataset for a single client with optional shuffle and repeat."""
+        src = self.get_client_source(client_id)
+        ds = grain.MapDataset.source(src)
+        if shuffle:
+            s = self.seed + client_id if seed is None else seed
+            ds = ds.shuffle(seed=s)
+        if repeat:
+            ds = ds.repeat(None)
+        return ds
+
+    def as_grain_dataloader(self, worker_count: int | None = None) -> grain.DataLoader:
+        """Return a classic grain.DataLoader instance on the federated data source."""
+        if self.num_clients == 0 or len(self._grain_source) == 0:
+            raise ValueError("Cannot create Grain DataLoader for empty client dataset (num_clients == 0).")
+        wc = self.worker_count if worker_count is None else worker_count
+        sampler = grain.samplers.IndexSampler(
+            num_records=len(self._grain_source),
+            shuffle=False,
+            seed=self.seed,
+            shard_options=grain.sharding.NoSharding(),
+            num_epochs=None,
+        )
+        grain_ops = [_wrap_for_dataloader(op) for op in self.operations]
+
+        return grain.DataLoader(
+            data_source=self._grain_source,
+            sampler=sampler,
+            operations=grain_ops,
+            worker_count=wc,
+            worker_buffer_size=self.worker_buffer_size,
+        )
+
     def sample_batch(self) -> FederatedBatch:
-        """Sample a batch of size `batch_size` from all clients simultaneously."""
+        """Sample a batch of size `batch_size` from all clients simultaneously using Grain."""
         if self.num_clients == 0:
             trailing_shape = self.client_x[0].shape[1:] if self.client_x else ()
             return FederatedBatch(
@@ -76,32 +333,44 @@ class VectorizedClientDataLoader:
                 y=jnp.empty((0, self.batch_size), dtype=jnp.int32),
             )
 
-        if self.is_uniform_length and self.stacked_x is not None and self.stacked_y is not None:
-            N = self.stacked_x.shape[1]
-            replace = N < self.batch_size
-            indices = np.stack(
-                [self.rng.choice(N, size=self.batch_size, replace=replace) for _ in range(self.num_clients)],
-                axis=0,
-            )
+        if self._grain_iterator is None:
+            self._build_grain_pipeline()
 
-            # Vectorized indexing
-            row_idx = np.arange(self.num_clients)[:, None]
-            batch_x = self.stacked_x[row_idx, indices]
-            batch_y = self.stacked_y[row_idx, indices]
-        else:
-            # Irregular client sizes: sample per client then stack
-            bx_list = []
-            by_list = []
-            for k in range(self.num_clients):
-                N_k = self.client_sizes[k]
-                replace = N_k < self.batch_size
-                idx = self.rng.choice(N_k, size=self.batch_size, replace=replace)
-                bx_list.append(self.client_x[k][idx])
-                by_list.append(self.client_y[k][idx])
-            batch_x = np.stack(bx_list, axis=0)
-            batch_y = np.stack(by_list, axis=0)
+        item = next(self._grain_iterator)
+        return FederatedBatch(
+            x=jnp.asarray(item["x"]),
+            y=jnp.asarray(item["y"]),
+        )
 
-        return FederatedBatch(x=jnp.asarray(batch_x), y=jnp.asarray(batch_y))
+    def __iter__(self) -> "VectorizedClientDataLoader":
+        return self
+
+    def __next__(self) -> FederatedBatch:
+        if self.num_clients == 0:
+            raise StopIteration
+        return self.sample_batch()
+
+    def close(self) -> None:
+        """Cleanly close Grain iterators and release worker resources."""
+        if hasattr(self, "_grain_iterator") and self._grain_iterator is not None:
+            if hasattr(self._grain_iterator, "close"):
+                try:
+                    self._grain_iterator.close()
+                except Exception:
+                    pass
+            self._grain_iterator = None
+
+    def __enter__(self) -> "VectorizedClientDataLoader":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
 
 
 def holdout_validation(

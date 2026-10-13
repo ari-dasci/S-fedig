@@ -15,7 +15,7 @@ The original PyTorch implementation suffered from severe I/O and orchestration b
 ### Key Architectural Tenets:
 1. **Flax NNX Split/Merge**: All models use Flax NNX. In training loops, `graphdef, params = nnx.split(model, nnx.Param)` separates static graph structure from mutable parameters. Inside JIT/vmap kernels, `nnx.merge(graphdef, params)` is used to execute forward passes.
 2. **Pure JAX Vectorization**: Parallelism across federated clients is achieved via `jax.vmap(client_step, in_axes=(None, 0, 0))`. Never loop sequentially over clients in Python during a communication round.
-3. **Zero-Copy In-Memory Data Loaders**: Datasets are preloaded or cached in memory as contiguous NumPy arrays. `VectorizedClientDataLoader` slices minibatches into tensors of shape `(num_clients, batch_size, ...)`.
+3. **Zero-Copy In-Memory Data Loaders with Grain**: Datasets are preloaded or cached in memory as contiguous NumPy arrays. `VectorizedClientDataLoader` is powered underneath by **Grain** (`FederatedClientDataSource`), producing vectorized minibatches into tensors of shape `(num_clients, batch_size, ...)`. Supports Grain prefetching, background reader threads, multi-process workers, and custom transformations without thread contention.
 4. **Device Agnosticism**: All JAX functions and array operations work seamlessly across CPU (local development/tests) and GPU (production cluster). Never write hardware-specific assumptions into model or method logic.
 
 ---

@@ -230,6 +230,9 @@ def create_waterbirds_federated(
     seed: int = 42,
     use_embeddings: bool = True,
     skew_mode: str = "unidirectional",
+    worker_count: int = 0,
+    num_threads: int = 0,
+    prefetch_buffer_size: int = 2,
 ) -> tuple[VectorizedClientDataLoader, DatasetSplit, DatasetSplit]:
     """Load Waterbirds dataset and partition training split across clients.
 
@@ -246,6 +249,10 @@ def create_waterbirds_federated(
         max_samples: Optional cap on total loaded samples for fast verification.
         seed: Random seed.
         use_embeddings: If True, transparently load pre-extracted embeddings when present.
+        skew_mode: Mode of client group skew ('unidirectional', 'bidirectional', 'extreme').
+        worker_count: Number of worker processes for Grain.
+        num_threads: Number of background threads for Grain prefetching.
+        prefetch_buffer_size: Buffer size for Grain prefetching.
 
     Returns:
         (train_loader, val_split, test_split)
@@ -297,7 +304,14 @@ def create_waterbirds_federated(
                         )
                     client_data.append((train_x[idx_k], train_y[idx_k]))
 
-                train_loader = VectorizedClientDataLoader(client_data, batch_size=batch_size, seed=seed)
+                train_loader = VectorizedClientDataLoader(
+                    client_data,
+                    batch_size=batch_size,
+                    seed=seed,
+                    worker_count=worker_count,
+                    num_threads=num_threads,
+                    prefetch_buffer_size=prefetch_buffer_size,
+                )
                 val_split = DatasetSplit(x=val_x, y=val_y, groups=val_groups)
                 test_split = DatasetSplit(x=test_x, y=test_y, groups=test_groups)
                 return train_loader, val_split, test_split
@@ -323,7 +337,14 @@ def create_waterbirds_federated(
         y_te = rng.integers(0, 2, size=(n_te,)).astype(np.int32)
         g_te = rng.integers(0, 4, size=(n_te,)).astype(np.int32)
         return (
-            VectorizedClientDataLoader(client_data, batch_size=batch_size, seed=seed),
+            VectorizedClientDataLoader(
+                client_data,
+                batch_size=batch_size,
+                seed=seed,
+                worker_count=worker_count,
+                num_threads=num_threads,
+                prefetch_buffer_size=prefetch_buffer_size,
+            ),
             DatasetSplit(x=x_val, y=y_val, groups=g_val),
             DatasetSplit(x=x_te, y=y_te, groups=g_te),
         )
@@ -408,5 +429,12 @@ def create_waterbirds_federated(
     val_split = _load_split(resolved_dir, val_rows, image_size)
     test_split = _load_split(resolved_dir, test_rows, image_size)
 
-    train_loader = VectorizedClientDataLoader(client_data, batch_size=batch_size, seed=seed)
+    train_loader = VectorizedClientDataLoader(
+        client_data,
+        batch_size=batch_size,
+        seed=seed,
+        worker_count=worker_count,
+        num_threads=num_threads,
+        prefetch_buffer_size=prefetch_buffer_size,
+    )
     return train_loader, val_split, test_split
