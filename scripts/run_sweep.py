@@ -26,7 +26,15 @@ def main():
         "--dataset",
         type=str,
         default="irm_prob_colored_mnist",
-        choices=["irm_prob_colored_mnist", "prob_colored_mnist", "pacs", "vlcs", "waterbirds", "synthetic"],
+        choices=[
+            "irm_prob_colored_mnist",
+            "prob_colored_mnist",
+            "pacs",
+            "vlcs",
+            "waterbirds",
+            "camelyon17",
+            "synthetic",
+        ],
     )
     parser.add_argument("--model", type=str, default="simple_cnn", choices=["simple_cnn", "resnet18"])
     parser.add_argument("--clients", type=int, default=2)

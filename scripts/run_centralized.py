@@ -19,7 +19,15 @@ def main():
         "--dataset",
         type=str,
         default="irm_prob_colored_mnist",
-        choices=["irm_prob_colored_mnist", "prob_colored_mnist", "pacs", "vlcs", "waterbirds", "synthetic"],
+        choices=[
+            "irm_prob_colored_mnist",
+            "prob_colored_mnist",
+            "pacs",
+            "vlcs",
+            "waterbirds",
+            "camelyon17",
+            "synthetic",
+        ],
     )
     parser.add_argument("--clients", type=int, default=2, help="Number of training environments")
     parser.add_argument("--epochs", type=int, default=50)
@@ -54,15 +62,20 @@ def main():
     elif args.dataset == "waterbirds":
         image_shape = (64, 64, 3)
         num_classes = 2
+    elif args.dataset == "camelyon17":
+        image_shape = (96, 96, 3)
+        num_classes = 2
     else:
         image_shape = (28, 28, 3)
         num_classes = 2
+
+    clients = 3 if (args.clients == 2 and args.dataset == "camelyon17") else args.clients
 
     config = ExperimentConfig(
         method="vrex",
         model=args.model,
         dataset=args.dataset,
-        num_clients=args.clients,
+        num_clients=clients,
         epochs=args.epochs,
         batch_size=args.batch_size,
         eval_every=args.eval_every,

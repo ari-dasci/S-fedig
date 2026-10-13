@@ -12,5 +12,5 @@ wheels/
 optuna.db
 *.db
 wandb/
-data/
-results/
+/data/
+/results/

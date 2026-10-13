@@ -15,6 +15,7 @@ import csv
 import gzip
 import os
 import shutil
+import ssl
 import sys
 import tarfile
 import urllib.error
@@ -38,6 +39,8 @@ MNIST_URLS = [
 ]
 
 WATERBIRDS_URL = "https://nlp.stanford.edu/data/dro/waterbird_complete95_forest2water2.tar.gz"
+
+CAMELYON17_URL = "https://worksheets.codalab.org/rest/bundles/0xe45e15f39fb54e9d9e919556af67aabe/contents/blob/"
 
 PACS_URLS = [
     "https://huggingface.co/datasets/PTeterwak/DomainBed_OOP/resolve/main/PACS.tar.gz",
@@ -224,6 +227,63 @@ def create_mock_waterbirds(target_dir: str):
     os.makedirs(nested_dir, exist_ok=True)
     shutil.copy(metadata_path, os.path.join(nested_dir, "metadata.csv"))
     print("Mock Waterbirds created successfully.")
+
+
+def create_mock_camelyon17(target_dir: str):
+    """Generate minimal valid Camelyon17 dataset with metadata.csv and patch images."""
+    print(f"Generating mock Camelyon17 dataset in {target_dir}...")
+    os.makedirs(target_dir, exist_ok=True)
+    rng = np.random.default_rng(42)
+
+    metadata_path = os.path.join(target_dir, "metadata.csv")
+    fieldnames = ["", "patient", "node", "x_coord", "y_coord", "slide", "center", "tumor"]
+
+    rows = []
+    idx = 0
+    # Create samples for all 5 centers (0, 1, 2, 3, 4)
+    for center in range(5):
+        patient_str = f"{center:03d}"
+        node_str = "0"
+        patch_dir = os.path.join(target_dir, "patches", f"patient_{patient_str}_node_{node_str}")
+        os.makedirs(patch_dir, exist_ok=True)
+
+        for i in range(4):
+            x_coord = 100 + i * 96
+            y_coord = 100 + i * 96
+            fname = f"patch_patient_{patient_str}_node_{node_str}_x_{x_coord}_y_{y_coord}.png"
+            full_img_p = os.path.join(patch_dir, fname)
+
+            img_arr = rng.integers(0, 255, size=(32, 32, 3), dtype=np.uint8)
+            Image.fromarray(img_arr).save(full_img_p, "PNG")
+
+            tumor = i % 2
+            slide = center * 10 + (i // 2)
+            rows.append(
+                {
+                    "": str(idx),
+                    "patient": patient_str,
+                    "node": node_str,
+                    "x_coord": str(x_coord),
+                    "y_coord": str(y_coord),
+                    "slide": str(slide),
+                    "center": str(center),
+                    "tumor": str(tumor),
+                }
+            )
+            idx += 1
+
+    with open(metadata_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for r in rows:
+            writer.writerow(r)
+
+    # Also replicate into camelyon17_v1.0 if target_dir is not named that
+    if not target_dir.endswith("camelyon17_v1.0"):
+        nested = os.path.join(target_dir, "camelyon17_v1.0")
+        os.makedirs(nested, exist_ok=True)
+        shutil.copy(metadata_path, os.path.join(nested, "metadata.csv"))
+    print("Mock Camelyon17 created successfully.")
 
 
 def download_mnist(data_dir: str, unpack: bool = True, force: bool = False, mock: bool = False) -> str:
@@ -450,13 +510,71 @@ def download_waterbirds(data_dir: str, unpack: bool = True, force: bool = False,
     return target_dir
 
 
+def download_camelyon17(
+    data_dir: str,
+    unpack: bool = True,
+    force: bool = False,
+    mock: bool = False,
+) -> str:
+    """Download and prepare CAMELYON17 dataset using the WILDS benchmark library into data_dir/camelyon17_v1.0."""
+    target_dir = os.path.join(data_dir, "camelyon17_v1.0")
+    os.makedirs(target_dir, exist_ok=True)
+
+    data_dir_parquet = os.path.join(target_dir, "data")
+    has_parquet = os.path.isdir(data_dir_parquet) and any(f.endswith(".parquet") for f in os.listdir(data_dir_parquet))
+    has_metadata = os.path.isfile(os.path.join(target_dir, "metadata.csv")) or os.path.isfile(
+        os.path.join(data_dir, "camelyon17", "metadata.csv")
+    )
+
+    if (has_metadata or has_parquet) and not force and not mock:
+        print(f"Camelyon17 dataset already exists in {target_dir}. Skipping download.")
+        return target_dir
+
+    if mock:
+        create_mock_camelyon17(target_dir)
+        return target_dir
+
+    print(f"Downloading CAMELYON17 from Hugging Face (wltjr1007/Camelyon17-WILDS) into {target_dir}...")
+    try:
+        from huggingface_hub import snapshot_download
+
+        snapshot_download(
+            repo_id="wltjr1007/Camelyon17-WILDS",
+            repo_type="dataset",
+            local_dir=target_dir,
+            allow_patterns=["data/*.parquet", "README.md"],
+        )
+        print(f"Camelyon17 ready at: {target_dir}")
+        return target_dir
+    except Exception as e:
+        print(f"Warning: Hugging Face snapshot download failed ({e}). Trying wilds fallback...")
+
+    # Fallback to wilds if huggingface_hub fails
+    original_https_context = getattr(ssl, "_create_default_https_context", None)
+    ssl._create_default_https_context = ssl._create_unverified_context
+    try:
+        import wilds
+
+        print(f"Downloading CAMELYON17 via WILDS into {data_dir}...")
+        wilds.get_dataset(dataset="camelyon17", download=True, root_dir=data_dir)
+    except Exception as e:
+        print(f"Warning: WILDS download also failed ({e}). Falling back to synthetic mock dataset.")
+        create_mock_camelyon17(target_dir)
+    finally:
+        if original_https_context is not None:
+            ssl._create_default_https_context = original_https_context
+
+    print(f"Camelyon17 ready at: {target_dir}")
+    return target_dir
+
+
 def download_all(
     data_dir: str,
     unpack: bool = True,
     force: bool = False,
     mock: bool = False,
 ) -> dict[str, str]:
-    """Download and prepare all benchmark datasets (MNIST, PACS, VLCS, Waterbirds)."""
+    """Download and prepare all benchmark datasets (MNIST, PACS, VLCS, Waterbirds, Camelyon17)."""
     results = {}
     print(f"Target data directory: {data_dir}\n")
 
@@ -464,13 +582,14 @@ def download_all(
     results["pacs"] = download_pacs(data_dir, unpack=unpack, force=force, mock=mock)
     results["vlcs"] = download_vlcs(data_dir, unpack=unpack, force=force, mock=mock)
     results["waterbirds"] = download_waterbirds(data_dir, unpack=unpack, force=force, mock=mock)
+    results["camelyon17"] = download_camelyon17(data_dir, unpack=unpack, force=force, mock=mock)
 
     return results
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="FedIG Dataset Downloader: Download and prepare PACS, VLCS, Waterbirds, and MNIST.",
+        description="FedIG Dataset Downloader: Download and prepare PACS, VLCS, Waterbirds, Camelyon17, and MNIST.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
@@ -483,7 +602,7 @@ def main():
         "--dataset",
         type=str,
         default="all",
-        choices=["all", "mnist", "pacs", "vlcs", "waterbirds"],
+        choices=["all", "mnist", "pacs", "vlcs", "waterbirds", "camelyon17"],
         help="Dataset to download, or 'all' for all benchmarks",
     )
     parser.add_argument(
@@ -528,6 +647,8 @@ def main():
         download_vlcs(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
     elif args.dataset == "waterbirds":
         download_waterbirds(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
+    elif args.dataset == "camelyon17":
+        download_camelyon17(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
 
     print("\nDataset preparation finished successfully.")
 

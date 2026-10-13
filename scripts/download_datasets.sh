@@ -6,7 +6,7 @@
 #   ./scripts/download_datasets.sh [--data-dir DIR] [--dataset DATASET] [--mock]
 #
 # Datasets:
-#   all (default), mnist, pacs, vlcs, waterbirds
+#   all (default), mnist, pacs, vlcs, waterbirds, camelyon17
 # ==============================================================================
 
 set -euo pipefail
@@ -30,7 +30,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --dataset)
       if [[ $# -lt 2 ]]; then
-        echo "Error: --dataset requires a dataset argument (all, mnist, pacs, vlcs, waterbirds)." >&2
+        echo "Error: --dataset requires a dataset argument (all, mnist, pacs, vlcs, waterbirds, camelyon17)." >&2
         exit 1
       fi
       DATASET="$2"
@@ -49,7 +49,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --help|-h)
-      echo "Usage: $0 [--data-dir DIR] [--dataset all|mnist|pacs|vlcs|waterbirds] [--mock] [--force] [--no-unpack]"
+      echo "Usage: $0 [--data-dir DIR] [--dataset all|mnist|pacs|vlcs|waterbirds|camelyon17] [--mock] [--force] [--no-unpack]"
       exit 0
       ;;
     *)

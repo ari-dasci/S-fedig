@@ -17,6 +17,7 @@ ALL_DATASETS = [
     "pacs",
     "vlcs",
     "waterbirds",
+    "camelyon17",
     "irm_prob_colored_mnist",
 ]
 

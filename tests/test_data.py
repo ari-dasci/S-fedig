@@ -7,6 +7,7 @@ import pytest
 
 from fedig.config import ExperimentConfig
 from fedig.data import (
+    create_camelyon17_federated,
     create_irm_prob_colored_mnist,
     create_pacs_federated,
     create_prob_colored_mnist,
@@ -96,9 +97,23 @@ def test_waterbirds_loader():
     assert batch_emb.x.shape == (4, 4, 2048)
 
 
+def test_camelyon17_loader():
+    # Test fallback synthetic Camelyon17 loading
+    cam_loader, val_split, test_split = create_camelyon17_federated(
+        image_size=32, batch_size=4, max_samples_per_client=20
+    )
+    assert cam_loader.num_clients == 3
+    batch = cam_loader.sample_batch()
+    assert batch.x.shape == (3, 4, 32, 32, 3)
+    assert batch.y.shape == (3, 4)
+    assert len(val_split.x) > 0
+    assert len(test_split.x) > 0
+
+
 def test_resolve_dataset_dirs(tmp_path, monkeypatch):
     """Verify that dataset path resolvers respect custom arguments and environment variables."""
     from fedig.data import (
+        resolve_camelyon17_dir,
         resolve_mnist_dir,
         resolve_pacs_dir,
         resolve_vlcs_dir,
@@ -133,12 +148,16 @@ def test_resolve_dataset_dirs(tmp_path, monkeypatch):
     wb_resolved = resolve_waterbirds_dir(mock_dir)
     assert wb_resolved is not None
 
+    cam_resolved = resolve_camelyon17_dir(mock_dir)
+    assert cam_resolved is not None
+
     # Test environment variable resolution (DATA_DIR, FEDIG_DATA_DIR)
     monkeypatch.setenv("DATA_DIR", mock_dir)
     assert resolve_mnist_dir() is not None
     assert resolve_pacs_dir() is not None
     assert resolve_vlcs_dir() is not None
     assert resolve_waterbirds_dir() is not None
+    assert resolve_camelyon17_dir() is not None
 
 
 def test_mock_datasets_loaded_by_loaders(tmp_path):
@@ -188,6 +207,12 @@ def test_mock_datasets_loaded_by_loaders(tmp_path):
     batch = wb_loader.sample_batch()
     assert batch.x.shape == (2, 2, 16, 16, 3)
 
+    # Test Camelyon17 with data_dir
+    cam_loader, _val, cam_split = create_camelyon17_federated(image_size=16, batch_size=2, data_dir=mock_dir, seed=42)
+    assert cam_loader.num_clients == 3
+    batch = cam_loader.sample_batch()
+    assert batch.x.shape == (3, 2, 16, 16, 3)
+
 
 def test_get_federated_data_propagates_data_dir(tmp_path):
     """Verify that get_federated_data forwards data_dir for all supported datasets."""
@@ -196,7 +221,7 @@ def test_get_federated_data_propagates_data_dir(tmp_path):
     mock_dir = str(tmp_path / "all_data")
     download_all(data_dir=mock_dir, mock=True)
 
-    for ds in ["irm_prob_colored_mnist", "prob_colored_mnist", "pacs", "vlcs", "waterbirds"]:
+    for ds in ["irm_prob_colored_mnist", "prob_colored_mnist", "pacs", "vlcs", "waterbirds", "camelyon17"]:
         img_size = 28 if "mnist" in ds else 16
         cfg = ExperimentConfig(
             dataset=ds,
@@ -215,6 +240,7 @@ def test_get_federated_data_propagates_data_dir(tmp_path):
 def test_path_resolvers_tilde_expansion(tmp_path, monkeypatch):
     """Verify that path resolvers expand user home ~ paths properly."""
     from fedig.data import (
+        resolve_camelyon17_dir,
         resolve_mnist_dir,
         resolve_pacs_dir,
         resolve_vlcs_dir,
@@ -235,6 +261,7 @@ def test_path_resolvers_tilde_expansion(tmp_path, monkeypatch):
     assert resolve_pacs_dir("~/data") is not None
     assert resolve_vlcs_dir("~/data") is not None
     assert resolve_waterbirds_dir("~/data") is not None
+    assert resolve_camelyon17_dir("~/data") is not None
 
     # And via DATA_DIR="~/data"
     monkeypatch.setenv("DATA_DIR", "~/data")
@@ -242,6 +269,7 @@ def test_path_resolvers_tilde_expansion(tmp_path, monkeypatch):
     assert resolve_pacs_dir() is not None
     assert resolve_vlcs_dir() is not None
     assert resolve_waterbirds_dir() is not None
+    assert resolve_camelyon17_dir() is not None
 
 
 def test_nested_kfold_pacs_and_case_insensitive_vlcs(tmp_path):
@@ -331,6 +359,13 @@ def test_download_datasets_cli_simulation(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["download_datasets.py", "--data-dir", out_dir, "--dataset", "pacs", "--mock"])
     main()
     assert os.path.isdir(os.path.join(out_dir, "PACS"))
+
+    # Simulate CLI for camelyon17
+    monkeypatch.setattr(
+        sys, "argv", ["download_datasets.py", "--data-dir", out_dir, "--dataset", "camelyon17", "--mock"]
+    )
+    main()
+    assert os.path.isfile(os.path.join(out_dir, "camelyon17_v1.0", "metadata.csv"))
 
 
 def test_vectorized_client_data_loader_replacement_and_edge_cases():

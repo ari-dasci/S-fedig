@@ -10,6 +10,7 @@ from fedig.data.base import (
     FederatedClientDataSource,
     VectorizedClientDataLoader,
 )
+from fedig.data.camelyon17 import create_camelyon17_federated, resolve_camelyon17_dir
 from fedig.data.colored_mnist import (
     create_irm_prob_colored_mnist,
     create_prob_colored_mnist,
@@ -104,6 +105,22 @@ def get_federated_data(
             num_threads=num_threads,
             prefetch_buffer_size=prefetch_buffer_size,
         )
+    elif dataset == "camelyon17":
+        test_center = int(config.test_domain) if config.test_domain is not None else 2
+        img_size = config.image_shape[0]
+        return create_camelyon17_federated(
+            test_center=test_center,
+            image_size=img_size,
+            batch_size=batch_size,
+            num_clients=config.num_clients,
+            data_dir=config.data_dir,
+            max_samples_per_client=config.samples_per_client,
+            seed=seed,
+            val_fraction=config.val_fraction,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
+        )
     elif dataset == "synthetic":
         rng = np.random.default_rng(seed)
         K = config.num_clients
@@ -143,12 +160,14 @@ __all__ = [
     "FederatedBatch",
     "FederatedClientDataSource",
     "VectorizedClientDataLoader",
+    "create_camelyon17_federated",
     "create_irm_prob_colored_mnist",
     "create_pacs_federated",
     "create_prob_colored_mnist",
     "create_vlcs_federated",
     "create_waterbirds_federated",
     "get_federated_data",
+    "resolve_camelyon17_dir",
     "resolve_mnist_dir",
     "resolve_pacs_dir",
     "resolve_vlcs_dir",

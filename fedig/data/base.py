@@ -105,9 +105,7 @@ class FederatedClientDataSource(grain.sources.RandomAccessDataSource):
 
         max_client_size = max(self.client_sizes) if self.client_sizes else 0
         self.epoch_batches = (
-            max(1, (max_client_size + self.batch_size - 1) // self.batch_size)
-            if max_client_size > 0
-            else 0
+            max(1, (max_client_size + self.batch_size - 1) // self.batch_size) if max_client_size > 0 else 0
         )
 
     def __len__(self) -> int:
@@ -399,6 +397,4 @@ def holdout_validation(
     if val_x and sum(len(v) for v in val_x) > 0:
         return train_clients, DatasetSplit(x=np.concatenate(val_x, axis=0), y=np.concatenate(val_y, axis=0))
     trailing = client_data[0][0].shape[1:] if client_data else ()
-    return train_clients, DatasetSplit(
-        x=np.zeros((0, *trailing), dtype=np.float32), y=np.zeros((0,), dtype=np.int32)
-    )
+    return train_clients, DatasetSplit(x=np.zeros((0, *trailing), dtype=np.float32), y=np.zeros((0,), dtype=np.int32))

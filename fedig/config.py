@@ -14,6 +14,8 @@ def get_dataset_metadata(dataset: str) -> tuple[tuple[int, int, int], int]:
         return (64, 64, 3), 5
     elif dataset == "waterbirds":
         return (64, 64, 3), 2
+    elif dataset == "camelyon17":
+        return (96, 96, 3), 2
     else:
         return (28, 28, 3), 2
 
@@ -33,9 +35,10 @@ class ExperimentConfig:
         "pacs",
         "vlcs",
         "waterbirds",
+        "camelyon17",
         "synthetic",
     ] = "irm_prob_colored_mnist"
-    test_domain: str | None = None  # e.g. "sketch" for PACS, "VOC2007" for VLCS
+    test_domain: str | None = None  # e.g. "sketch" for PACS, "VOC2007" for VLCS, "2" for Camelyon17
     num_clients: int = 2
     batch_size: int = 64
     eval_batch_size: int = 256
