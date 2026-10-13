@@ -33,6 +33,7 @@ def main():
     parser.add_argument("--clients", type=int, default=2)
     parser.add_argument("--rounds", type=int, default=50)
     parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--samples-per-client", type=int, default=None, help="Cap training samples per client")
     parser.add_argument("--eval-every", type=int, default=5)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
@@ -103,6 +104,7 @@ def main():
         num_clients=clients,
         rounds=args.rounds,
         batch_size=args.batch_size,
+        samples_per_client=args.samples_per_client,
         eval_every=args.eval_every,
         seed=args.seed,
         data_dir=args.data_dir,

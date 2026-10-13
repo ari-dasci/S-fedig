@@ -449,11 +449,17 @@ def create_camelyon17_federated(
                         sub_clients.append((sx, sy))
             raw_clients = sub_clients
 
+        eval_cap = (
+            max_samples_eval
+            if max_samples_eval is not None
+            else (max_samples_per_client * 2 if max_samples_per_client is not None else None)
+        )
+
         x_val, y_val, groups_val = _load_center_samples_parquet(
             parquet_files=val_parquet if len(val_parquet) > 0 else train_parquet,
             center=val_center,
             image_size=image_size,
-            max_samples=max_samples_eval,
+            max_samples=eval_cap,
         )
         val_split = DatasetSplit(x=x_val, y=y_val, groups=groups_val)
 
@@ -461,7 +467,7 @@ def create_camelyon17_federated(
             parquet_files=test_parquet if len(test_parquet) > 0 else train_parquet,
             center=test_center,
             image_size=image_size,
-            max_samples=max_samples_eval,
+            max_samples=eval_cap,
         )
         test_split = DatasetSplit(x=x_test, y=y_test, groups=groups_test)
 
@@ -534,13 +540,19 @@ def create_camelyon17_federated(
                     sub_clients.append((sx, sy))
         raw_clients = sub_clients
 
+    eval_cap = (
+        max_samples_eval
+        if max_samples_eval is not None
+        else (max_samples_per_client * 2 if max_samples_per_client is not None else None)
+    )
+
     # Load validation split (Hospital val_center)
     val_rows = rows_by_center.get(val_center, [])
     x_val, y_val, groups_val = _load_center_samples(
         base_dir=resolved_dir,
         rows=val_rows,
         image_size=image_size,
-        max_samples=max_samples_eval,
+        max_samples=eval_cap,
     )
     val_split = DatasetSplit(x=x_val, y=y_val, groups=groups_val)
 
@@ -550,7 +562,7 @@ def create_camelyon17_federated(
         base_dir=resolved_dir,
         rows=test_rows,
         image_size=image_size,
-        max_samples=max_samples_eval,
+        max_samples=eval_cap,
     )
     test_split = DatasetSplit(x=x_test, y=y_test, groups=groups_test)
 
