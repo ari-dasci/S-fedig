@@ -46,8 +46,16 @@ def evaluate_model(
         return_groups: If True, returns (loss, acc, wga, group_accs).
             If False, returns (loss, acc) for backward compatibility.
     """
-    m = nnx.merge(graphdef, params)
     n_samples = x.shape[0]
+
+    @jax.jit
+    def _eval_step(p: Any, xb: jax.Array, yb: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
+        mod = nnx.merge(graphdef, p)
+        logits = mod(xb)
+        loss = cross_entropy_loss(logits, yb, num_classes)
+        preds = jnp.argmax(logits, axis=-1)
+        acc = jnp.mean(preds == yb)
+        return loss, acc, preds
 
     total_loss = 0.0
     total_acc = 0.0
@@ -56,10 +64,7 @@ def evaluate_model(
     for i in range(0, n_samples, batch_size):
         xb = x[i : i + batch_size]
         yb = y[i : i + batch_size]
-        logits = m(xb)
-        loss = cross_entropy_loss(logits, yb, num_classes)
-        preds = jnp.argmax(logits, axis=-1)
-        acc = jnp.mean(preds == yb)
+        loss, acc, preds = _eval_step(params, xb, yb)
 
         total_loss += float(loss) * len(xb)
         total_acc += float(acc) * len(xb)

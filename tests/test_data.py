@@ -1016,3 +1016,157 @@ def test_camelyon17_subpartitioning_lossless(tmp_path):
     total_samples = sum(len(loader.get_client_source(k)) for k in range(5))
     assert total_samples == 30  # All 30 samples preserved, zero data dropped!
     loader.close()
+
+
+def test_client_partitioners():
+    """Verify IIDPartitioner, DirichletPartitioner, and IndexListPartitioner."""
+    from fedig.data.base import DirichletPartitioner, DomainPartitioner, IIDPartitioner, IndexListPartitioner
+
+    # 1. IIDPartitioner
+    iid = IIDPartitioner(total_samples=100, num_clients=4, seed=42)
+    assert iid.num_clients == 4
+    all_indices = np.concatenate([iid.get_client_indices(i) for i in range(4)])
+    assert len(np.unique(all_indices)) == 100
+
+    # 2. DirichletPartitioner
+    labels = np.array([0] * 50 + [1] * 50 + [2] * 50)
+    dirichlet = DirichletPartitioner(labels=labels, num_clients=3, alpha=0.5, min_size=5, seed=42)
+    assert dirichlet.num_clients == 3
+    for c in range(3):
+        assert len(dirichlet.get_client_indices(c)) >= 5
+
+    # 3. IndexListPartitioner / DomainPartitioner
+    parts = [[0, 1, 2], [3, 4, 5, 6], [7, 8]]
+    idx_part = IndexListPartitioner(parts)
+    assert idx_part.num_clients == 3
+    assert np.array_equal(idx_part.get_client_indices(0), np.array([0, 1, 2]))
+    assert DomainPartitioner is IndexListPartitioner
+
+
+def test_fl_cohort_data_source():
+    """Verify FLCohortDataSource produces (C, B, ...) and (C, K, B, ...) shapes."""
+    from fedig.data.base import ClientSliceDataSource, FLCohortDataSource, IIDPartitioner
+
+    N = 120
+    x = np.random.randn(N, 16, 16, 3).astype(np.float32)
+    y = np.random.randint(0, 2, size=(N,)).astype(np.int32)
+    base_src = ClientSliceDataSource(x, y)
+    partitioner = IIDPartitioner(total_samples=N, num_clients=4, seed=42)
+
+    # local_steps=1, squeeze_steps=True -> (C, B, H, W, C)
+    cohort_src = FLCohortDataSource(
+        base_source=base_src,
+        partitioner=partitioner,
+        clients_per_round=3,
+        batch_size=8,
+        num_rounds=10,
+        local_steps=1,
+        seed=123,
+    )
+    assert len(cohort_src) == 10
+    round_0 = cohort_src[0]
+    assert round_0["x"].shape == (3, 8, 16, 16, 3)
+    assert round_0["y"].shape == (3, 8)
+    assert len(round_0["client_ids"]) == 3
+    assert round_0["round_idx"] == 0
+
+    # Reproducibility test
+    round_0_again = cohort_src[0]
+    assert np.array_equal(round_0["client_ids"], round_0_again["client_ids"])
+    assert np.array_equal(round_0["x"], round_0_again["x"])
+
+    # local_steps=4, squeeze_steps=False -> (C, K, B, H, W, C)
+    cohort_horizon = FLCohortDataSource(
+        base_source=base_src,
+        partitioner=partitioner,
+        clients_per_round=2,
+        batch_size=4,
+        num_rounds=5,
+        local_steps=4,
+        squeeze_steps=False,
+        seed=123,
+    )
+    round_h = cohort_horizon[1]
+    assert round_h["x"].shape == (2, 4, 4, 16, 16, 3)
+    assert round_h["y"].shape == (2, 4, 4)
+
+
+def test_h100_in_memory_fl_source():
+    """Verify H100InMemoryFLSource vectorized fancy indexing and speed."""
+    from fedig.data.base import H100InMemoryFLSource, IIDPartitioner
+
+    N = 200
+    images = np.random.randint(0, 256, size=(N, 8, 8, 3), dtype=np.uint8)
+    labels = np.random.randint(0, 5, size=(N,), dtype=np.int32)
+    partitioner = IIDPartitioner(total_samples=N, num_clients=5, seed=42)
+
+    h100_src = H100InMemoryFLSource(
+        features={"image": images, "label": labels},
+        partitioner=partitioner,
+        clients_per_round=3,
+        batch_size=16,
+        num_rounds=20,
+        local_steps=1,
+        seed=42,
+    )
+    assert len(h100_src) == 20
+    batch = h100_src[0]
+    assert batch["image"].shape == (3, 16, 8, 8, 3)
+    assert batch["image"].dtype == np.uint8
+    assert batch["label"].shape == (3, 16)
+    assert len(batch["client_ids"]) == 3
+
+
+def test_vectorized_normalize():
+    """Verify VectorizedNormalize operates on full multi-client arrays."""
+    from fedig.data.base import VectorizedNormalize
+
+    norm = VectorizedNormalize(key="image")
+    batch = {
+        "image": np.full((3, 8, 4, 4, 3), fill_value=255, dtype=np.uint8),
+        "label": np.zeros((3, 8), dtype=np.int32),
+    }
+    out = norm.map(batch)
+    assert out["image"].shape == (3, 8, 4, 4, 3)
+    assert out["image"].dtype == np.float32
+    assert np.allclose(out["image"], 1.0)
+
+
+def test_prefetch_to_device_and_dataloader():
+    """Verify prefetch_to_device stages batches and create_fl_dataloader builds Grain pipeline."""
+    from fedig.data.base import (
+        ClientSliceDataSource,
+        FederatedBatch,
+        IIDPartitioner,
+        create_fl_dataloader,
+        prefetch_to_device,
+    )
+
+    N = 64
+    x = np.random.randn(N, 8, 8, 3).astype(np.float32)
+    y = np.random.randint(0, 2, size=(N,)).astype(np.int32)
+    base_src = ClientSliceDataSource(x, y)
+    partitioner = IIDPartitioner(total_samples=N, num_clients=2, seed=42)
+
+    # 1. Test create_fl_dataloader with device_prefetch=False
+    loader = create_fl_dataloader(
+        base_source=base_src,
+        partitioner=partitioner,
+        clients_per_round=2,
+        batch_size=4,
+        num_rounds=3,
+        local_steps=1,
+        num_workers=0,
+        read_threads=0,
+        device_prefetch=False,
+    )
+    batches = list(loader)
+    assert len(batches) == 3
+    assert batches[0]["x"].shape == (2, 4, 8, 8, 3)
+
+    # 2. Test prefetch_to_device wrapping DataLoader
+    prefetched_iter = prefetch_to_device(batches, size=2)
+    first_b = next(prefetched_iter)
+    assert isinstance(first_b, FederatedBatch)
+    assert first_b.x.shape == (2, 4, 8, 8, 3)
+    assert first_b.y.shape == (2, 4)

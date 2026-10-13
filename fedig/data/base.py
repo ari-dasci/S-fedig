@@ -1,17 +1,428 @@
-"""Vectorized data structures and federated batch samplers powered by Grain for JAX."""
-
-from collections.abc import Sequence
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
-import grain
+import grain.python as grain
+import jax
 import jax.numpy as jnp
 import numpy as np
 from absl import flags
 
+if not hasattr(grain, "sources"):
+    grain.sources = type("sources", (), {"RandomAccessDataSource": grain.RandomAccessDataSource})
+if not hasattr(grain, "samplers"):
+    grain.samplers = type("samplers", (), {"IndexSampler": grain.IndexSampler})
+if not hasattr(grain, "sharding"):
+    grain.sharding = type("sharding", (), {"NoSharding": grain.NoSharding})
+if not hasattr(grain, "transforms"):
+    grain.transforms = type(
+        "transforms",
+        (),
+        {"Transformation": grain.Transformation, "MapTransform": grain.MapTransform},
+    )
+
 # Ensure Grain absl flags are parsed in non-absl environments
 if not flags.FLAGS.is_parsed():
     flags.FLAGS.mark_as_parsed()
+
+
+class ClientPartitioner(Protocol):
+    """Maps a client_id in [0, num_clients) to its global dataset indices."""
+
+    @property
+    def num_clients(self) -> int: ...
+
+    def get_client_indices(self, client_id: int) -> np.ndarray: ...
+
+
+class IIDPartitioner:
+    """Uniform random split across clients."""
+
+    def __init__(self, total_samples: int, num_clients: int, seed: int = 42):
+        self._num_clients = num_clients
+        rng = np.random.default_rng(seed)
+        perm = rng.permutation(total_samples)
+        self._partitions = [np.asarray(p, dtype=np.int64) for p in np.array_split(perm, num_clients)]
+
+    @property
+    def num_clients(self) -> int:
+        return self._num_clients
+
+    def get_client_indices(self, client_id: int) -> np.ndarray:
+        return self._partitions[client_id]
+
+
+class DirichletPartitioner:
+    """Non-IID label-skew partitioning via Dirichlet(alpha) distribution."""
+
+    def __init__(
+        self,
+        labels: np.ndarray,
+        num_clients: int,
+        alpha: float = 0.5,
+        min_size: int = 10,
+        seed: int = 42,
+    ):
+        self._num_clients = num_clients
+        rng = np.random.default_rng(seed)
+        labels = np.asarray(labels)
+        unique_classes = np.unique(labels)
+        N = len(labels)
+
+        current_min_size = 0
+        attempts = 0
+        while current_min_size < min_size and attempts < 100:
+            attempts += 1
+            idx_batch: list[list[int]] = [[] for _ in range(num_clients)]
+            for k in unique_classes:
+                idx_k = np.where(labels == k)[0]
+                rng.shuffle(idx_k)
+                proportions = rng.dirichlet(np.repeat(alpha, num_clients))
+                proportions = np.array([p * (len(idx_j) < N / num_clients) for p, idx_j in zip(proportions, idx_batch)])
+                p_sum = proportions.sum()
+                if p_sum > 0:
+                    proportions = proportions / p_sum
+                else:
+                    proportions = np.ones(num_clients) / num_clients
+                split_points = (np.cumsum(proportions) * len(idx_k)).astype(int)[:-1]
+                for idx_j, idx in zip(idx_batch, np.split(idx_k, split_points)):
+                    idx_j.extend(idx.tolist())
+            current_min_size = min(len(idx_j) for idx_j in idx_batch) if idx_batch else 0
+
+        if current_min_size == 0:
+            idx_batch = [p.tolist() for p in np.array_split(rng.permutation(N), num_clients)]
+
+        self._partitions = [np.array(idx_j, dtype=np.int64) for idx_j in idx_batch]
+
+    @property
+    def num_clients(self) -> int:
+        return self._num_clients
+
+    def get_client_indices(self, client_id: int) -> np.ndarray:
+        return self._partitions[client_id]
+
+
+class IndexListPartitioner:
+    """Explicit partitioning from a sequence of pre-computed client index arrays."""
+
+    def __init__(self, partitions: Sequence[np.ndarray | Sequence[int]]):
+        self._partitions = [np.asarray(p, dtype=np.int64) for p in partitions]
+
+    @property
+    def num_clients(self) -> int:
+        return len(self._partitions)
+
+    def get_client_indices(self, client_id: int) -> np.ndarray:
+        return self._partitions[client_id]
+
+
+DomainPartitioner = IndexListPartitioner
+
+
+class FLCohortDataSource(grain.sources.RandomAccessDataSource):
+    """Treats a single FL round as one element.
+
+    Fetching index `round_idx` returns a nested dict of stacked numpy arrays
+    with shape:
+      - (clients_per_round, local_steps, batch_size, *dims) if squeeze_steps=False
+      - (clients_per_round, batch_size, *dims) if local_steps=1 and squeeze_steps=True
+    """
+
+    def __init__(
+        self,
+        base_source: Any,
+        partitioner: ClientPartitioner,
+        clients_per_round: int,
+        batch_size: int,
+        num_rounds: int,
+        local_steps: int = 1,
+        seed: int = 0,
+        client_transform_fn: Callable[[Any], Any] | None = None,
+        squeeze_steps: bool = True,
+    ):
+        self.base_source = base_source
+        self.partitioner = partitioner
+        self.clients_per_round = (
+            min(clients_per_round, partitioner.num_clients) if partitioner.num_clients > 0 else clients_per_round
+        )
+        self.batch_size = batch_size
+        self.num_rounds = num_rounds
+        self.local_steps = local_steps
+        self.seed = seed
+        self.client_transform_fn = client_transform_fn
+        self.squeeze_steps = squeeze_steps and (local_steps == 1)
+
+    def __len__(self) -> int:
+        return self.num_rounds
+
+    def __getitem__(self, round_idx: int) -> dict[str, np.ndarray]:
+        rng = np.random.default_rng([self.seed, round_idx])
+
+        replace_cohort = self.clients_per_round > self.partitioner.num_clients
+        cohort_ids = rng.choice(
+            self.partitioner.num_clients,
+            size=self.clients_per_round,
+            replace=replace_cohort,
+        ).astype(np.int32)
+
+        samples_per_client = self.local_steps * self.batch_size
+        target_prefix = (
+            (self.clients_per_round, self.batch_size)
+            if self.squeeze_steps
+            else (self.clients_per_round, self.local_steps, self.batch_size)
+        )
+
+        if hasattr(self.base_source, "get_batch"):
+            bx_list = []
+            by_list = []
+            for cid in cohort_ids:
+                client_pool = self.partitioner.get_client_indices(cid)
+                replace = len(client_pool) < samples_per_client
+                chosen = rng.choice(client_pool, size=samples_per_client, replace=replace)
+                bx_c, by_c = self.base_source.get_batch(chosen)
+                bx_list.append(bx_c)
+                by_list.append(by_c)
+            batch_x = np.stack(bx_list, axis=0)
+            batch_y = np.stack(by_list, axis=0)
+            batch = {
+                "x": batch_x.reshape(*target_prefix, *batch_x.shape[2:]),
+                "y": batch_y.reshape(*target_prefix),
+                "client_ids": cohort_ids,
+                "round_idx": np.int32(round_idx),
+            }
+            if self.client_transform_fn is not None:
+                batch = self.client_transform_fn(batch)
+            return batch
+
+        flat_global_indices = []
+        for cid in cohort_ids:
+            client_pool = self.partitioner.get_client_indices(cid)
+            replace = len(client_pool) < samples_per_client
+            chosen = rng.choice(client_pool, size=samples_per_client, replace=replace)
+            flat_global_indices.extend(chosen.tolist())
+
+        raw_records = [self.base_source[i] for i in flat_global_indices]
+        if self.client_transform_fn is not None:
+            raw_records = [self.client_transform_fn(r) for r in raw_records]
+
+        batch = self._collate_and_reshape(raw_records, target_prefix)
+        batch["client_ids"] = cohort_ids
+        batch["round_idx"] = np.int32(round_idx)
+        return batch
+
+    def _collate_and_reshape(
+        self, records: Sequence[dict[str, Any]], target_prefix: tuple[int, ...]
+    ) -> dict[str, np.ndarray]:
+        if not records:
+            return {}
+        keys = records[0].keys()
+        out = {}
+        for k in keys:
+            stacked = np.stack([np.asarray(r[k]) for r in records], axis=0)
+            feat_dims = stacked.shape[1:]
+            out[k] = stacked.reshape(*target_prefix, *feat_dims)
+        return out
+
+
+class H100InMemoryFLSource(grain.sources.RandomAccessDataSource):
+    """Ultra-fast source when the base dataset fits in host RAM or mmap.
+
+    Avoids Python loops over samples entirely via vectorized NumPy fancy indexing.
+    """
+
+    def __init__(
+        self,
+        features: dict[str, np.ndarray],
+        partitioner: ClientPartitioner,
+        clients_per_round: int,
+        batch_size: int,
+        num_rounds: int,
+        local_steps: int = 1,
+        seed: int = 0,
+        squeeze_steps: bool = True,
+    ):
+        self.features = {k: np.asarray(v) for k, v in features.items()}
+        self.partitioner = partitioner
+        self.C = min(clients_per_round, partitioner.num_clients) if partitioner.num_clients > 0 else clients_per_round
+        self.K = local_steps
+        self.B = batch_size
+        self.num_rounds = num_rounds
+        self.seed = seed
+        self.squeeze_steps = squeeze_steps and (local_steps == 1)
+
+    def __len__(self) -> int:
+        return self.num_rounds
+
+    def __getitem__(self, round_idx: int) -> dict[str, np.ndarray]:
+        rng = np.random.default_rng([self.seed, round_idx])
+
+        replace_cohort = self.C > self.partitioner.num_clients
+        cohort_ids = rng.choice(self.partitioner.num_clients, size=self.C, replace=replace_cohort).astype(np.int32)
+
+        samples_per_client = self.K * self.B
+        idx_matrix = np.empty((self.C, samples_per_client), dtype=np.int64)
+
+        for i, cid in enumerate(cohort_ids):
+            pool = self.partitioner.get_client_indices(cid)
+            replace = pool.size < samples_per_client
+            idx_matrix[i] = rng.choice(pool, size=samples_per_client, replace=replace)
+
+        target_shape = (self.C, self.B) if self.squeeze_steps else (self.C, self.K, self.B)
+        idx_tensor = idx_matrix.reshape(target_shape)
+
+        batch = {k: np.ascontiguousarray(v[idx_tensor]) for k, v in self.features.items()}
+        batch["client_ids"] = cohort_ids
+        batch["round_idx"] = np.int32(round_idx)
+        return batch
+
+
+class VectorizedNormalize(grain.MapTransform):
+    """Operates on the full (C, [K,] B, H, W, C) array at once using SIMD/NumPy."""
+
+    def __init__(
+        self,
+        key: str = "image",
+        mean: np.ndarray | None = None,
+        std: np.ndarray | None = None,
+        scale_255: bool = True,
+    ):
+        self.key = key
+        self.mean = np.asarray(mean, dtype=np.float32) if mean is not None else None
+        self.std = np.asarray(std, dtype=np.float32) if std is not None else None
+        self.scale_255 = scale_255
+
+    def map(self, batch: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        for k in (self.key, "x", "image"):
+            if k in batch:
+                arr = batch[k].astype(np.float32)
+                if self.scale_255 and arr.max() > 1.0:
+                    arr = arr / 255.0
+                if self.mean is not None:
+                    arr = arr - self.mean
+                if self.std is not None:
+                    arr = arr / self.std
+                batch[k] = arr
+                break
+        return batch
+
+
+def prefetch_to_device(
+    dataloader: Iterable[Any],
+    size: int = 2,
+    device: Any | None = None,
+) -> Iterator[Any]:
+    """Asynchronously copies numpy batches from Grain host workers into accelerator HBM (GPU/TPU).
+
+    With size=2, Round t+1 transfers over PCIe while the accelerator computes Round t.
+    """
+    queue: deque = deque()
+    if device is None:
+        try:
+            device = jax.devices("gpu")[0]
+        except Exception:
+            try:
+                device = jax.devices()[0]
+            except Exception:
+                device = None
+
+    iterator = iter(dataloader)
+
+    def _put_batch(b: Any) -> Any:
+        if isinstance(b, dict):
+            res = {}
+            for k, v in b.items():
+                if isinstance(v, (np.ndarray, jnp.ndarray)):
+                    res[k] = jax.device_put(v, device=device) if device is not None else jnp.asarray(v)
+                else:
+                    res[k] = v
+            if "x" in res and "y" in res:
+                return FederatedBatch(x=res["x"], y=res["y"])
+            return res
+        elif isinstance(b, FederatedBatch):
+            return FederatedBatch(
+                x=jax.device_put(b.x, device=device) if device is not None else b.x,
+                y=jax.device_put(b.y, device=device) if device is not None else b.y,
+            )
+        return jax.device_put(b, device=device) if device is not None else b
+
+    for _ in range(size):
+        try:
+            batch = next(iterator)
+            queue.append(_put_batch(batch))
+        except StopIteration:
+            break
+
+    while queue:
+        yield queue.popleft()
+        try:
+            batch = next(iterator)
+            queue.append(_put_batch(batch))
+        except StopIteration:
+            pass
+
+
+def create_fl_dataloader(
+    base_source: Any,
+    partitioner: ClientPartitioner,
+    clients_per_round: int,
+    batch_size: int,
+    num_rounds: int,
+    local_steps: int = 1,
+    num_workers: int = 4,
+    read_threads: int = 8,
+    worker_buffer_size: int = 2,
+    seed: int = 42,
+    operations: Sequence[Any] | None = None,
+    device_prefetch: bool = True,
+    device: Any | None = None,
+) -> Any:
+    """Create a high-throughput Grain DataLoader yielding synchronized FL rounds.
+
+    If device_prefetch is True, wraps the iterator in prefetch_to_device() to overlap
+    PCIe H2D copy of Round t+1 with accelerator execution of Round t.
+    """
+    cohort_source = FLCohortDataSource(
+        base_source=base_source,
+        partitioner=partitioner,
+        clients_per_round=clients_per_round,
+        batch_size=batch_size,
+        num_rounds=num_rounds,
+        local_steps=local_steps,
+        seed=seed,
+    )
+
+    sampler = grain.samplers.IndexSampler(
+        num_records=len(cohort_source),
+        shuffle=False,
+        shard_options=grain.sharding.NoSharding(),
+        num_epochs=1,
+    )
+
+    ops = list(operations) if operations is not None else []
+    grain_ops = [_wrap_for_dataloader(op) for op in ops]
+
+    read_options = (
+        grain.ReadOptions(
+            num_threads=read_threads,
+            prefetch_buffer_size=worker_buffer_size * 2,
+        )
+        if read_threads > 0
+        else None
+    )
+
+    loader = grain.DataLoader(
+        data_source=cohort_source,
+        sampler=sampler,
+        operations=grain_ops,
+        worker_count=num_workers,
+        worker_buffer_size=worker_buffer_size,
+        read_options=read_options,
+    )
+
+    if device_prefetch:
+        return prefetch_to_device(loader, size=worker_buffer_size, device=device)
+    return loader
 
 
 @dataclass
@@ -39,7 +450,7 @@ class DatasetSplit:
 
 def _wrap_for_dataloader(op: Any) -> Any:
     """Ensure an operation is compatible with classic grain.DataLoader iterator protocol."""
-    if isinstance(op, grain.transforms.Transformation):
+    if isinstance(op, grain.Transformation):
         return op
 
     def _iter_transform(parent: Any) -> Any:
@@ -213,6 +624,8 @@ class VectorizedClientDataLoader:
         prefetch_buffer_size: int = 2,
         worker_buffer_size: int | None = None,
         operations: Sequence[Any] | None = None,
+        device_prefetch: bool = False,
+        device: Any | None = None,
     ):
         """
         Args:
@@ -225,6 +638,8 @@ class VectorizedClientDataLoader:
             prefetch_buffer_size: Buffer size for Grain prefetching.
             worker_buffer_size: Buffer size per worker process. Defaults to prefetch_buffer_size.
             operations: Optional sequence of Grain transformations to apply to batches.
+            device_prefetch: If True, uses prefetch_to_device() to asynchronously stage batches into accelerator HBM.
+            device: Target JAX device for prefetch (default: first GPU or default device).
         """
         self.num_clients = len(client_data)
         self.batch_size = batch_size
@@ -236,6 +651,8 @@ class VectorizedClientDataLoader:
         self.prefetch_buffer_size = prefetch_buffer_size
         self.worker_buffer_size = worker_buffer_size or prefetch_buffer_size
         self.operations = list(operations) if operations is not None else []
+        self.device_prefetch = device_prefetch
+        self.device = device
 
         # Create the underlying Grain DataSource
         self._grain_source = FederatedClientDataSource(
@@ -266,7 +683,7 @@ class VectorizedClientDataLoader:
         ds = grain.MapDataset.source(self._grain_source).repeat(None)
 
         for op in self.operations:
-            if hasattr(ds, "apply") and isinstance(op, grain.transforms.Transformation):
+            if hasattr(ds, "apply") and isinstance(op, grain.Transformation):
                 ds = ds.apply(op)
             else:
                 ds = ds.map(op)
@@ -292,7 +709,10 @@ class VectorizedClientDataLoader:
             iter_ds = iter_ds.mp_prefetch(options=mp_opts)
 
         self._grain_iter_dataset = iter_ds
-        self._grain_iterator = iter(iter_ds)
+        if self.device_prefetch:
+            self._grain_iterator = prefetch_to_device(iter_ds, size=self.prefetch_buffer_size, device=self.device)
+        else:
+            self._grain_iterator = iter(iter_ds)
 
     @property
     def grain_source(self) -> FederatedClientDataSource:
@@ -344,11 +764,11 @@ class VectorizedClientDataLoader:
         if self.num_clients == 0 or len(self._grain_source) == 0:
             raise ValueError("Cannot create Grain DataLoader for empty client dataset (num_clients == 0).")
         wc = self.worker_count if worker_count is None else worker_count
-        sampler = grain.samplers.IndexSampler(
+        sampler = grain.IndexSampler(
             num_records=len(self._grain_source),
             shuffle=False,
             seed=self.seed,
-            shard_options=grain.sharding.NoSharding(),
+            shard_options=grain.NoSharding(),
             num_epochs=None,
         )
         grain_ops = [_wrap_for_dataloader(op) for op in self.operations]
@@ -378,6 +798,8 @@ class VectorizedClientDataLoader:
             self._build_grain_pipeline()
 
         item = next(self._grain_iterator)
+        if isinstance(item, FederatedBatch):
+            return item
         return FederatedBatch(
             x=jnp.asarray(item["x"]),
             y=jnp.asarray(item["y"]),

@@ -133,12 +133,24 @@ def run_federated_training(
     best_round = -1
 
     # 7. Federated Communication Rounds
+    batch_iter = iter(train_loader) if hasattr(train_loader, "__iter__") else None
+
     for r in range(1, config.rounds + 1):
         round_rng, step_rng = jax.random.split(round_rng)
-        batch = train_loader.sample_batch()
+        if batch_iter is not None:
+            try:
+                batch = next(batch_iter)
+            except StopIteration:
+                batch_iter = iter(train_loader)
+                batch = next(batch_iter)
+        else:
+            batch = train_loader.sample_batch()
+
+        bx = batch["x"] if isinstance(batch, dict) else batch.x
+        by = batch["y"] if isinstance(batch, dict) else batch.y
 
         params, opt_state, method_state, round_metrics = step_round_jit(
-            params, opt_state, method_state, batch.x, batch.y, step_rng
+            params, opt_state, method_state, bx, by, step_rng
         )
 
         # Logging train round metrics
@@ -153,16 +165,6 @@ def run_federated_training(
 
         is_eval_round = (r % config.eval_every == 0) or (r == config.rounds)
         if is_eval_round:
-            test_loss, test_acc, test_wga, test_group_accs = evaluate_model(
-                method.graphdef,
-                params,
-                test_x,
-                test_y,
-                config.num_classes,
-                groups=test_split.groups,
-                batch_size=config.eval_batch_size,
-                return_groups=True,
-            )
             if has_val:
                 val_loss, val_acc, val_wga, val_group_accs = evaluate_model(
                     method.graphdef,
@@ -175,13 +177,10 @@ def run_federated_training(
                     return_groups=True,
                 )
             else:
-                val_loss, val_acc, val_wga, val_group_accs = test_loss, test_acc, test_wga, test_group_accs
+                val_loss, val_acc, val_wga, val_group_accs = 0.0, 0.0, None, {}
 
             final_val_acc = val_acc
             final_val_wga = val_wga if val_wga is not None else -1.0
-            final_test_acc = test_acc
-            final_test_wga = test_wga if test_wga is not None else -1.0
-            final_test_loss = test_loss
 
             # Model selection: use validation WGA when groups exist (following Sagawa et al.); otherwise overall val acc
             if val_wga is not None:
@@ -189,19 +188,43 @@ def run_federated_training(
             else:
                 is_better = val_acc > best_val_acc
 
-            if is_better:
+            eval_test_always = getattr(config, "eval_test_always", False)
+            should_eval_test = is_better or (r == config.rounds) or (not has_val) or eval_test_always
+
+            if should_eval_test:
+                test_loss, test_acc, test_wga, test_group_accs = evaluate_model(
+                    method.graphdef,
+                    params,
+                    test_x,
+                    test_y,
+                    config.num_classes,
+                    groups=test_split.groups,
+                    batch_size=config.eval_batch_size,
+                    return_groups=True,
+                )
+                final_test_acc = test_acc
+                final_test_wga = test_wga if test_wga is not None else -1.0
+                final_test_loss = test_loss
+                if is_better:
+                    best_val_acc = val_acc
+                    best_val_wga = val_wga if val_wga is not None else -1.0
+                    test_acc_at_best_val = test_acc
+                    test_wga_at_best_val = test_wga if test_wga is not None else -1.0
+                    test_loss_at_best_val = test_loss
+                    best_round = r
+            elif is_better:
                 best_val_acc = val_acc
                 best_val_wga = val_wga if val_wga is not None else -1.0
-                test_acc_at_best_val = test_acc
-                test_wga_at_best_val = test_wga if test_wga is not None else -1.0
-                test_loss_at_best_val = test_loss
                 best_round = r
+
+            curr_test_loss = final_test_loss if final_test_loss != float("inf") else test_loss_at_best_val
+            curr_test_acc = final_test_acc if final_test_acc >= 0.0 else test_acc_at_best_val
 
             log_payload[f"{config.method}/Val/Loss"] = val_loss
             log_payload[f"{config.method}/Val/Accuracy"] = val_acc
             log_payload[f"{config.method}/Val/BestAccuracy"] = best_val_acc
-            log_payload[f"{config.method}/Test/Loss"] = test_loss
-            log_payload[f"{config.method}/Test/Accuracy"] = test_acc
+            log_payload[f"{config.method}/Test/Loss"] = curr_test_loss
+            log_payload[f"{config.method}/Test/Accuracy"] = curr_test_acc
             log_payload[f"{config.method}/Test/AccuracyAtBestVal"] = test_acc_at_best_val
 
             # Group metrics logging

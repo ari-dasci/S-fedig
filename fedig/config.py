@@ -70,8 +70,10 @@ class ExperimentConfig:
     beta_beta: float = 2.0
     skew_mode: Literal["unidirectional", "bidirectional", "extreme"] = "unidirectional"
     data_workers: int = 0  # Number of multi-process workers for Grain (0 = in-process)
-    data_threads: int = 0  # Number of reader threads for Grain prefetching
-    data_prefetch: int = 2  # Buffer size for Grain prefetching
+    data_threads: int = 4  # Number of reader threads for Grain prefetching (background async I/O)
+    data_prefetch: int = 4  # Buffer size for Grain prefetching
+    max_samples_eval: int | None = None  # Cap evaluation set size for ultra-fast validation during sweeps
+    eval_test_always: bool = False  # If False, only evaluates test split on improvements and final round
 
     # Logging (Weights & Biases only)
     no_log: bool = False

@@ -1,5 +1,6 @@
 """On-demand streaming CAMELYON17-WILDS Dataset loader for federated domain generalization."""
 
+import concurrent.futures
 import csv
 import io
 import os
@@ -475,6 +476,9 @@ class Camelyon17ParquetSource(grain.sources.RandomAccessDataSource):
         batch_images: list[np.ndarray | None] = [None] * n_samples
         unique_f = np.unique(f_ids)
 
+        raw_payloads: dict[tuple[int, int, int], Any] = {}
+        item_keys: list[tuple[int, tuple[int, int, int]]] = []
+
         for f_idx in unique_f:
             f_int = int(f_idx)
             reader = self._get_reader(f_int)
@@ -494,16 +498,27 @@ class Camelyon17ParquetSource(grain.sources.RandomAccessDataSource):
                     with self._lock:
                         tbl = reader.pf.read_row_group(rg, columns=[reader.image_col])
                     col = tbl[reader.image_col]
-                    decoded_cache: dict[int, np.ndarray] = {}
                     for pos, off in items:
-                        if off not in decoded_cache:
+                        key = (f_int, rg, off)
+                        item_keys.append((pos, key))
+                        if key not in raw_payloads:
                             raw_val = col[off].as_py()
                             b = raw_val["bytes"] if isinstance(raw_val, dict) and "bytes" in raw_val else raw_val
-                            decoded_cache[off] = self._decode_image(b)
-                        batch_images[pos] = decoded_cache[off]
+                            raw_payloads[key] = b
                 except Exception:
                     for pos, _ in items:
                         batch_images[pos] = np.zeros((self.image_size, self.image_size, 3), dtype=np.float32)
+
+        unique_keys = list(raw_payloads.keys())
+        if len(unique_keys) <= 4:
+            decoded_dict = {k: self._decode_image(raw_payloads[k]) for k in unique_keys}
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, os.cpu_count() or 4)) as pool:
+                decoded_list = list(pool.map(self._decode_image, [raw_payloads[k] for k in unique_keys]))
+                decoded_dict = dict(zip(unique_keys, decoded_list))
+
+        for pos, key in item_keys:
+            batch_images[pos] = decoded_dict.get(key, np.zeros((self.image_size, self.image_size, 3), dtype=np.float32))
 
         for pos in range(n_samples):
             if batch_images[pos] is None:
