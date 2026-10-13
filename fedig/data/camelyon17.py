@@ -234,12 +234,11 @@ def _load_center_samples_parquet(
         import io
 
         import pyarrow.parquet as pq
-    except ImportError:
-        return (
-            np.zeros((0, image_size, image_size, 3), dtype=np.float32),
-            np.zeros((0,), dtype=np.int32),
-            np.zeros((0,), dtype=np.int32),
-        )
+    except ImportError as err:
+        raise ImportError(
+            "pyarrow is required to load CAMELYON17 parquet shards. "
+            "Please install it in your environment (e.g. `uv add pyarrow` or `pip install pyarrow`)."
+        ) from err
 
     images = []
     labels = []
@@ -434,6 +433,11 @@ def create_camelyon17_federated(
                 image_size=image_size,
                 max_samples=max_samples_per_client,
             )
+            if len(x_c) == 0:
+                raise RuntimeError(
+                    f"CAMELYON17 loader found 0 samples for hospital center {c} in {resolved_dir}. "
+                    "Ensure parquet shards in data/ are downloaded and valid."
+                )
             raw_clients.append((x_c, y_c))
 
         if num_clients is not None and num_clients > len(raw_clients) and len(raw_clients) > 0:

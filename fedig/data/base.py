@@ -95,6 +95,13 @@ class FederatedClientDataSource(grain.sources.RandomAccessDataSource):
             self.client_y.append(np.asarray(y_k, dtype=np.int32))
             self.client_sizes.append(len(x_k))
 
+        if self.num_clients > 0 and any(s == 0 for s in self.client_sizes):
+            empty_clients = [i for i, s in enumerate(self.client_sizes) if s == 0]
+            raise ValueError(
+                f"FederatedClientDataSource received client(s) with 0 samples (client indices: {empty_clients}). "
+                "Ensure your dataset partition pipeline provides at least 1 sample per client."
+            )
+
         self.is_uniform_length = len(set(self.client_sizes)) == 1
         if self.is_uniform_length and self.num_clients > 0:
             self.stacked_x = np.stack(self.client_x, axis=0)  # (K, N, ...)
