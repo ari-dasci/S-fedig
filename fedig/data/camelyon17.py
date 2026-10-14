@@ -8,9 +8,9 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
-import grain
 import jax.numpy as jnp
 import numpy as np
+from grain.sources import ArrayRecordDataSource, RandomAccessDataSource
 from PIL import Image
 
 from fedig.data.base import DatasetSplit, VectorizedClientDataLoader, holdout_validation
@@ -379,7 +379,7 @@ class _ParquetFileReader:
         return rg, off
 
 
-class Camelyon17ParquetSource(grain.sources.RandomAccessDataSource):
+class Camelyon17ParquetSource(RandomAccessDataSource):
     """Grain RandomAccessDataSource streaming CAMELYON17 samples from Parquet shards on demand."""
 
     def __init__(
@@ -839,18 +839,31 @@ def create_camelyon17_federated(
         return None
 
     def _load_ar_split(ar_path: str, max_samples: int | None = None) -> DatasetSplit:
-        src = grain.ArrayRecordDataSource(ar_path)
+        src = ArrayRecordDataSource(ar_path)
         n = len(src) if max_samples is None else min(len(src), max_samples)
-        imgs, lbls = [], []
-        for i in range(n):
-            rec = decode_image_record(src[i])
-            imgs.append(rec["x"])
-            lbls.append(rec["y"])
-        if imgs:
-            return DatasetSplit(x=np.stack(imgs, axis=0), y=np.array(lbls, dtype=np.int32))
-        return DatasetSplit(
-            x=np.empty((0, image_size, image_size, 3), dtype=np.uint8), y=np.empty((0,), dtype=np.int32)
-        )
+        if n == 0:
+            return DatasetSplit(
+                x=np.empty((0, image_size, image_size, 3), dtype=np.uint8),
+                y=np.empty((0,), dtype=np.int32),
+            )
+
+        imgs = np.empty((n, image_size, image_size, 3), dtype=np.uint8)
+        lbls = np.empty(n, dtype=np.int32)
+
+        def _read_range(r: tuple[int, int]) -> None:
+            start, end = r
+            for i in range(start, end):
+                rec = decode_image_record(src[i], shape=(image_size, image_size, 3))
+                imgs[i] = rec["x"]
+                lbls[i] = rec["y"]
+
+        chunk_size = 500
+        ranges = [(i, min(i + chunk_size, n)) for i in range(0, n, chunk_size)]
+        workers = min(16, os.cpu_count() or 4)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            list(ex.map(_read_range, ranges))
+
+        return DatasetSplit(x=imgs, y=lbls)
 
     search_dirs = [d for d in [data_dir, resolved_dir] if d is not None and os.path.isdir(d)]
     train_ar, train_csr, val_ar, test_ar = None, None, None, None

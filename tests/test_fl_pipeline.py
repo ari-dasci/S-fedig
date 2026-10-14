@@ -277,3 +277,51 @@ def test_offline_sorter():
         for p in (src_path, dst_path, csr_path):
             if os.path.exists(p):
                 os.remove(p)
+
+
+def test_camelyon17_arrayrecord_discovery_and_loading(tmp_path):
+    """Verify that create_camelyon17_federated correctly discovers and loads ArrayRecord files."""
+    from fedig.data.camelyon17 import create_camelyon17_federated
+
+    ar_dir = tmp_path / "camelyon17_ar"
+    ar_dir.mkdir()
+
+    # 1. Write mock training ArrayRecord + CSR
+    train_ar = str(ar_dir / "camelyon17_train.arrayrecord")
+    train_csr = str(ar_dir / "camelyon17_partition.npz")
+    writer = array_record_module.ArrayRecordWriter(train_ar, "group_size:1")
+    dummy_img = np.zeros((96, 96, 3), dtype=np.uint8)
+    for i in range(30):
+        writer.write(encode_image_record(dummy_img, i % 2))
+    writer.close()
+
+    # 3 clients with 10 records each
+    np.savez(train_csr, indices=np.arange(30, dtype=np.int64), offsets=np.array([0, 10, 20, 30], dtype=np.int64))
+
+    # 2. Write mock val and test ArrayRecords
+    val_ar = str(ar_dir / "camelyon17_val.arrayrecord")
+    w_val = array_record_module.ArrayRecordWriter(val_ar, "group_size:1")
+    for i in range(10):
+        w_val.write(encode_image_record(dummy_img, i % 2))
+    w_val.close()
+
+    test_ar = str(ar_dir / "camelyon17_test.arrayrecord")
+    w_test = array_record_module.ArrayRecordWriter(test_ar, "group_size:1")
+    for i in range(10):
+        w_test.write(encode_image_record(dummy_img, i % 2))
+    w_test.close()
+
+    # 3. Call create_camelyon17_federated pointing to ar_dir
+    loader, val_split, test_split = create_camelyon17_federated(
+        batch_size=4,
+        data_dir=str(ar_dir),
+        seed=42,
+    )
+
+    assert loader is not None
+    batch = next(iter(loader))
+    assert batch["x"].shape == (3, 4, 96, 96, 3)
+    assert batch["x"].dtype == np.uint8
+    assert len(val_split.x) == 10
+    assert len(test_split.x) == 10
+    assert val_split.x.shape == (10, 96, 96, 3)
