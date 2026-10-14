@@ -71,6 +71,12 @@ def main():
         default=4,
         help="Asynchronous double-buffer depth (default: 4)",
     )
+    parser.add_argument(
+        "--max-samples-eval",
+        type=int,
+        default=None,
+        help="Optional cap on validation and test samples (e.g. 5000) for ultra-fast sweeps",
+    )
     parser.add_argument("--no-log", action="store_true")
 
     args = parser.parse_args()
@@ -90,6 +96,7 @@ def main():
         "eval_every": args.eval_every,
         "precision": args.precision,
         "data_prefetch": args.data_prefetch,
+        "max_samples_eval": args.max_samples_eval,
     }
 
     if args.method == "fedig":

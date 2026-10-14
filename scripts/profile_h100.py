@@ -47,6 +47,8 @@ def run_profiling(
     clients: int = 3,
     rounds: int = 25,
     batch_size: int = 64,
+    eval_batch_size: int = 512,
+    max_samples_eval: int | None = None,
     precision: str = "bfloat16",
     data_dir: str | None = None,
     eval_every: int = 10,
@@ -77,6 +79,8 @@ def run_profiling(
     print(f"  Cohort Config      : C={clients} clients, B={batch_size} batch_size, Rounds={rounds}")
     samples_per_round = clients * batch_size
     print(f"  Samples / Round    : {samples_per_round}")
+    if max_samples_eval is not None:
+        print(f"  Eval Subsample Cap : {max_samples_eval} items (batch_size={eval_batch_size})")
     print("=" * 80)
 
     # 1. Config and Data Loading
@@ -88,6 +92,8 @@ def run_profiling(
         num_clients=clients,
         rounds=rounds,
         batch_size=batch_size,
+        eval_batch_size=eval_batch_size,
+        max_samples_eval=max_samples_eval,
         data_dir=data_dir,
         seed=seed,
         no_log=True,
@@ -254,7 +260,7 @@ def run_profiling(
             val_x,
             val_y,
             config.num_classes,
-            batch_size=256,
+            batch_size=eval_batch_size,
         )
     t_val = time.perf_counter() - t_val0
 
@@ -268,7 +274,7 @@ def run_profiling(
             test_x,
             test_y,
             config.num_classes,
-            batch_size=256,
+            batch_size=eval_batch_size,
         )
     t_test = time.perf_counter() - t_test0
 
@@ -353,6 +359,13 @@ def main():
     parser.add_argument("--clients", type=int, default=3)
     parser.add_argument("--rounds", type=int, default=25)
     parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--eval-batch-size", type=int, default=512, help="Batch size for evaluation on GPU")
+    parser.add_argument(
+        "--max-samples-eval",
+        type=int,
+        default=None,
+        help="Optional cap on validation and test samples (e.g. 5000) for fast profiling",
+    )
     parser.add_argument("--precision", type=str, default="bfloat16", choices=["bfloat16", "float32"])
     parser.add_argument("--data-dir", type=str, default=None)
     parser.add_argument("--eval-every", type=int, default=10)
@@ -369,6 +382,8 @@ def main():
         clients=args.clients,
         rounds=args.rounds,
         batch_size=args.batch_size,
+        eval_batch_size=args.eval_batch_size,
+        max_samples_eval=args.max_samples_eval,
         precision=args.precision,
         data_dir=args.data_dir,
         eval_every=args.eval_every,
