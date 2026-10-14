@@ -74,7 +74,7 @@ def build_fl_dataloader(
     )
 
     ops = tuple(_wrap_for_dataloader(op) for op in operations) if operations is not None else ()
-    return grain.DataLoader(
+    dl = grain.DataLoader(
         data_source=cohort_source,
         sampler=sampler,
         operations=ops,
@@ -83,6 +83,13 @@ def build_fl_dataloader(
         read_options=read_options,
         enable_profiling=enable_profiling,
     )
+    n_c = getattr(cohort_source, "clients_per_round", getattr(cohort_source, "num_clients", None))
+    if n_c is not None:
+        try:
+            dl.num_clients = n_c  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+    return dl
 
 
 @dataclass
@@ -209,6 +216,10 @@ class H100PrefetchIterator(Iterator[Any]):
         if hasattr(self.dataloader, "__len__"):
             return len(self.dataloader)  # type: ignore
         raise TypeError(f"Underlying dataloader {type(self.dataloader)} has no __len__")
+
+    @property
+    def num_clients(self) -> int | None:
+        return getattr(self.dataloader, "num_clients", None)
 
 
 def get_device_memory_stats(device: Any | None = None) -> dict[str, float]:

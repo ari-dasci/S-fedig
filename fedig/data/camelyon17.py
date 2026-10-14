@@ -897,6 +897,7 @@ def create_camelyon17_federated(
             worker_count=worker_count or 4,
             worker_buffer_size=prefetch_buffer_size,
         )
+        ar_loader.num_clients = fl_source.clients_per_round
         v_split = (
             _load_ar_split(val_ar, max_samples_eval)
             if val_ar

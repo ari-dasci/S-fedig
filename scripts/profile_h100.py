@@ -102,8 +102,9 @@ def run_profiling(
     t_data0 = time.perf_counter()
     train_loader, val_split, test_split = get_federated_data(config)
     t_data_load = time.perf_counter() - t_data0
+    n_clients = getattr(train_loader, "num_clients", clients)
     print(f"\n[1/4] Data Sources Initialized in {t_data_load:.2f}s")
-    print(f"      Train loader clients: {train_loader.num_clients}")
+    print(f"      Train loader clients: {n_clients}")
     print(f"      Validation samples  : {len(val_split.x)}")
     print(f"      Test samples        : {len(test_split.x)}")
 

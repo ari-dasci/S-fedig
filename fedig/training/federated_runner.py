@@ -74,7 +74,7 @@ def run_federated_training(
         opt = optax.adam(learning_rate=config.learning_rate)
 
     # 5. Method instantiation
-    num_clients = train_loader.num_clients
+    num_clients = getattr(train_loader, "num_clients", config.num_clients)
     if config.method == "fedig":
         method = FedIG(
             model=model,

@@ -59,7 +59,7 @@ def run_centralized_training(
     vrex = CentralizedVReX(
         model=model,
         num_classes=config.num_classes,
-        num_envs=train_loader.num_clients,
+        num_envs=getattr(train_loader, "num_clients", config.num_clients),
         learning_rate=config.learning_rate,
         variance_weight=config.variance_weight,
         optimizer=opt,
