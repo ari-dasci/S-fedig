@@ -9,6 +9,7 @@ from flax import nnx
 
 from fedig.config import ExperimentConfig
 from fedig.data import get_federated_data
+from fedig.data.loader import H100PrefetchIterator, get_default_accelerator_device
 from fedig.logging import WandbLogger
 from fedig.methods.base import evaluate_model
 from fedig.methods.fedavg import FedAvg
@@ -36,6 +37,7 @@ def run_federated_training(
     # 1. Device and RNG initialization
     rng = jax.random.PRNGKey(config.seed)
     model_rng, round_rng = jax.random.split(rng)
+    device = get_default_accelerator_device()
 
     # 2. Data loading
     train_loader, val_split, test_split = get_federated_data(config)
@@ -85,6 +87,7 @@ def run_federated_training(
             weight_decay=config.weight_decay,
             use_projection=config.use_projection,
             optimizer=opt,
+            compute_dtype=compute_dtype,
         )
     elif config.method == "fedavg":
         method = FedAvg(
@@ -93,6 +96,7 @@ def run_federated_training(
             num_classes=config.num_classes,
             learning_rate=config.learning_rate,
             optimizer=opt,
+            compute_dtype=compute_dtype,
         )
     elif config.method == "fedsr":
         method = FedSR(
@@ -105,6 +109,7 @@ def run_federated_training(
             stats_momentum=config.stats_momentum,
             learning_rate=config.learning_rate,
             optimizer=opt,
+            compute_dtype=compute_dtype,
         )
     elif config.method == "fediir":
         method = FedIIR(
@@ -114,15 +119,16 @@ def run_federated_training(
             gamma=config.gamma,
             learning_rate=config.learning_rate,
             optimizer=opt,
+            compute_dtype=compute_dtype,
         )
     else:
         raise ValueError(f"Unknown federated method: {config.method}")
 
-    # 6. State initialization and JIT compilation
+    # 6. State initialization and JIT compilation with buffer donation
     params = method.params
     opt_state = method.opt_state
     method_state = method.init_method_state()
-    step_round_jit = jax.jit(method.step_round)
+    step_round_jit = jax.jit(method.step_round, donate_argnums=(0, 1))
 
     best_val_acc = -1.0
     best_val_wga = -1.0
@@ -136,126 +142,133 @@ def run_federated_training(
     final_test_loss = float("inf")
     best_round = -1
 
-    # 7. Federated Communication Rounds
-    batch_iter = iter(train_loader) if hasattr(train_loader, "__iter__") else None
+    # 7. Asynchronous H100 double-buffer iterator setup
+    prefetch_buffer = max(1, getattr(config, "data_prefetch", 2))
+    if not isinstance(train_loader, H100PrefetchIterator):
+        train_iter = H100PrefetchIterator(train_loader, buffer_size=prefetch_buffer, device=device)
+    else:
+        train_iter = train_loader
 
-    for r in range(1, config.rounds + 1):
-        round_rng, step_rng = jax.random.split(round_rng)
-        if batch_iter is not None:
+    try:
+        for r in range(1, config.rounds + 1):
+            round_rng, step_rng = jax.random.split(round_rng)
             try:
-                batch = next(batch_iter)
+                batch = next(train_iter)
             except StopIteration:
-                batch_iter = iter(train_loader)
-                batch = next(batch_iter)
-        else:
-            batch = train_loader.sample_batch()
+                train_iter = H100PrefetchIterator(train_loader, buffer_size=prefetch_buffer, device=device)
+                batch = next(train_iter)
 
-        bx = batch["x"] if isinstance(batch, dict) else batch.x
-        by = batch["y"] if isinstance(batch, dict) else batch.y
+            bx = batch["x"] if isinstance(batch, dict) else batch.x
+            by = batch["y"] if isinstance(batch, dict) else batch.y
 
-        params, opt_state, method_state, round_metrics = step_round_jit(
-            params, opt_state, method_state, bx, by, step_rng
-        )
+            params, opt_state, method_state, round_metrics = step_round_jit(
+                params, opt_state, method_state, bx, by, step_rng
+            )
 
-        # Logging train round metrics
-        log_payload = {f"{config.method}/Train/{k}": v for k, v in round_metrics.items()}
-        log_payload["round"] = r
+            # Logging train round metrics
+            log_payload = {f"{config.method}/Train/{k}": v for k, v in round_metrics.items()}
+            log_payload["round"] = r
 
-        # Generic / standardized training metrics across all algorithms
-        if "loss_mean" in round_metrics:
-            log_payload["train/loss"] = round_metrics["loss_mean"]
-        if "loss_std" in round_metrics:
-            log_payload["train/loss_std"] = round_metrics["loss_std"]
+            # Generic / standardized training metrics across all algorithms
+            if "loss_mean" in round_metrics:
+                log_payload["train/loss"] = round_metrics["loss_mean"]
+            if "loss_std" in round_metrics:
+                log_payload["train/loss_std"] = round_metrics["loss_std"]
 
-        is_eval_round = (r % config.eval_every == 0) or (r == config.rounds)
-        if is_eval_round:
-            if has_val:
-                val_loss, val_acc, val_wga, val_group_accs = evaluate_model(
-                    method.graphdef,
-                    params,
-                    val_x,
-                    val_y,
-                    config.num_classes,
-                    groups=val_split.groups,
-                    batch_size=config.eval_batch_size,
-                    return_groups=True,
-                )
-            else:
-                val_loss, val_acc, val_wga, val_group_accs = 0.0, 0.0, None, {}
+            is_eval_round = (r % config.eval_every == 0) or (r == config.rounds)
+            if is_eval_round:
+                if has_val:
+                    val_loss, val_acc, val_wga, val_group_accs = evaluate_model(
+                        method.graphdef,
+                        params,
+                        val_x,
+                        val_y,
+                        config.num_classes,
+                        groups=val_split.groups,
+                        batch_size=config.eval_batch_size,
+                        return_groups=True,
+                    )
+                else:
+                    val_loss, val_acc, val_wga, val_group_accs = 0.0, 0.0, None, {}
 
-            final_val_acc = val_acc
-            final_val_wga = val_wga if val_wga is not None else -1.0
+                final_val_acc = val_acc
+                final_val_wga = val_wga if val_wga is not None else -1.0
 
-            # Model selection: use validation WGA when groups exist (following Sagawa et al.); otherwise overall val acc
-            if val_wga is not None:
-                is_better = val_wga > best_val_wga
-            else:
-                is_better = val_acc > best_val_acc
+                # Model selection: use validation WGA when groups exist (following Sagawa et al.); otherwise overall val acc
+                if val_wga is not None:
+                    is_better = val_wga > best_val_wga
+                else:
+                    is_better = val_acc > best_val_acc
 
-            eval_test_always = getattr(config, "eval_test_always", False)
-            should_eval_test = is_better or (r == config.rounds) or (not has_val) or eval_test_always
+                eval_test_always = getattr(config, "eval_test_always", False)
+                should_eval_test = is_better or (r == config.rounds) or (not has_val) or eval_test_always
 
-            if should_eval_test:
-                test_loss, test_acc, test_wga, test_group_accs = evaluate_model(
-                    method.graphdef,
-                    params,
-                    test_x,
-                    test_y,
-                    config.num_classes,
-                    groups=test_split.groups,
-                    batch_size=config.eval_batch_size,
-                    return_groups=True,
-                )
-                final_test_acc = test_acc
-                final_test_wga = test_wga if test_wga is not None else -1.0
-                final_test_loss = test_loss
-                if is_better:
+                if should_eval_test:
+                    test_loss, test_acc, test_wga, test_group_accs = evaluate_model(
+                        method.graphdef,
+                        params,
+                        test_x,
+                        test_y,
+                        config.num_classes,
+                        groups=test_split.groups,
+                        batch_size=config.eval_batch_size,
+                        return_groups=True,
+                    )
+                    final_test_acc = test_acc
+                    final_test_wga = test_wga if test_wga is not None else -1.0
+                    final_test_loss = test_loss
+                    if is_better:
+                        best_val_acc = val_acc
+                        best_val_wga = val_wga if val_wga is not None else -1.0
+                        test_acc_at_best_val = test_acc
+                        test_wga_at_best_val = test_wga if test_wga is not None else -1.0
+                        test_loss_at_best_val = test_loss
+                        best_round = r
+                elif is_better:
                     best_val_acc = val_acc
                     best_val_wga = val_wga if val_wga is not None else -1.0
-                    test_acc_at_best_val = test_acc
-                    test_wga_at_best_val = test_wga if test_wga is not None else -1.0
-                    test_loss_at_best_val = test_loss
                     best_round = r
-            elif is_better:
-                best_val_acc = val_acc
-                best_val_wga = val_wga if val_wga is not None else -1.0
-                best_round = r
 
-            curr_test_loss = final_test_loss if final_test_loss != float("inf") else test_loss_at_best_val
-            curr_test_acc = final_test_acc if final_test_acc >= 0.0 else test_acc_at_best_val
+                curr_test_loss = final_test_loss if final_test_loss != float("inf") else test_loss_at_best_val
+                curr_test_acc = final_test_acc if final_test_acc >= 0.0 else test_acc_at_best_val
 
-            log_payload[f"{config.method}/Val/Loss"] = val_loss
-            log_payload[f"{config.method}/Val/Accuracy"] = val_acc
-            log_payload[f"{config.method}/Val/BestAccuracy"] = best_val_acc
-            log_payload[f"{config.method}/Test/Loss"] = curr_test_loss
-            log_payload[f"{config.method}/Test/Accuracy"] = curr_test_acc
-            log_payload[f"{config.method}/Test/AccuracyAtBestVal"] = test_acc_at_best_val
+                log_payload[f"{config.method}/Val/Loss"] = val_loss
+                log_payload[f"{config.method}/Val/Accuracy"] = val_acc
+                log_payload[f"{config.method}/Val/BestAccuracy"] = best_val_acc
+                log_payload[f"{config.method}/Test/Loss"] = curr_test_loss
+                log_payload[f"{config.method}/Test/Accuracy"] = curr_test_acc
+                log_payload[f"{config.method}/Test/AccuracyAtBestVal"] = test_acc_at_best_val
 
-            # Group metrics logging
-            if val_wga is not None:
-                log_payload[f"{config.method}/Val/WGA"] = val_wga
-                log_payload["val/wga"] = val_wga
-                log_payload["val/best_wga"] = best_val_wga
-            if test_wga is not None:
-                log_payload[f"{config.method}/Test/WGA"] = test_wga
-                log_payload["test/wga"] = test_wga
-                log_payload["test/wga_at_best_val"] = test_wga_at_best_val
-            for g_id, g_acc in val_group_accs.items():
-                log_payload[f"val/group_{g_id}_acc"] = g_acc
-            for g_id, g_acc in test_group_accs.items():
-                log_payload[f"test/group_{g_id}_acc"] = g_acc
+                # Group metrics logging
+                if val_wga is not None:
+                    log_payload[f"{config.method}/Val/WGA"] = val_wga
+                    log_payload["val/wga"] = val_wga
+                    log_payload["val/best_wga"] = best_val_wga
+                if test_wga is not None:
+                    log_payload[f"{config.method}/Test/WGA"] = test_wga
+                    log_payload["test/wga"] = test_wga
+                    log_payload["test/wga_at_best_val"] = test_wga_at_best_val
+                for g_id, g_acc in val_group_accs.items():
+                    log_payload[f"val/group_{g_id}_acc"] = g_acc
+                for g_id, g_acc in test_group_accs.items():
+                    log_payload[f"test/group_{g_id}_acc"] = g_acc
 
-            # Generic / standardized evaluation metrics across all algorithms
-            log_payload["test/loss"] = test_loss
-            log_payload["test/acc"] = test_acc
-            log_payload["test/test_acc_at_best_val"] = test_acc_at_best_val
-            log_payload["val_acc"] = val_acc
-            log_payload["val_loss"] = val_loss
-            log_payload["accuracy"] = test_acc
-            log_payload["loss"] = test_loss
+                # Generic / standardized evaluation metrics across all algorithms
+                log_payload["test/loss"] = test_loss
+                log_payload["test/acc"] = test_acc
+                log_payload["test/test_acc_at_best_val"] = test_acc_at_best_val
+                log_payload["val_acc"] = val_acc
+                log_payload["val_loss"] = val_loss
+                log_payload["accuracy"] = test_acc
+                log_payload["loss"] = test_loss
 
-        if logger is not None:
-            logger.log(log_payload, step=r)
+            if logger is not None:
+                logger.log(log_payload, step=r)
+    finally:
+        if hasattr(train_iter, "close"):
+            train_iter.close()
+        if hasattr(train_loader, "close"):
+            train_loader.close()
 
     results = {
         "best_val_acc": best_val_acc,

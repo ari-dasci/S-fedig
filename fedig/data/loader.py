@@ -1,6 +1,7 @@
 """High-performance Grain DataLoader with H100 asynchronous PCIe double buffering."""
 
-import collections
+import queue
+import threading
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -112,12 +113,15 @@ class FederatedBatch:
         return default
 
 
+_SENTINEL = object()
+
+
 class H100PrefetchIterator(Iterator[Any]):
     """Asynchronous H100 GPU double-buffer prefetcher.
 
-    Maintains a 2-slot FIFO queue calling `jax.device_put(batch, device=...)` asynchronously,
-    overlapping PCIe Gen5 Host-to-Device (H2D) memory transfers for Round t+1
-    while the H100 tensor cores compute Round t.
+    Uses a dedicated background worker thread to pull batches from Grain and
+    execute asynchronous PCIe Gen5 Host-to-Device (H2D) memory transfers (jax.device_put)
+    into GPU HBM3 while the H100 tensor cores execute the current round.
     """
 
     def __init__(
@@ -132,8 +136,23 @@ class H100PrefetchIterator(Iterator[Any]):
         self.device = device if device is not None else get_default_accelerator_device()
         self.as_federated_batch = as_federated_batch
         self._iterator = iter(dataloader)
-        self._queue: collections.deque[Any] = collections.deque()
-        self._fill_queue()
+        self._queue: queue.Queue[Any] = queue.Queue(maxsize=self.buffer_size)
+        self._exception: Exception | None = None
+        self._stop_event = threading.Event()
+        self._thread = threading.Thread(target=self._prefetch_loop, daemon=True)
+        self._thread.start()
+
+    def _prefetch_loop(self) -> None:
+        try:
+            for raw_batch in self._iterator:
+                if self._stop_event.is_set():
+                    break
+                device_batch = self._transfer_to_device(raw_batch)
+                self._queue.put(device_batch)
+            self._queue.put(_SENTINEL)
+        except Exception as exc:
+            self._exception = exc
+            self._queue.put(_SENTINEL)
 
     def _transfer_to_device(self, batch: Any) -> Any:
         if isinstance(batch, FederatedBatch):
@@ -167,35 +186,48 @@ class H100PrefetchIterator(Iterator[Any]):
             )
         return res
 
-    def _fill_queue(self) -> None:
-        while len(self._queue) < self.buffer_size:
-            try:
-                batch = next(self._iterator)
-                self._queue.append(self._transfer_to_device(batch))
-            except StopIteration:
-                break
-
     def __iter__(self) -> "H100PrefetchIterator":
         return self
 
     def __next__(self) -> Any:
-        if not self._queue:
+        item = self._queue.get()
+        if item is _SENTINEL:
+            if self._exception is not None:
+                raise self._exception
             raise StopIteration
-
-        item = self._queue.popleft()
-
-        try:
-            next_batch = next(self._iterator)
-            self._queue.append(self._transfer_to_device(next_batch))
-        except StopIteration:
-            pass
-
         return item
+
+    def close(self) -> None:
+        self._stop_event.set()
+        try:
+            while not self._queue.empty():
+                self._queue.get_nowait()
+        except Exception:
+            pass
 
     def __len__(self) -> int:
         if hasattr(self.dataloader, "__len__"):
             return len(self.dataloader)  # type: ignore
         raise TypeError(f"Underlying dataloader {type(self.dataloader)} has no __len__")
+
+
+def get_device_memory_stats(device: Any | None = None) -> dict[str, float]:
+    """Retrieve current and peak GPU memory statistics in megabytes (MB)."""
+    dev = device if device is not None else get_default_accelerator_device()
+    if dev is None or not hasattr(dev, "memory_stats"):
+        return {"bytes_in_use_mb": 0.0, "peak_bytes_in_use_mb": 0.0}
+    try:
+        stats = dev.memory_stats()
+        if not stats:
+            return {"bytes_in_use_mb": 0.0, "peak_bytes_in_use_mb": 0.0}
+        return {
+            "bytes_in_use_mb": float(stats.get("bytes_in_use", 0)) / (1024 * 1024),
+            "peak_bytes_in_use_mb": float(stats.get("peak_bytes_in_use", 0)) / (1024 * 1024),
+            "bytes_reserved_mb": float(stats.get("bytes_reserved", 0)) / (1024 * 1024),
+            "peak_bytes_reserved_mb": float(stats.get("peak_bytes_reserved", 0)) / (1024 * 1024),
+        }
+    except Exception:
+        return {"bytes_in_use_mb": 0.0, "peak_bytes_in_use_mb": 0.0}
 
 
 def prefetch_to_device(

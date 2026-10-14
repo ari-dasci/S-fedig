@@ -14,6 +14,9 @@ import numpy as np
 from PIL import Image
 
 from fedig.data.base import DatasetSplit, VectorizedClientDataLoader, holdout_validation
+from fedig.data.fl_datasource import FLRoundDataSource, decode_image_record, make_image_decoder
+from fedig.data.loader import build_fl_dataloader
+from fedig.data.partitioners import PrecomputedCSRPartitioner
 
 CAMELYON17_CENTERS = [0, 1, 2, 3, 4]
 DEFAULT_TEST_CENTER = 2  # WILDS official test hospital
@@ -387,6 +390,7 @@ class Camelyon17ParquetSource(grain.sources.RandomAccessDataSource):
         labels: np.ndarray,
         slides: np.ndarray,
         image_size: int = 96,
+        return_uint8: bool = True,
     ):
         self.file_paths = list(file_paths)
         self.file_indices = np.asarray(file_indices, dtype=np.int16)
@@ -394,9 +398,11 @@ class Camelyon17ParquetSource(grain.sources.RandomAccessDataSource):
         self.labels = np.asarray(labels, dtype=np.int32)
         self.slides = np.asarray(slides, dtype=np.int32)
         self.image_size = image_size
+        self.return_uint8 = return_uint8
 
         self._lock = threading.Lock()
         self._readers: dict[int, _ParquetFileReader] = {}
+        self._pool: concurrent.futures.ThreadPoolExecutor | None = None
         self.x = LazyParquetArray(self)
         self.y = self.labels
         self.groups = self.slides
@@ -410,18 +416,29 @@ class Camelyon17ParquetSource(grain.sources.RandomAccessDataSource):
                 self._readers[f_idx] = _ParquetFileReader(self.file_paths[f_idx])
             return self._readers[f_idx]
 
+    def _get_pool(self) -> concurrent.futures.ThreadPoolExecutor:
+        with self._lock:
+            if self._pool is None:
+                self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=min(16, os.cpu_count() or 4))
+            return self._pool
+
     def _decode_image(self, b: bytes | Any) -> np.ndarray:
+        dtype = np.uint8 if self.return_uint8 else np.float32
         if b is None:
-            return np.zeros((self.image_size, self.image_size, 3), dtype=np.float32)
+            return np.zeros((self.image_size, self.image_size, 3), dtype=dtype)
         try:
             if isinstance(b, Image.Image):
                 img_rgb = b.convert("RGB")
                 if img_rgb.size != (self.image_size, self.image_size):
                     img_rgb = img_rgb.resize((self.image_size, self.image_size))
-                arr = np.asarray(img_rgb, dtype=np.float32) / 255.0
-                return (arr - IMAGENET_MEAN) / IMAGENET_STD
+                arr = np.asarray(img_rgb, dtype=np.uint8)
+                if self.return_uint8:
+                    return arr
+                return (arr.astype(np.float32) / 255.0 - IMAGENET_MEAN) / IMAGENET_STD
             if isinstance(b, np.ndarray):
                 if b.ndim == 3 and b.shape == (self.image_size, self.image_size, 3):
+                    if self.return_uint8:
+                        return b.astype(np.uint8) if b.dtype != np.uint8 else b
                     arr = b.astype(np.float32)
                     if arr.max() > 1.0:
                         arr = arr / 255.0
@@ -431,10 +448,12 @@ class Camelyon17ParquetSource(grain.sources.RandomAccessDataSource):
                 img_rgb = img.convert("RGB")
                 if img_rgb.size != (self.image_size, self.image_size):
                     img_rgb = img_rgb.resize((self.image_size, self.image_size))
-                arr = np.asarray(img_rgb, dtype=np.float32) / 255.0
-                return (arr - IMAGENET_MEAN) / IMAGENET_STD
+                arr = np.asarray(img_rgb, dtype=np.uint8)
+                if self.return_uint8:
+                    return arr
+                return (arr.astype(np.float32) / 255.0 - IMAGENET_MEAN) / IMAGENET_STD
         except Exception:
-            return np.zeros((self.image_size, self.image_size, 3), dtype=np.float32)
+            return np.zeros((self.image_size, self.image_size, 3), dtype=dtype)
 
     def read_image_bytes(self, f_idx: int, row_idx: int) -> bytes:
         try:
@@ -509,20 +528,24 @@ class Camelyon17ParquetSource(grain.sources.RandomAccessDataSource):
                     for pos, _ in items:
                         batch_images[pos] = np.zeros((self.image_size, self.image_size, 3), dtype=np.float32)
 
+        default_arr = np.zeros(
+            (self.image_size, self.image_size, 3),
+            dtype=np.uint8 if self.return_uint8 else np.float32,
+        )
         unique_keys = list(raw_payloads.keys())
         if len(unique_keys) <= 4:
             decoded_dict = {k: self._decode_image(raw_payloads[k]) for k in unique_keys}
         else:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, os.cpu_count() or 4)) as pool:
-                decoded_list = list(pool.map(self._decode_image, [raw_payloads[k] for k in unique_keys]))
-                decoded_dict = dict(zip(unique_keys, decoded_list))
+            pool = self._get_pool()
+            decoded_list = list(pool.map(self._decode_image, [raw_payloads[k] for k in unique_keys]))
+            decoded_dict = dict(zip(unique_keys, decoded_list))
 
         for pos, key in item_keys:
-            batch_images[pos] = decoded_dict.get(key, np.zeros((self.image_size, self.image_size, 3), dtype=np.float32))
+            batch_images[pos] = decoded_dict.get(key, default_arr)
 
         for pos in range(n_samples):
             if batch_images[pos] is None:
-                batch_images[pos] = np.zeros((self.image_size, self.image_size, 3), dtype=np.float32)
+                batch_images[pos] = default_arr
 
         batch_x = np.stack(batch_images, axis=0)
         return batch_x, batch_labels
@@ -536,6 +559,7 @@ class Camelyon17ParquetSource(grain.sources.RandomAccessDataSource):
             labels=self.labels[idx],
             slides=self.slides[idx],
             image_size=self.image_size,
+            return_uint8=self.return_uint8,
         )
 
     @classmethod
@@ -572,18 +596,21 @@ class Camelyon17ParquetSource(grain.sources.RandomAccessDataSource):
             labels=np.concatenate(concat_labels, axis=0),
             slides=np.concatenate(concat_slides, axis=0),
             image_size=sources[0].image_size,
+            return_uint8=sources[0].return_uint8,
         )
 
     def __getstate__(self) -> dict[str, Any]:
         state = self.__dict__.copy()
         state["_readers"] = {}
         state["_lock"] = None
+        state["_pool"] = None
         return state
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update(state)
         self._lock = threading.Lock()
         self._readers = {}
+        self._pool = None
 
     def __repr__(self) -> str:
         return f"Camelyon17ParquetSource(num_samples={len(self)}, image_size={self.image_size})"
@@ -802,6 +829,76 @@ def create_camelyon17_federated(
                 )
 
     resolved_dir = resolve_camelyon17_dir(data_dir)
+
+    # Check for precomputed ArrayRecord files (H100 high-performance out-of-core pipeline)
+    def _find_ar_file(dir_path: str, candidates: list[str]) -> str | None:
+        for n in candidates:
+            p = os.path.join(dir_path, n)
+            if os.path.isfile(p):
+                return p
+        return None
+
+    def _load_ar_split(ar_path: str, max_samples: int | None = None) -> DatasetSplit:
+        src = grain.ArrayRecordDataSource(ar_path)
+        n = len(src) if max_samples is None else min(len(src), max_samples)
+        imgs, lbls = [], []
+        for i in range(n):
+            rec = decode_image_record(src[i])
+            imgs.append(rec["x"])
+            lbls.append(rec["y"])
+        if imgs:
+            return DatasetSplit(x=np.stack(imgs, axis=0), y=np.array(lbls, dtype=np.int32))
+        return DatasetSplit(
+            x=np.empty((0, image_size, image_size, 3), dtype=np.uint8), y=np.empty((0,), dtype=np.int32)
+        )
+
+    search_dirs = [d for d in [data_dir, resolved_dir] if d is not None and os.path.isdir(d)]
+    train_ar, train_csr, val_ar, test_ar = None, None, None, None
+    for d in search_dirs:
+        t_ar = _find_ar_file(d, ["camelyon17_train.arrayrecord", "camelyon17.arrayrecord", "train.arrayrecord"])
+        c_npz = _find_ar_file(
+            d, ["camelyon17_partition.npz", "camelyon17_train_csr.npz", "partition.npz", "train_csr.npz"]
+        )
+        if t_ar and c_npz:
+            train_ar, train_csr = t_ar, c_npz
+            val_ar = _find_ar_file(d, ["camelyon17_val.arrayrecord", "val.arrayrecord"])
+            test_ar = _find_ar_file(d, ["camelyon17_test.arrayrecord", "test.arrayrecord"])
+            break
+
+    if train_ar and train_csr:
+        csr_part = PrecomputedCSRPartitioner(train_csr)
+        fl_source = FLRoundDataSource(
+            array_record_paths=train_ar,
+            partitioner=csr_part,
+            decode_fn=make_image_decoder((image_size, image_size, 3), np.uint8),
+            clients_per_round=min(num_clients or csr_part.num_clients, csr_part.num_clients),
+            local_steps=1,
+            batch_size=batch_size,
+            num_rounds=100_000,
+            seed=seed,
+            squeeze_steps=True,
+            reader_threads=num_threads or 8,
+        )
+        ar_loader = build_fl_dataloader(
+            cohort_source=fl_source,
+            worker_count=worker_count or 4,
+            worker_buffer_size=prefetch_buffer_size,
+        )
+        v_split = (
+            _load_ar_split(val_ar, max_samples_eval)
+            if val_ar
+            else DatasetSplit(
+                x=np.empty((0, image_size, image_size, 3), dtype=np.uint8), y=np.empty((0,), dtype=np.int32)
+            )
+        )
+        t_split = (
+            _load_ar_split(test_ar, max_samples_eval)
+            if test_ar
+            else DatasetSplit(
+                x=np.empty((0, image_size, image_size, 3), dtype=np.uint8), y=np.empty((0,), dtype=np.int32)
+            )
+        )
+        return ar_loader, v_split, t_split
 
     if resolved_dir is None:
         # Fallback synthetic CAMELYON17 dataset for offline testing and fast CI

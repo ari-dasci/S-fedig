@@ -127,3 +127,45 @@ def test_centralized_vrex_step():
     assert "loss_vrex" in metrics
     assert "loss_variance" in metrics
     assert not jnp.isnan(metrics["loss_vrex"])
+
+
+def test_all_methods_uint8_and_bfloat16_h100():
+    """Verify all 5 methods handle compact uint8 images with bfloat16 and buffer donation."""
+    rng = jax.random.PRNGKey(42)
+    x_uint8 = jnp.full((2, 4, 28, 28, 3), 128, dtype=jnp.uint8)
+    y = jnp.array([[0, 1, 0, 1], [1, 0, 1, 0]], dtype=jnp.int32)
+
+    # 1. FedAvg
+    m_fedavg = create_model("simple_cnn", num_classes=2, dtype=jnp.bfloat16, rngs=nnx.Rngs(1))
+    fedavg = FedAvg(m_fedavg, num_clients=2, num_classes=2, compute_dtype=jnp.bfloat16)
+    step_fedavg = jax.jit(fedavg.step_round, donate_argnums=(0, 1))
+    p1, o1, _, met1 = step_fedavg(fedavg.params, fedavg.opt_state, None, x_uint8, y, rng)
+    assert not jnp.isnan(met1["loss_mean"])
+
+    # 2. FedIG
+    m_fedig = create_model("simple_cnn", num_classes=2, dtype=jnp.bfloat16, rngs=nnx.Rngs(2))
+    fedig = FedIG(m_fedig, num_clients=2, num_classes=2, compute_dtype=jnp.bfloat16)
+    step_fedig = jax.jit(fedig.step_round, donate_argnums=(0, 1))
+    p2, o2, _, met2 = step_fedig(fedig.params, fedig.opt_state, fedig.init_method_state(), x_uint8, y, rng)
+    assert not jnp.isnan(met2["loss_mean"])
+
+    # 3. FedSR
+    m_fedsr = create_model("simple_cnn", num_classes=2, is_fedsr=True, z_dim=32, dtype=jnp.bfloat16, rngs=nnx.Rngs(3))
+    fedsr = FedSR(m_fedsr, num_clients=2, num_classes=2, z_dim=32, compute_dtype=jnp.bfloat16)
+    step_fedsr = jax.jit(fedsr.step_round, donate_argnums=(0, 1))
+    p3, o3, _, met3 = step_fedsr(fedsr.params, fedsr.opt_state, fedsr.init_method_state(), x_uint8, y, rng)
+    assert not jnp.isnan(met3["loss_mean"])
+
+    # 4. FedIIR
+    m_fediir = create_model("simple_cnn", num_classes=2, dtype=jnp.bfloat16, rngs=nnx.Rngs(4))
+    fediir = FedIIR(m_fediir, num_clients=2, num_classes=2, compute_dtype=jnp.bfloat16)
+    step_fediir = jax.jit(fediir.step_round, donate_argnums=(0, 1))
+    p4, o4, _, met4 = step_fediir(fediir.params, fediir.opt_state, fediir.init_method_state(), x_uint8, y, rng)
+    assert not jnp.isnan(met4["loss_mean"])
+
+    # 5. VReX
+    m_vrex = create_model("simple_cnn", num_classes=2, dtype=jnp.bfloat16, rngs=nnx.Rngs(5))
+    vrex = CentralizedVReX(m_vrex, num_classes=2, num_envs=2, compute_dtype=jnp.bfloat16)
+    step_vrex = jax.jit(vrex.train_step, donate_argnums=(0, 1))
+    p5, o5, met5 = step_vrex(vrex.params, vrex.opt_state, x_uint8, y)
+    assert not jnp.isnan(met5["loss_vrex"])

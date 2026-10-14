@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import optax
 from flax import nnx
 
-from fedig.methods.base import BaseFederatedMethod, cross_entropy_loss
+from fedig.methods.base import BaseFederatedMethod, cross_entropy_loss, preprocess_model_input
 from fedig.optim.simplex import apply_lambda_momentum, compute_kkt_lambdas
 
 
@@ -39,8 +39,9 @@ class FedIG(BaseFederatedMethod):
         weight_decay: float = 0.0,
         use_projection: bool = True,
         optimizer: optax.GradientTransformation | None = None,
+        compute_dtype: jnp.dtype = jnp.bfloat16,
     ):
-        super().__init__(model, num_clients, learning_rate, optimizer)
+        super().__init__(model, num_clients, learning_rate, optimizer, compute_dtype=compute_dtype)
         self.num_classes = num_classes
         self.mu = mu
         self.lambda_min = lambda_min
@@ -49,9 +50,11 @@ class FedIG(BaseFederatedMethod):
         self.use_projection = use_projection
 
         def client_loss_and_grad(params, x_c, y_c):
+            x_c_prep = preprocess_model_input(x_c, target_dtype=self.compute_dtype)
+
             def loss_fn(p):
                 m = nnx.merge(self.graphdef, p)
-                logits = m(x_c)
+                logits = m(x_c_prep)
                 return cross_entropy_loss(logits, y_c, self.num_classes)
 
             return jax.value_and_grad(loss_fn)(params)

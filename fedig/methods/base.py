@@ -23,6 +23,24 @@ def compute_accuracy(logits: jnp.ndarray, labels: jnp.ndarray) -> jnp.ndarray:
     return jnp.mean(preds == labels)
 
 
+def preprocess_model_input(
+    x: jnp.ndarray,
+    target_dtype: jnp.dtype = jnp.bfloat16,
+    mean: jnp.ndarray | None = None,
+    std: jnp.ndarray | None = None,
+) -> jnp.ndarray:
+    """Safely cast integer/uint8 inputs to target_dtype and normalize on-GPU."""
+    if jnp.issubdtype(x.dtype, jnp.integer):
+        x = x.astype(target_dtype) / 255.0
+        if mean is not None:
+            x = x - mean.astype(target_dtype)
+        if std is not None:
+            x = x / std.astype(target_dtype)
+    elif jnp.issubdtype(x.dtype, jnp.floating) and x.dtype != target_dtype:
+        x = x.astype(target_dtype)
+    return x
+
+
 def evaluate_model(
     graphdef: nnx.GraphDef,
     params: Any,
@@ -50,26 +68,27 @@ def evaluate_model(
 
     @jax.jit
     def _eval_step(p: Any, xb: jax.Array, yb: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
+        xb_prep = preprocess_model_input(xb, target_dtype=jnp.float32)
         mod = nnx.merge(graphdef, p)
-        logits = mod(xb)
+        logits = mod(xb_prep)
         loss = cross_entropy_loss(logits, yb, num_classes)
         preds = jnp.argmax(logits, axis=-1)
         acc = jnp.mean(preds == yb)
         return loss, acc, preds
 
-    total_loss = 0.0
-    total_acc = 0.0
+    batch_records: list[tuple[jax.Array, jax.Array, int]] = []
     all_preds = []
 
     for i in range(0, n_samples, batch_size):
         xb = x[i : i + batch_size]
         yb = y[i : i + batch_size]
         loss, acc, preds = _eval_step(params, xb, yb)
-
-        total_loss += float(loss) * len(xb)
-        total_acc += float(acc) * len(xb)
+        batch_records.append((loss, acc, len(xb)))
         if groups is not None:
             all_preds.append(np.asarray(preds))
+
+    total_loss = sum(float(b_loss) * count for b_loss, b_acc, count in batch_records)
+    total_acc = sum(float(b_acc) * count for b_loss, b_acc, count in batch_records)
 
     denom = max(n_samples, 1)
     avg_loss = total_loss / denom
@@ -104,9 +123,11 @@ class BaseFederatedMethod(ABC):
         num_clients: int,
         learning_rate: float = 0.01,
         optimizer: optax.GradientTransformation | None = None,
+        compute_dtype: jnp.dtype = jnp.bfloat16,
     ):
         self.num_clients = num_clients
         self.learning_rate = learning_rate
+        self.compute_dtype = compute_dtype
         self.optimizer = optimizer if optimizer is not None else optax.adam(learning_rate)
 
         # Split model into graph definition and parameter PyTree

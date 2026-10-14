@@ -9,6 +9,7 @@ from flax import nnx
 
 from fedig.config import ExperimentConfig
 from fedig.data import get_federated_data
+from fedig.data.loader import H100PrefetchIterator, get_default_accelerator_device
 from fedig.logging import WandbLogger
 from fedig.methods.base import evaluate_model
 from fedig.methods.vrex import CentralizedVReX
@@ -22,6 +23,7 @@ def run_centralized_training(
     """Execute complete centralized V-REx training experiment."""
     rng = jax.random.PRNGKey(config.seed)
     model_rng, _ = jax.random.split(rng)
+    device = get_default_accelerator_device()
 
     # Multi-environment data: each client represents an environment
     train_loader, val_split, test_split = get_federated_data(config)
@@ -61,11 +63,12 @@ def run_centralized_training(
         learning_rate=config.learning_rate,
         variance_weight=config.variance_weight,
         optimizer=opt,
+        compute_dtype=compute_dtype,
     )
 
     params = vrex.params
     opt_state = vrex.opt_state
-    step_jit = jax.jit(vrex.train_step)
+    step_jit = jax.jit(vrex.train_step, donate_argnums=(0, 1))
 
     best_val_acc = -1.0
     best_val_wga = -1.0
@@ -80,96 +83,115 @@ def run_centralized_training(
     best_epoch = -1
 
     epochs = config.epochs or config.rounds
-    for ep in range(1, epochs + 1):
-        batch = train_loader.sample_batch()
-        params, opt_state, step_metrics = step_jit(params, opt_state, batch.x, batch.y)
+    prefetch_buffer = max(1, getattr(config, "data_prefetch", 2))
+    if not isinstance(train_loader, H100PrefetchIterator):
+        train_iter = H100PrefetchIterator(train_loader, buffer_size=prefetch_buffer, device=device)
+    else:
+        train_iter = train_loader
 
-        log_payload = {f"VReX/Train/{k}": v for k, v in step_metrics.items()}
-        log_payload["epoch"] = ep
-        log_payload["train/loss"] = step_metrics["loss_vrex"]
-        if "loss_mean" in step_metrics:
-            log_payload["train/loss_mean"] = step_metrics["loss_mean"]
-        if "loss_variance" in step_metrics:
-            log_payload["train/loss_variance"] = step_metrics["loss_variance"]
+    try:
+        for ep in range(1, epochs + 1):
+            try:
+                batch = next(train_iter)
+            except StopIteration:
+                train_iter = H100PrefetchIterator(train_loader, buffer_size=prefetch_buffer, device=device)
+                batch = next(train_iter)
 
-        is_eval_epoch = (ep % config.eval_every == 0) or (ep == epochs)
-        if is_eval_epoch:
-            test_loss, test_acc, test_wga, test_group_accs = evaluate_model(
-                vrex.graphdef,
-                params,
-                test_x,
-                test_y,
-                config.num_classes,
-                groups=test_split.groups,
-                batch_size=config.eval_batch_size,
-                return_groups=True,
-            )
-            if has_val:
-                val_loss, val_acc, val_wga, val_group_accs = evaluate_model(
+            bx = batch["x"] if isinstance(batch, dict) else batch.x
+            by = batch["y"] if isinstance(batch, dict) else batch.y
+            params, opt_state, step_metrics = step_jit(params, opt_state, bx, by)
+
+            log_payload = {f"VReX/Train/{k}": v for k, v in step_metrics.items()}
+            log_payload["epoch"] = ep
+            log_payload["train/loss"] = step_metrics["loss_vrex"]
+            if "loss_mean" in step_metrics:
+                log_payload["train/loss_mean"] = step_metrics["loss_mean"]
+            if "loss_variance" in step_metrics:
+                log_payload["train/loss_variance"] = step_metrics["loss_variance"]
+
+            is_eval_epoch = (ep % config.eval_every == 0) or (ep == epochs)
+            if is_eval_epoch:
+                test_loss, test_acc, test_wga, test_group_accs = evaluate_model(
                     vrex.graphdef,
                     params,
-                    val_x,
-                    val_y,
+                    test_x,
+                    test_y,
                     config.num_classes,
-                    groups=val_split.groups,
+                    groups=test_split.groups,
                     batch_size=config.eval_batch_size,
                     return_groups=True,
                 )
-            else:
-                val_loss, val_acc, val_wga, val_group_accs = test_loss, test_acc, test_wga, test_group_accs
+                if has_val:
+                    val_loss, val_acc, val_wga, val_group_accs = evaluate_model(
+                        vrex.graphdef,
+                        params,
+                        val_x,
+                        val_y,
+                        config.num_classes,
+                        groups=val_split.groups,
+                        batch_size=config.eval_batch_size,
+                        return_groups=True,
+                    )
+                else:
+                    val_loss, val_acc, val_wga, val_group_accs = test_loss, test_acc, test_wga, test_group_accs
 
-            final_val_acc = val_acc
-            final_val_wga = val_wga if val_wga is not None else -1.0
-            final_test_acc = test_acc
-            final_test_wga = test_wga if test_wga is not None else -1.0
-            final_test_loss = test_loss
+                final_val_acc = val_acc
+                final_val_wga = val_wga if val_wga is not None else -1.0
+                final_test_acc = test_acc
+                final_test_wga = test_wga if test_wga is not None else -1.0
+                final_test_loss = test_loss
 
-            # Model selection: use validation WGA when groups exist (following Sagawa et al.); otherwise overall val acc
-            if val_wga is not None:
-                is_better = val_wga > best_val_wga
-            else:
-                is_better = val_acc > best_val_acc
+                # Model selection: use validation WGA when groups exist (following Sagawa et al.); otherwise overall val acc
+                if val_wga is not None:
+                    is_better = val_wga > best_val_wga
+                else:
+                    is_better = val_acc > best_val_acc
 
-            if is_better:
-                best_val_acc = val_acc
-                best_val_wga = val_wga if val_wga is not None else -1.0
-                test_acc_at_best_val = test_acc
-                test_wga_at_best_val = test_wga if test_wga is not None else -1.0
-                test_loss_at_best_val = test_loss
-                best_epoch = ep
+                if is_better:
+                    best_val_acc = val_acc
+                    best_val_wga = val_wga if val_wga is not None else -1.0
+                    test_acc_at_best_val = test_acc
+                    test_wga_at_best_val = test_wga if test_wga is not None else -1.0
+                    test_loss_at_best_val = test_loss
+                    best_epoch = ep
 
-            log_payload["VReX/Val/Loss"] = val_loss
-            log_payload["VReX/Val/Accuracy"] = val_acc
-            log_payload["VReX/Val/BestAccuracy"] = best_val_acc
-            log_payload["VReX/Test/Loss"] = test_loss
-            log_payload["VReX/Test/Accuracy"] = test_acc
-            log_payload["VReX/Test/AccuracyAtBestVal"] = test_acc_at_best_val
+                log_payload["VReX/Val/Loss"] = val_loss
+                log_payload["VReX/Val/Accuracy"] = val_acc
+                log_payload["VReX/Val/BestAccuracy"] = best_val_acc
+                log_payload["VReX/Test/Loss"] = test_loss
+                log_payload["VReX/Test/Accuracy"] = test_acc
+                log_payload["VReX/Test/AccuracyAtBestVal"] = test_acc_at_best_val
 
-            # Group metrics logging
-            if val_wga is not None:
-                log_payload["VReX/Val/WGA"] = val_wga
-                log_payload["val/wga"] = val_wga
-                log_payload["val/best_wga"] = best_val_wga
-            if test_wga is not None:
-                log_payload["VReX/Test/WGA"] = test_wga
-                log_payload["test/wga"] = test_wga
-                log_payload["test/wga_at_best_val"] = test_wga_at_best_val
-            for g_id, g_acc in val_group_accs.items():
-                log_payload[f"val/group_{g_id}_acc"] = g_acc
-            for g_id, g_acc in test_group_accs.items():
-                log_payload[f"test/group_{g_id}_acc"] = g_acc
+                # Group metrics logging
+                if val_wga is not None:
+                    log_payload["VReX/Val/WGA"] = val_wga
+                    log_payload["val/wga"] = val_wga
+                    log_payload["val/best_wga"] = best_val_wga
+                if test_wga is not None:
+                    log_payload["VReX/Test/WGA"] = test_wga
+                    log_payload["test/wga"] = test_wga
+                    log_payload["test/wga_at_best_val"] = test_wga_at_best_val
+                for g_id, g_acc in val_group_accs.items():
+                    log_payload[f"val/group_{g_id}_acc"] = g_acc
+                for g_id, g_acc in test_group_accs.items():
+                    log_payload[f"test/group_{g_id}_acc"] = g_acc
 
-            # Generic / standardized evaluation metrics across all algorithms
-            log_payload["test/loss"] = test_loss
-            log_payload["test/acc"] = test_acc
-            log_payload["test/test_acc_at_best_val"] = test_acc_at_best_val
-            log_payload["val_acc"] = val_acc
-            log_payload["val_loss"] = val_loss
-            log_payload["accuracy"] = test_acc
-            log_payload["loss"] = test_loss
+                # Generic / standardized evaluation metrics across all algorithms
+                log_payload["test/loss"] = test_loss
+                log_payload["test/acc"] = test_acc
+                log_payload["test/test_acc_at_best_val"] = test_acc_at_best_val
+                log_payload["val_acc"] = val_acc
+                log_payload["val_loss"] = val_loss
+                log_payload["accuracy"] = test_acc
+                log_payload["loss"] = test_loss
 
-        if logger is not None:
-            logger.log(log_payload, step=ep)
+            if logger is not None:
+                logger.log(log_payload, step=ep)
+    finally:
+        if hasattr(train_iter, "close"):
+            train_iter.close()
+        if hasattr(train_loader, "close"):
+            train_loader.close()
 
     results = {
         "best_val_acc": best_val_acc,

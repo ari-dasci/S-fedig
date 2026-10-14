@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import optax
 from flax import nnx
 
-from fedig.methods.base import cross_entropy_loss
+from fedig.methods.base import cross_entropy_loss, preprocess_model_input
 
 
 def compute_vrex_loss(
@@ -60,11 +60,13 @@ class CentralizedVReX:
         learning_rate: float = 0.01,
         variance_weight: float = 1.0,
         optimizer: optax.GradientTransformation | None = None,
+        compute_dtype: jnp.dtype = jnp.bfloat16,
     ):
         self.num_classes = num_classes
         self.num_envs = num_envs
         self.learning_rate = learning_rate
         self.variance_weight = variance_weight
+        self.compute_dtype = compute_dtype
         self.optimizer = optimizer if optimizer is not None else optax.adam(learning_rate)
 
         self.graphdef, self.params = nnx.split(model, nnx.Param)
@@ -72,14 +74,19 @@ class CentralizedVReX:
 
         def loss_and_metrics_fn(params, x_envs, y_envs):
             m = nnx.merge(self.graphdef, params)
-            if isinstance(x_envs, jnp.ndarray) and x_envs.ndim == 5:
-                # Shape (E, B, H, W, C) -> forward per environment
-                def fwd_env(x_e):
-                    return m(x_e)
+            if isinstance(x_envs, jnp.ndarray):
+                x_envs_prep = preprocess_model_input(x_envs, target_dtype=self.compute_dtype)
+                if x_envs_prep.ndim == 5:
+                    # Shape (E, B, H, W, C) -> forward per environment
+                    def fwd_env(x_e):
+                        return m(x_e)
 
-                logits = jax.vmap(fwd_env)(x_envs)
+                    logits = jax.vmap(fwd_env)(x_envs_prep)
+                else:
+                    logits = m(x_envs_prep)
             else:
-                logits = [m(x_e) for x_e in x_envs]
+                x_envs_prep = [preprocess_model_input(x_e, target_dtype=self.compute_dtype) for x_e in x_envs]
+                logits = [m(x_e) for x_e in x_envs_prep]
 
             obj, mean_r, var_r = compute_vrex_loss(logits, y_envs, self.num_classes, self.variance_weight)
             return obj, (mean_r, var_r)

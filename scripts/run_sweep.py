@@ -58,6 +58,19 @@ def main():
         choices=["unidirectional", "bidirectional", "extreme"],
         help="Client correlation skew mode (unidirectional, bidirectional, extreme)",
     )
+    parser.add_argument(
+        "--precision",
+        type=str,
+        default="bfloat16",
+        choices=["bfloat16", "float32"],
+        help="Computation precision (default: bfloat16 for H100)",
+    )
+    parser.add_argument(
+        "--data-prefetch",
+        type=int,
+        default=4,
+        help="Asynchronous double-buffer depth (default: 4)",
+    )
     parser.add_argument("--no-log", action="store_true")
 
     args = parser.parse_args()
@@ -75,6 +88,8 @@ def main():
         "batch_size": args.batch_size,
         "eval_batch_size": args.eval_batch_size,
         "eval_every": args.eval_every,
+        "precision": args.precision,
+        "data_prefetch": args.data_prefetch,
     }
 
     if args.method == "fedig":

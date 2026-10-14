@@ -32,6 +32,22 @@ def make_image_decoder(
     return decode_fn
 
 
+def decode_image_record(
+    b: bytes,
+    shape: tuple[int, ...] = (96, 96, 3),
+    dtype: np.dtype | type = np.uint8,
+) -> dict[str, np.ndarray]:
+    """Decode a single image + label record produced by encode_image_record."""
+    label = int.from_bytes(b[:4], byteorder="little", signed=True)
+    img = np.frombuffer(b[4:], dtype=dtype)
+    if shape is not None:
+        try:
+            img = img.reshape(shape)
+        except ValueError:
+            pass
+    return {"x": img, "y": np.int32(label)}
+
+
 class FLRoundDataSource(grain.RandomAccessDataSource):
     """Treats each federated communication round as a single element.
 

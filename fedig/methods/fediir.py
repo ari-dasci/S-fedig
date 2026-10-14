@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import optax
 from flax import nnx
 
-from fedig.methods.base import BaseFederatedMethod, cross_entropy_loss
+from fedig.methods.base import BaseFederatedMethod, cross_entropy_loss, preprocess_model_input
 
 
 class FedIIRState(NamedTuple):
@@ -30,17 +30,20 @@ class FedIIR(BaseFederatedMethod):
         gamma: float = 1.0,
         learning_rate: float = 0.01,
         optimizer: optax.GradientTransformation | None = None,
+        compute_dtype: jnp.dtype = jnp.bfloat16,
     ):
-        super().__init__(model, num_clients, learning_rate, optimizer)
+        super().__init__(model, num_clients, learning_rate, optimizer, compute_dtype=compute_dtype)
         self.num_classes = num_classes
         self.gamma = gamma
 
         # Phase 1: Client classifier gradient evaluation
         def client_clf_grad(params, x_c, y_c):
+            x_c_prep = preprocess_model_input(x_c, target_dtype=self.compute_dtype)
+
             def loss_clf(clf_p):
                 p_full = {"backbone": params["backbone"], "classifier": clf_p}
                 m = nnx.merge(self.graphdef, p_full)
-                logits = m(x_c)
+                logits = m(x_c_prep)
                 return cross_entropy_loss(logits, y_c, self.num_classes)
 
             return jax.grad(loss_clf)(params["classifier"])
@@ -49,15 +52,17 @@ class FedIIR(BaseFederatedMethod):
 
         # Phase 2: Client regularized loss and gradient computation
         def client_iir_step(params, x_c, y_c, global_clf_g):
+            x_c_prep = preprocess_model_input(x_c, target_dtype=self.compute_dtype)
+
             def iir_obj(p):
                 m = nnx.merge(self.graphdef, p)
-                risk = cross_entropy_loss(m(x_c), y_c, self.num_classes)
+                risk = cross_entropy_loss(m(x_c_prep), y_c, self.num_classes)
 
                 # Inner gradient w.r.t classifier
                 def loss_clf_inner(clf_p):
                     p_full = {"backbone": p["backbone"], "classifier": clf_p}
                     m_inner = nnx.merge(self.graphdef, p_full)
-                    return cross_entropy_loss(m_inner(x_c), y_c, self.num_classes)
+                    return cross_entropy_loss(m_inner(x_c_prep), y_c, self.num_classes)
 
                 local_clf_g = jax.grad(loss_clf_inner)(p["classifier"])
 
