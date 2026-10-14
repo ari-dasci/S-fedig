@@ -66,6 +66,18 @@ def main():
         help="Computation precision (default: bfloat16 for H100)",
     )
     parser.add_argument(
+        "--data-workers",
+        type=int,
+        default=0,
+        help="Number of Grain multiprocessing worker processes (default: 0)",
+    )
+    parser.add_argument(
+        "--data-threads",
+        type=int,
+        default=8,
+        help="Number of background reader threads for data loading (default: 8)",
+    )
+    parser.add_argument(
         "--data-prefetch",
         type=int,
         default=4,
@@ -95,6 +107,8 @@ def main():
         "eval_batch_size": args.eval_batch_size,
         "eval_every": args.eval_every,
         "precision": args.precision,
+        "data_workers": args.data_workers,
+        "data_threads": args.data_threads,
         "data_prefetch": args.data_prefetch,
         "max_samples_eval": args.max_samples_eval,
     }
