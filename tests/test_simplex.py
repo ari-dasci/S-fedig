@@ -43,6 +43,7 @@ def test_compute_kkt_lambdas_unconstrained_sum():
     K = len(losses)
     # Unconstrained mode: sum must be identically 1.0 because losses are mean-centered
     lambdas = compute_kkt_lambdas(losses, mu=mu, lambda_min=-10.0, use_projection=False)
+    assert len(lambdas) == K
     assert jnp.allclose(jnp.sum(lambdas), 1.0, atol=1e-5)
     # Higher loss client must receive higher weight
     assert lambdas[3] > lambdas[0]

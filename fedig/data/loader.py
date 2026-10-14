@@ -29,7 +29,7 @@ def get_default_accelerator_device() -> Any:
         return None
 
 
-def _wrap_for_dataloader(op: Any) -> Any:
+def wrap_for_grain_dataloader(op: Any) -> Any:
     """Ensure an operation is compatible with classic grain.DataLoader iterator protocol."""
     if isinstance(op, grain.Transformation):
         return op
@@ -43,6 +43,9 @@ def _wrap_for_dataloader(op: Any) -> Any:
                 yield op(element)
 
     return _iter_transform
+
+
+_wrap_for_dataloader = wrap_for_grain_dataloader
 
 
 def build_fl_dataloader(
@@ -182,7 +185,7 @@ class H100PrefetchIterator(Iterator[Any]):
                 return jnp.asarray(x)
             return x
 
-        res = jax.tree_util.tree_map(_put, batch)
+        res = jax.tree.map(_put, batch)
         if self.as_federated_batch and isinstance(res, dict) and "x" in res and "y" in res:
             return FederatedBatch(
                 x=res["x"],
@@ -318,3 +321,15 @@ def create_fl_dataloader(
     if device_prefetch:
         return H100PrefetchIterator(loader, buffer_size=worker_buffer_size, device=device)
     return loader
+
+
+__all__ = [
+    "FederatedBatch",
+    "H100PrefetchIterator",
+    "build_fl_dataloader",
+    "create_fl_dataloader",
+    "get_default_accelerator_device",
+    "get_device_memory_stats",
+    "prefetch_to_device",
+    "wrap_for_grain_dataloader",
+]

@@ -24,8 +24,8 @@ def project_to_bounded_simplex(v: jnp.ndarray, lambda_min: float = -0.1) -> jnp.
     taus = (cumsum_sorted - remaining_mass) / indices
 
     valid = sorted_shifted > taus
-    rho = jnp.sum(valid)
-    tau_star = taus[jnp.maximum(rho - 1, 0)]
+    rho = jnp.clip(jnp.sum(valid), 1, K)
+    tau_star = taus[rho - 1]
     projected = jnp.maximum(shifted - tau_star, 0.0) + lambda_min
     return projected
 

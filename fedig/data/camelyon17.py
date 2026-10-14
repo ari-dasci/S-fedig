@@ -729,29 +729,6 @@ def _create_parquet_sources_by_center(
     return sources
 
 
-def _load_center_samples_parquet(
-    parquet_files: list[str],
-    center: int,
-    image_size: int,
-    max_samples: int | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Load and preprocess images from Hugging Face parquet shards for a given hospital center."""
-    sources = _create_parquet_sources_by_center(
-        parquet_files=parquet_files,
-        centers=[center],
-        image_size=image_size,
-        max_samples_per_center=max_samples,
-    )
-    if not sources or len(sources[0]) == 0:
-        return (
-            np.zeros((0, image_size, image_size, 3), dtype=np.float32),
-            np.zeros((0,), dtype=np.int32),
-            np.zeros((0,), dtype=np.int32),
-        )
-    src = sources[0]
-    return np.asarray(src.x), src.labels, src.slides
-
-
 def create_camelyon17_federated(
     test_center: int = DEFAULT_TEST_CENTER,
     val_center: int = DEFAULT_VAL_CENTER,

@@ -20,6 +20,7 @@ def compute_vrex_loss(
     labels_per_env: list[jnp.ndarray] | jnp.ndarray,
     num_classes: int,
     variance_weight: float = 1.0,
+    ddof: int = 1,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Compute V-REx objective from per-environment logits and labels.
 
@@ -28,6 +29,7 @@ def compute_vrex_loss(
         labels_per_env: shape (E, B) or list of (B_e,)
         num_classes: number of output classes
         variance_weight: weight beta for environmental variance penalty
+        ddof: delta degrees of freedom for variance penalty (default 1, ddof=1 per Krueger et al.)
 
     Returns:
         (vrex_objective, mean_risk, variance_risk)
@@ -44,7 +46,9 @@ def compute_vrex_loss(
         )
 
     mean_risk = jnp.mean(env_losses)
-    var_risk = jnp.var(env_losses)
+    num_e = env_losses.shape[0]
+    actual_ddof = ddof if num_e > ddof else 0
+    var_risk = jnp.var(env_losses, ddof=actual_ddof)
     objective = mean_risk + variance_weight * var_risk
     return objective, mean_risk, var_risk
 
@@ -59,6 +63,7 @@ class CentralizedVReX:
         num_envs: int = 2,
         learning_rate: float = 0.01,
         variance_weight: float = 1.0,
+        ddof: int = 1,
         optimizer: optax.GradientTransformation | None = None,
         compute_dtype: jnp.dtype = jnp.bfloat16,
     ):
@@ -66,6 +71,7 @@ class CentralizedVReX:
         self.num_envs = num_envs
         self.learning_rate = learning_rate
         self.variance_weight = variance_weight
+        self.ddof = ddof
         self.compute_dtype = compute_dtype
         self.optimizer = optimizer if optimizer is not None else optax.adam(learning_rate)
 
@@ -88,7 +94,9 @@ class CentralizedVReX:
                 x_envs_prep = [preprocess_model_input(x_e, target_dtype=self.compute_dtype) for x_e in x_envs]
                 logits = [m(x_e) for x_e in x_envs_prep]
 
-            obj, mean_r, var_r = compute_vrex_loss(logits, y_envs, self.num_classes, self.variance_weight)
+            obj, mean_r, var_r = compute_vrex_loss(
+                logits, y_envs, self.num_classes, self.variance_weight, ddof=self.ddof
+            )
             return obj, (mean_r, var_r)
 
         self._loss_grad_fn = jax.value_and_grad(loss_and_metrics_fn, has_aux=True)
@@ -111,3 +119,9 @@ class CentralizedVReX:
             "loss_variance": var_risk,
         }
         return new_params, new_opt_state, metrics
+
+
+__all__ = [
+    "CentralizedVReX",
+    "compute_vrex_loss",
+]

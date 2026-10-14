@@ -284,3 +284,12 @@ def create_prob_colored_mnist(
     )
     test_split = DatasetSplit(x=te_x, y=te_y)
     return train_loader, val_split, test_split
+
+
+__all__ = [
+    "colorize_images_vectorized",
+    "create_irm_prob_colored_mnist",
+    "create_prob_colored_mnist",
+    "load_mnist_raw",
+    "resolve_mnist_dir",
+]

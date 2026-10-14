@@ -284,6 +284,7 @@ def run_profiling(
     steady_gpu = gpu_step_latencies_ms[1:] if len(gpu_step_latencies_ms) > 1 else gpu_step_latencies_ms
     steady_stalls = data_stall_latencies_ms[1:] if len(data_stall_latencies_ms) > 1 else data_stall_latencies_ms
 
+    med_round_ms = float(np.median(steady_rounds))
     med_step_ms = float(np.median(steady_gpu))
     p95_step_ms = float(np.percentile(steady_gpu, 95))
     min_step_ms = float(np.min(steady_gpu))
@@ -303,6 +304,7 @@ def run_profiling(
     print(f"  Batch Layout           : (C={clients}, B={batch_size}) -> {samples_per_round} samples/round")
     print("-" * 80)
     print(f"  XLA JIT Compilation    : {t_jit_compile:.3f} s (one-time setup)")
+    print(f"  Steady Round Latency   : Median: {med_round_ms:6.2f} ms")
     print(
         f"  Steady GPU Step Latency: Median: {med_step_ms:6.2f} ms | p95: {p95_step_ms:6.2f} ms | Min: {min_step_ms:6.2f} ms"
     )
@@ -330,6 +332,7 @@ def run_profiling(
         )
 
     return {
+        "median_round_ms": med_round_ms,
         "median_step_ms": med_step_ms,
         "p95_step_ms": p95_step_ms,
         "mean_stall_ms": mean_stall_ms,

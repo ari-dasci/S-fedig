@@ -122,9 +122,7 @@ def test_resolve_dataset_dirs(tmp_path, monkeypatch):
     )
     from scripts.download_datasets import download_all
 
-    # 1. Non-existent path returns None when fallback candidates don't match
-    non_existent = str(tmp_path / "does_not_exist")
-    # Clear env vars for isolation
+    # 1. Clear env vars for isolation
     monkeypatch.delenv("DATA_DIR", raising=False)
     monkeypatch.delenv("FEDIG_DATA_DIR", raising=False)
     monkeypatch.delenv("FEDDACI_DATA_DIR", raising=False)
@@ -342,6 +340,7 @@ def test_mnist_mixed_compressed_and_raw_loading(tmp_path):
     gz_test = raw_test + ".gz"
     if os.path.isfile(raw_test):
         os.remove(raw_test)
+    assert os.path.isfile(gz_test)
 
     # Both train and test should load correctly
     tr_x, tr_y, te_x, te_y = load_mnist_raw(data_dir=str(tmp_path / "mnist_mixed"))

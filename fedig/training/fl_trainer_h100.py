@@ -112,7 +112,7 @@ def create_h100_train_step(
         )
 
         # Compute parameter update delta: Delta_c = final_params - server_params
-        delta = jax.tree_util.tree_map(lambda p_final, p_init: p_final - p_init, final_params, server_params)
+        delta = jax.tree.map(lambda p_final, p_init: p_final - p_init, final_params, server_params)
         client_metrics = {
             "loss": jnp.mean(step_metrics["loss"]),
             "accuracy": jnp.mean(step_metrics["accuracy"]),
@@ -165,10 +165,10 @@ def create_h100_train_step(
             # d has shape (C, ...)
             return jnp.tensordot(norm_weights, d, axes=(0, 0))
 
-        avg_delta = jax.tree_util.tree_map(_aggregate, deltas)
+        avg_delta = jax.tree.map(_aggregate, deltas)
 
         # 3. Server optimizer update: in standard FL pseudo-gradient is -avg_delta
-        pseudo_grads = jax.tree_util.tree_map(lambda d: -d, avg_delta)
+        pseudo_grads = jax.tree.map(lambda d: -d, avg_delta)
         server_updates, next_server_opt_state = server_optimizer.update(pseudo_grads, server_opt_state, server_params)
         new_server_params = optax.apply_updates(server_params, server_updates)
 

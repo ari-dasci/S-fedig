@@ -7,7 +7,7 @@ from pathlib import Path
 # Ensure fedig root is on sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from fedig.config import ExperimentConfig
+from fedig.config import ExperimentConfig, get_dataset_metadata
 from fedig.logging import WandbLogger
 from fedig.training.centralized_runner import run_centralized_training
 
@@ -50,24 +50,7 @@ def main():
 
     args = parser.parse_args()
 
-    if args.dataset in ["irm_prob_colored_mnist", "prob_colored_mnist"]:
-        image_shape = (28, 28, 3)
-        num_classes = 2
-    elif args.dataset == "pacs":
-        image_shape = (64, 64, 3)
-        num_classes = 7
-    elif args.dataset == "vlcs":
-        image_shape = (64, 64, 3)
-        num_classes = 5
-    elif args.dataset == "waterbirds":
-        image_shape = (64, 64, 3)
-        num_classes = 2
-    elif args.dataset == "camelyon17":
-        image_shape = (96, 96, 3)
-        num_classes = 2
-    else:
-        image_shape = (28, 28, 3)
-        num_classes = 2
+    image_shape, num_classes = get_dataset_metadata(args.dataset)
 
     clients = 3 if (args.clients == 2 and args.dataset == "camelyon17") else args.clients
 

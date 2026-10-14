@@ -438,3 +438,13 @@ def create_waterbirds_federated(
         prefetch_buffer_size=prefetch_buffer_size,
     )
     return train_loader, val_split, test_split
+
+
+__all__ = [
+    "IMAGENET_MEAN",
+    "IMAGENET_STD",
+    "create_waterbirds_federated",
+    "partition_waterbirds_indices",
+    "resolve_waterbirds_dir",
+    "resolve_waterbirds_embeddings_file",
+]

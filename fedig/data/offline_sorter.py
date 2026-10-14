@@ -75,12 +75,23 @@ def main() -> None:
     )
     parser.add_argument("--source", type=str, required=True, help="Path to input ArrayRecord file.")
     parser.add_argument("--output", type=str, required=True, help="Path to output contiguous ArrayRecord file.")
+    parser.add_argument("--partition-npz", type=str, required=True, help="Path to input CSR partition .npz.")
     parser.add_argument("--csr-npz", type=str, default=None, help="Optional output path for CSR metadata .npz.")
     parser.add_argument("--writer-options", type=str, default="group_size:1", help="ArrayRecord writer options.")
     args = parser.parse_args()
 
     print(f"Loading source ArrayRecord from: {args.source}")
     print(f"Target contiguous ArrayRecord: {args.output}")
+
+    partitioner = PrecomputedCSRPartitioner(args.partition_npz)
+    total, _ = repack_array_record_by_client(
+        source_paths=args.source,
+        output_path=args.output,
+        partitioner=partitioner,
+        save_csr_npz_path=args.csr_npz,
+        writer_options=args.writer_options,
+    )
+    print(f"Successfully repacked {total} records across {partitioner.num_clients} clients.")
 
 
 if __name__ == "__main__":

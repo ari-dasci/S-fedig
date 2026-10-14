@@ -21,6 +21,9 @@ from fedig.data.loader import (
     create_fl_dataloader,
     prefetch_to_device,
 )
+from fedig.data.loader import (
+    wrap_for_grain_dataloader as _wrap_for_dataloader,
+)
 from fedig.data.partitioners import (
     ClientPartitioner,
     DirichletPartitioner,
@@ -91,22 +94,6 @@ class DatasetSplit:
         if hasattr(self.x, "to_jax"):
             return self.x.to_jax(), jnp.asarray(self.y)
         return jnp.asarray(self.x), jnp.asarray(self.y)
-
-
-def _wrap_for_dataloader(op: Any) -> Any:
-    """Ensure an operation is compatible with classic grain.DataLoader iterator protocol."""
-    if isinstance(op, grain.Transformation):
-        return op
-
-    def _iter_transform(parent: Any) -> Any:
-        for element in parent:
-            if hasattr(element, "data") and hasattr(element, "metadata"):
-                new_data = op(element.data)
-                yield grain.Record(metadata=element.metadata, data=new_data)
-            else:
-                yield op(element)
-
-    return _iter_transform
 
 
 class ClientSliceDataSource(grain.sources.RandomAccessDataSource):
