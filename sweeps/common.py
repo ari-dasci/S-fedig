@@ -1,8 +1,7 @@
-"""Shared Optuna utilities and retry logic for sweeps."""
-
 import logging
 import sqlite3
 import time
+from typing import Any
 
 import optuna
 
@@ -10,6 +9,34 @@ LOGGER = logging.getLogger(__name__)
 
 
 DEFAULT_STORAGE = "sqlite:///optuna.db"
+
+
+def get_metric_direction(metric: str) -> str:
+    """Return Optuna study direction ('minimize' or 'maximize') based on the metric name."""
+    metric_lower = metric.lower()
+    if "loss" in metric_lower or "err" in metric_lower:
+        return "minimize"
+    return "maximize"
+
+
+def extract_objective_value(results: dict[str, Any], metric: str = "val_loss_ema") -> float:
+    """Extract the appropriate objective value from training results based on metric name."""
+    candidates = [
+        f"best_{metric}",
+        metric,
+        f"final_{metric}",
+    ]
+    for key in candidates:
+        val = results.get(key)
+        if val is not None:
+            return float(val)
+    if "loss" in metric.lower():
+        fallback = (
+            results.get("best_val_loss_ema") or results.get("final_val_loss_ema") or results.get("final_test_loss")
+        )
+        return float(fallback) if fallback is not None else float("inf")
+    fallback = results.get("best_val_wga") or results.get("best_val_acc") or results.get("final_val_acc")
+    return float(fallback) if fallback is not None else 0.0
 
 
 def get_optuna_storage(storage: str | None = None) -> str | None:
@@ -49,7 +76,8 @@ def build_study_name(
 def create_study_with_retry(
     study_name: str,
     storage: str | None = None,
-    direction: str = "maximize",
+    direction: str = "minimize",
+    pruner: optuna.pruners.BasePruner | None = None,
     max_attempts: int = 8,
     sleep_seconds: float = 1.0,
 ) -> optuna.study.Study:
@@ -61,6 +89,7 @@ def create_study_with_retry(
                 study_name=study_name,
                 storage=resolved_storage,
                 direction=direction,
+                pruner=pruner,
                 load_if_exists=True,
             )
 

@@ -8,7 +8,13 @@ import optuna
 from fedig.config import ExperimentConfig
 from fedig.logging import WandbLogger
 from fedig.training.federated_runner import run_federated_training
-from sweeps.common import DEFAULT_STORAGE, build_study_name, create_study_with_retry
+from sweeps.common import (
+    DEFAULT_STORAGE,
+    build_study_name,
+    create_study_with_retry,
+    extract_objective_value,
+    get_metric_direction,
+)
 
 
 def make_objective(
@@ -29,6 +35,7 @@ def make_objective(
     data_threads: int = 4,
     data_prefetch: int = 4,
     max_samples_eval: int | None = None,
+    metric: str = "val_loss_ema",
     **kwargs,
 ) -> Callable[[optuna.Trial], float]:
     """Create objective function for FedAvg hyperparameter sweep."""
@@ -49,6 +56,7 @@ def make_objective(
             batch_size=batch_size,
             eval_batch_size=eval_batch_size,
             eval_every=eval_every,
+            model_selection_metric=metric,  # type: ignore
             seed=seed,
             data_dir=data_dir,
             skew_mode=skew_mode,
@@ -65,17 +73,26 @@ def make_objective(
             wandb_tags=["sweep", "fedavg", dataset, f"trial_{trial.number}"],
         )
 
+        def eval_callback(step: int, metrics: dict) -> None:
+            val_metric = metrics.get(metric, metrics.get("val_loss_ema", metrics.get("val_loss", float("inf"))))
+            trial.report(val_metric, step=step)
+            if trial.should_prune():
+                raise optuna.TrialPruned()
+
         logger = WandbLogger(config) if not no_log else None
         try:
-            results = run_federated_training(config, logger=logger)
-            obj_val = results["best_val_wga"] if results.get("best_val_wga") is not None else results["best_val_acc"]
+            results = run_federated_training(config, logger=logger, eval_callback=eval_callback)
+            obj_val = extract_objective_value(results, metric=metric)
             trial.set_user_attr("best_round", results["best_round"])
+            trial.set_user_attr("best_val_loss_ema", results.get("best_val_loss_ema"))
             trial.set_user_attr("final_loss", results["final_test_loss"])
             trial.set_user_attr("test_acc_at_best_val", results["test_acc"])
             if results.get("test_wga") is not None:
                 trial.set_user_attr("test_wga_at_best_val", results["test_wga"])
             if results.get("best_val_wga") is not None:
                 trial.set_user_attr("best_val_wga", results["best_val_wga"])
+            if results.get("best_val_acc") is not None:
+                trial.set_user_attr("best_val_acc", results["best_val_acc"])
             if logger is not None:
                 logger.log_summary(
                     {
@@ -86,6 +103,16 @@ def make_objective(
                     }
                 )
             return obj_val
+        except optuna.TrialPruned:
+            if logger is not None:
+                logger.log_summary(
+                    {
+                        "trial/number": trial.number,
+                        "trial/state": "PRUNED",
+                        **trial.params,
+                    }
+                )
+            raise
         except Exception as e:
             if logger is not None:
                 logger.log_summary(
@@ -122,11 +149,19 @@ def run_sweep(
     data_threads: int = 4,
     data_prefetch: int = 4,
     max_samples_eval: int | None = None,
+    metric: str = "val_loss_ema",
+    direction: str | None = None,
     **kwargs,
 ) -> optuna.Study:
     """Run FedAvg Optuna sweep."""
+    resolved_direction = direction if direction is not None else get_metric_direction(metric)
     study_name = build_study_name("fedavg", dataset, clients, rounds, skew_mode=skew_mode, batch_size=batch_size)
-    study = create_study_with_retry(study_name=study_name, storage=storage, direction="maximize")
+    pruner = optuna.pruners.HyperbandPruner(
+        min_resource=min(6, rounds),
+        max_resource=rounds,
+        reduction_factor=3,
+    )
+    study = create_study_with_retry(study_name=study_name, storage=storage, pruner=pruner, direction=resolved_direction)
     objective = make_objective(
         dataset=dataset,
         model=model,
@@ -145,10 +180,11 @@ def run_sweep(
         data_threads=data_threads,
         data_prefetch=data_prefetch,
         max_samples_eval=max_samples_eval,
+        metric=metric,
         **kwargs,
     )
     study.optimize(objective, n_trials=n_trials)
-    print(f"FedAvg Sweep finished! Best trial: {study.best_trial.value:.4f}")
+    print(f"FedAvg Sweep finished! Best trial loss: {study.best_trial.value:.4f}")
     print(f"Best parameters: {study.best_trial.params}")
     return study
 
@@ -161,7 +197,7 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=50)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--eval-batch-size", type=int, default=256)
-    parser.add_argument("--eval-every", type=int, default=5)
+    parser.add_argument("--eval-every", type=int, default=2)
     parser.add_argument("--n-trials", type=int, default=20)
     parser.add_argument("--data-dir", type=str, default=None)
     parser.add_argument(
@@ -173,6 +209,16 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--storage", type=str, default=DEFAULT_STORAGE, help="Optuna storage URI (default: sqlite:///optuna.db)"
+    )
+    parser.add_argument(
+        "--metric", type=str, default="val_loss_ema", help="Validation metric to optimize (default: val_loss_ema)"
+    )
+    parser.add_argument(
+        "--direction",
+        type=str,
+        default=None,
+        choices=["minimize", "maximize"],
+        help="Optimization direction (inferred from metric if not specified)",
     )
     parser.add_argument("--no-log", action="store_true")
     args = parser.parse_args()
@@ -190,4 +236,6 @@ if __name__ == "__main__":
         batch_size=args.batch_size,
         eval_batch_size=args.eval_batch_size,
         eval_every=args.eval_every,
+        metric=args.metric,
+        direction=args.direction,
     )

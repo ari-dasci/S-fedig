@@ -42,7 +42,7 @@ def main():
     parser.add_argument("--n-trials", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=64, help="Minibatch size per client")
     parser.add_argument("--eval-batch-size", type=int, default=256, help="Evaluation minibatch size")
-    parser.add_argument("--eval-every", type=int, default=5, help="Evaluate every N rounds")
+    parser.add_argument("--eval-every", type=int, default=2, help="Evaluate every N rounds")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--storage",
@@ -89,6 +89,19 @@ def main():
         default=None,
         help="Optional cap on validation and test samples (e.g. 5000) for ultra-fast sweeps",
     )
+    parser.add_argument(
+        "--metric",
+        type=str,
+        default="val_loss_ema",
+        help="Validation metric to optimize (default: val_loss_ema)",
+    )
+    parser.add_argument(
+        "--direction",
+        type=str,
+        default=None,
+        choices=["minimize", "maximize"],
+        help="Optimization direction (inferred from metric if not specified)",
+    )
     parser.add_argument("--no-log", action="store_true")
 
     args = parser.parse_args()
@@ -111,6 +124,8 @@ def main():
         "data_threads": args.data_threads,
         "data_prefetch": args.data_prefetch,
         "max_samples_eval": args.max_samples_eval,
+        "metric": args.metric,
+        "direction": args.direction,
     }
 
     if args.method == "fedig":

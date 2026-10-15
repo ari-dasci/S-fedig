@@ -1,5 +1,6 @@
 """Centralized V-REx training runner in JAX / Flax NNX."""
 
+from collections.abc import Callable
 from typing import Any
 
 import jax
@@ -19,6 +20,7 @@ from fedig.models import create_model
 def run_centralized_training(
     config: ExperimentConfig,
     logger: WandbLogger | None = None,
+    eval_callback: Callable[[int, dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Execute complete centralized V-REx training experiment."""
     rng = jax.random.PRNGKey(config.seed)
@@ -72,11 +74,16 @@ def run_centralized_training(
 
     best_val_acc = -1.0
     best_val_wga = -1.0
+    best_val_loss = float("inf")
+    best_val_loss_ema = float("inf")
+    val_loss_ema: float | None = None
     test_acc_at_best_val = -1.0
     test_wga_at_best_val = -1.0
     test_loss_at_best_val = float("inf")
     final_val_acc = -1.0
     final_val_wga = -1.0
+    final_val_loss = float("inf")
+    final_val_loss_ema = float("inf")
     final_test_acc = -1.0
     final_test_wga = -1.0
     final_test_loss = float("inf")
@@ -135,32 +142,55 @@ def run_centralized_training(
                 else:
                     val_loss, val_acc, val_wga, val_group_accs = test_loss, test_acc, test_wga, test_group_accs
 
+                if val_loss_ema is None:
+                    val_loss_ema = float(val_loss)
+                else:
+                    alpha = getattr(config, "val_loss_ema_alpha", 0.2)
+                    val_loss_ema = alpha * float(val_loss) + (1.0 - alpha) * val_loss_ema
+
                 final_val_acc = val_acc
                 final_val_wga = val_wga if val_wga is not None else -1.0
+                final_val_loss = float(val_loss)
+                final_val_loss_ema = val_loss_ema
                 final_test_acc = test_acc
                 final_test_wga = test_wga if test_wga is not None else -1.0
                 final_test_loss = test_loss
 
-                # Model selection: use validation WGA when groups exist (following Sagawa et al.); otherwise overall val acc
-                if val_wga is not None:
-                    is_better = val_wga > best_val_wga
+                selection_metric = getattr(config, "model_selection_metric", "val_acc")
+                if selection_metric == "val_loss_ema":
+                    is_better = val_loss_ema < best_val_loss_ema
+                elif selection_metric == "val_loss":
+                    is_better = float(val_loss) < best_val_loss
+                elif selection_metric == "val_wga":
+                    is_better = (val_wga > best_val_wga) if val_wga is not None else (val_acc > best_val_acc)
                 else:
-                    is_better = val_acc > best_val_acc
+                    # Model selection: use validation WGA when groups exist (following Sagawa et al.); otherwise overall val acc
+                    if val_wga is not None:
+                        is_better = val_wga > best_val_wga
+                    else:
+                        is_better = val_acc > best_val_acc
 
                 if is_better:
                     best_val_acc = val_acc
                     best_val_wga = val_wga if val_wga is not None else -1.0
+                    best_val_loss = float(val_loss)
+                    best_val_loss_ema = val_loss_ema
                     test_acc_at_best_val = test_acc
                     test_wga_at_best_val = test_wga if test_wga is not None else -1.0
                     test_loss_at_best_val = test_loss
                     best_epoch = ep
 
                 log_payload["VReX/Val/Loss"] = val_loss
+                log_payload["VReX/Val/LossEMA"] = val_loss_ema
                 log_payload["VReX/Val/Accuracy"] = val_acc
                 log_payload["VReX/Val/BestAccuracy"] = best_val_acc
+                log_payload["VReX/Val/BestLossEMA"] = best_val_loss_ema
                 log_payload["VReX/Test/Loss"] = test_loss
                 log_payload["VReX/Test/Accuracy"] = test_acc
                 log_payload["VReX/Test/AccuracyAtBestVal"] = test_acc_at_best_val
+                log_payload["val/loss_ema"] = val_loss_ema
+                log_payload["val_loss_ema"] = val_loss_ema
+                log_payload["val/best_loss_ema"] = best_val_loss_ema
 
                 # Group metrics logging
                 if val_wga is not None:
@@ -185,6 +215,20 @@ def run_centralized_training(
                 log_payload["accuracy"] = test_acc
                 log_payload["loss"] = test_loss
 
+                if eval_callback is not None:
+                    eval_metrics = {
+                        "epoch": ep,
+                        "round": ep,
+                        "val_loss": val_loss,
+                        "val_loss_ema": val_loss_ema,
+                        "val_acc": val_acc,
+                        "val_wga": val_wga,
+                        "best_val_loss_ema": best_val_loss_ema,
+                        "best_epoch": best_epoch,
+                        "is_better": is_better,
+                    }
+                    eval_callback(ep, eval_metrics)
+
             if logger is not None:
                 logger.log(log_payload, step=ep)
     finally:
@@ -196,12 +240,16 @@ def run_centralized_training(
     results = {
         "best_val_acc": best_val_acc,
         "best_val_wga": best_val_wga if best_val_wga >= 0 else None,
+        "best_val_loss": best_val_loss if best_val_loss < float("inf") else None,
+        "best_val_loss_ema": best_val_loss_ema if best_val_loss_ema < float("inf") else None,
         "best_test_acc": test_acc_at_best_val,
         "test_acc": test_acc_at_best_val,
         "test_wga": test_wga_at_best_val if test_wga_at_best_val >= 0 else None,
         "test_loss": test_loss_at_best_val,
         "final_val_acc": final_val_acc,
         "final_val_wga": final_val_wga if final_val_wga >= 0 else None,
+        "final_val_loss": final_val_loss if final_val_loss < float("inf") else None,
+        "final_val_loss_ema": final_val_loss_ema if final_val_loss_ema < float("inf") else None,
         "final_test_acc": final_test_acc,
         "final_test_wga": final_test_wga if final_test_wga >= 0 else None,
         "final_test_loss": final_test_loss,
@@ -225,6 +273,11 @@ def run_centralized_training(
             "VReX/test_acc_at_best_val": test_acc_at_best_val,
             "VReX/final_test_loss": final_test_loss,
         }
+        if best_val_loss_ema < float("inf"):
+            summary_dict["best_val_loss_ema"] = best_val_loss_ema
+            summary_dict["final_val_loss_ema"] = final_val_loss_ema
+            summary_dict["val_loss_ema"] = best_val_loss_ema
+            summary_dict["VReX/best_val_loss_ema"] = best_val_loss_ema
         if best_val_wga >= 0:
             summary_dict["best_val_wga"] = best_val_wga
             summary_dict["test_wga_at_best_val"] = test_wga_at_best_val

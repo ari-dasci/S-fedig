@@ -1,5 +1,6 @@
 """Synchronized federated training runner in JAX / Flax NNX."""
 
+from collections.abc import Callable
 from typing import Any
 
 import jax
@@ -22,6 +23,7 @@ from fedig.models import create_model
 def run_federated_training(
     config: ExperimentConfig,
     logger: WandbLogger | None = None,
+    eval_callback: Callable[[int, dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Execute complete federated training experiment according to ExperimentConfig.
 
@@ -132,11 +134,16 @@ def run_federated_training(
 
     best_val_acc = -1.0
     best_val_wga = -1.0
+    best_val_loss = float("inf")
+    best_val_loss_ema = float("inf")
+    val_loss_ema: float | None = None
     test_acc_at_best_val = -1.0
     test_wga_at_best_val = -1.0
     test_loss_at_best_val = float("inf")
     final_val_acc = -1.0
     final_val_wga = -1.0
+    final_val_loss = float("inf")
+    final_val_loss_ema = float("inf")
     final_test_acc = -1.0
     final_test_wga = -1.0
     final_test_loss = float("inf")
@@ -191,14 +198,30 @@ def run_federated_training(
                 else:
                     val_loss, val_acc, val_wga, val_group_accs = 0.0, 0.0, None, {}
 
+                if val_loss_ema is None:
+                    val_loss_ema = float(val_loss)
+                else:
+                    alpha = getattr(config, "val_loss_ema_alpha", 0.2)
+                    val_loss_ema = alpha * float(val_loss) + (1.0 - alpha) * val_loss_ema
+
                 final_val_acc = val_acc
                 final_val_wga = val_wga if val_wga is not None else -1.0
+                final_val_loss = float(val_loss)
+                final_val_loss_ema = val_loss_ema
 
-                # Model selection: use validation WGA when groups exist (following Sagawa et al.); otherwise overall val acc
-                if val_wga is not None:
-                    is_better = val_wga > best_val_wga
+                selection_metric = getattr(config, "model_selection_metric", "val_acc")
+                if selection_metric == "val_loss_ema":
+                    is_better = val_loss_ema < best_val_loss_ema
+                elif selection_metric == "val_loss":
+                    is_better = float(val_loss) < best_val_loss
+                elif selection_metric == "val_wga":
+                    is_better = (val_wga > best_val_wga) if val_wga is not None else (val_acc > best_val_acc)
                 else:
-                    is_better = val_acc > best_val_acc
+                    # Model selection: use validation WGA when groups exist (following Sagawa et al.); otherwise overall val acc
+                    if val_wga is not None:
+                        is_better = val_wga > best_val_wga
+                    else:
+                        is_better = val_acc > best_val_acc
 
                 eval_test_always = getattr(config, "eval_test_always", False)
                 should_eval_test = is_better or (r == config.rounds) or (not has_val) or eval_test_always
@@ -220,6 +243,8 @@ def run_federated_training(
                     if is_better:
                         best_val_acc = val_acc
                         best_val_wga = val_wga if val_wga is not None else -1.0
+                        best_val_loss = float(val_loss)
+                        best_val_loss_ema = val_loss_ema
                         test_acc_at_best_val = test_acc
                         test_wga_at_best_val = test_wga if test_wga is not None else -1.0
                         test_loss_at_best_val = test_loss
@@ -227,17 +252,24 @@ def run_federated_training(
                 elif is_better:
                     best_val_acc = val_acc
                     best_val_wga = val_wga if val_wga is not None else -1.0
+                    best_val_loss = float(val_loss)
+                    best_val_loss_ema = val_loss_ema
                     best_round = r
 
                 curr_test_loss = final_test_loss if final_test_loss != float("inf") else test_loss_at_best_val
                 curr_test_acc = final_test_acc if final_test_acc >= 0.0 else test_acc_at_best_val
 
                 log_payload[f"{config.method}/Val/Loss"] = val_loss
+                log_payload[f"{config.method}/Val/LossEMA"] = val_loss_ema
                 log_payload[f"{config.method}/Val/Accuracy"] = val_acc
                 log_payload[f"{config.method}/Val/BestAccuracy"] = best_val_acc
+                log_payload[f"{config.method}/Val/BestLossEMA"] = best_val_loss_ema
                 log_payload[f"{config.method}/Test/Loss"] = curr_test_loss
                 log_payload[f"{config.method}/Test/Accuracy"] = curr_test_acc
                 log_payload[f"{config.method}/Test/AccuracyAtBestVal"] = test_acc_at_best_val
+                log_payload["val/loss_ema"] = val_loss_ema
+                log_payload["val_loss_ema"] = val_loss_ema
+                log_payload["val/best_loss_ema"] = best_val_loss_ema
 
                 # Group metrics logging
                 if val_wga is not None:
@@ -262,6 +294,19 @@ def run_federated_training(
                 log_payload["accuracy"] = test_acc
                 log_payload["loss"] = test_loss
 
+                if eval_callback is not None:
+                    eval_metrics = {
+                        "round": r,
+                        "val_loss": val_loss,
+                        "val_loss_ema": val_loss_ema,
+                        "val_acc": val_acc,
+                        "val_wga": val_wga,
+                        "best_val_loss_ema": best_val_loss_ema,
+                        "best_round": best_round,
+                        "is_better": is_better,
+                    }
+                    eval_callback(r, eval_metrics)
+
             if logger is not None:
                 logger.log(log_payload, step=r)
     finally:
@@ -273,12 +318,16 @@ def run_federated_training(
     results = {
         "best_val_acc": best_val_acc,
         "best_val_wga": best_val_wga if best_val_wga >= 0 else None,
+        "best_val_loss": best_val_loss if best_val_loss < float("inf") else None,
+        "best_val_loss_ema": best_val_loss_ema if best_val_loss_ema < float("inf") else None,
         "best_test_acc": test_acc_at_best_val,
         "test_acc": test_acc_at_best_val,
         "test_wga": test_wga_at_best_val if test_wga_at_best_val >= 0 else None,
         "test_loss": test_loss_at_best_val,
         "final_val_acc": final_val_acc,
         "final_val_wga": final_val_wga if final_val_wga >= 0 else None,
+        "final_val_loss": final_val_loss if final_val_loss < float("inf") else None,
+        "final_val_loss_ema": final_val_loss_ema if final_val_loss_ema < float("inf") else None,
         "final_test_acc": final_test_acc,
         "final_test_wga": final_test_wga if final_test_wga >= 0 else None,
         "final_test_loss": final_test_loss,
@@ -302,6 +351,11 @@ def run_federated_training(
             f"{config.method}/test_acc_at_best_val": test_acc_at_best_val,
             f"{config.method}/final_test_loss": final_test_loss,
         }
+        if best_val_loss_ema < float("inf"):
+            summary_dict["best_val_loss_ema"] = best_val_loss_ema
+            summary_dict["final_val_loss_ema"] = final_val_loss_ema
+            summary_dict["val_loss_ema"] = best_val_loss_ema
+            summary_dict[f"{config.method}/best_val_loss_ema"] = best_val_loss_ema
         if best_val_wga >= 0:
             summary_dict["best_val_wga"] = best_val_wga
             summary_dict["test_wga_at_best_val"] = test_wga_at_best_val

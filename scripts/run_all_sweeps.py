@@ -63,7 +63,7 @@ def main():
     parser.add_argument("--rounds", type=int, default=50, help="Rounds / epochs per trial")
     parser.add_argument("--batch-size", type=int, default=64, help="Minibatch size per client")
     parser.add_argument("--eval-batch-size", type=int, default=256, help="Evaluation minibatch size")
-    parser.add_argument("--eval-every", type=int, default=5, help="Evaluate every N rounds")
+    parser.add_argument("--eval-every", type=int, default=2, help="Evaluate every N rounds")
     parser.add_argument("--n-trials", type=int, default=20, help="Number of Optuna trials per sweep")
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     parser.add_argument(
@@ -111,6 +111,19 @@ def main():
         default=None,
         help="Cap evaluation split size (e.g. 5000) to eliminate evaluation bottlenecks during sweeps",
     )
+    parser.add_argument(
+        "--metric",
+        type=str,
+        default="val_loss_ema",
+        help="Validation metric to optimize (default: val_loss_ema)",
+    )
+    parser.add_argument(
+        "--direction",
+        type=str,
+        default=None,
+        choices=["minimize", "maximize"],
+        help="Optimization direction (inferred from metric if not specified)",
+    )
     parser.add_argument("--no-log", action="store_true", help="Disable W&B logging")
 
     args = parser.parse_args()
@@ -127,6 +140,7 @@ def main():
     print(
         f" Precision: {args.precision} | Workers: {args.data_workers} | Threads: {args.data_threads} | Prefetch: {args.data_prefetch}"
     )
+    print(f" Metric:    {args.metric} | Direction: {args.direction or 'auto'}")
     if args.max_samples_eval:
         print(f" Eval Cap:  {args.max_samples_eval} samples per split")
     print(f" Trials:    {args.n_trials} per sweep")
@@ -159,6 +173,8 @@ def main():
                     "data_threads": args.data_threads,
                     "data_prefetch": args.data_prefetch,
                     "max_samples_eval": args.max_samples_eval,
+                    "metric": args.metric,
+                    "direction": args.direction,
                 }
                 if m == "vrex":
                     sweep_kwargs["epochs"] = args.rounds

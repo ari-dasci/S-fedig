@@ -57,6 +57,8 @@ class ExperimentConfig:
     rounds: int = 100
     seed: int = 42
     eval_every: int = 5
+    model_selection_metric: Literal["val_loss_ema", "val_loss", "val_acc", "val_wga"] = "val_acc"
+    val_loss_ema_alpha: float = 0.2
 
     # Optimization
     optimizer: Literal["adam", "sgd"] = "adam"
