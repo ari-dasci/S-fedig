@@ -84,6 +84,24 @@ def main():
     parser.add_argument("--clients", type=int, default=3, help="Number of clients")
     parser.add_argument("--rounds", type=int, default=200, help="Communication rounds / epochs")
     parser.add_argument("--batch-size", type=int, default=64, help="Batch size")
+    parser.add_argument("--eval-batch-size", type=int, default=256, help="Evaluation minibatch size")
+    parser.add_argument("--eval-every", type=int, default=5, help="Evaluate every N rounds")
+    parser.add_argument(
+        "--precision",
+        type=str,
+        default="bfloat16",
+        choices=["bfloat16", "float32"],
+        help="Computation precision (default: bfloat16)",
+    )
+    parser.add_argument("--data-workers", type=int, default=0, help="Grain worker processes (default: 0)")
+    parser.add_argument("--data-threads", type=int, default=8, help="Background I/O reader threads (default: 8)")
+    parser.add_argument("--data-prefetch", type=int, default=4, help="Device prefetch queue depth (default: 4)")
+    parser.add_argument(
+        "--max-samples-eval",
+        type=int,
+        default=None,
+        help="Optional cap on evaluation samples (e.g. 5000)",
+    )
     parser.add_argument(
         "--skew-mode",
         type=str,
@@ -109,10 +127,11 @@ def main():
 
     print("============================================================")
     print(" FedIG Best Configs Multi-Seed Runner")
-    print(f" Methods:  {methods}")
-    print(f" Datasets: {datasets}")
-    print(f" Seeds:    {seeds}")
-    print(f" Model:    {args.model} | Rounds: {args.rounds}")
+    print(f" Methods:   {methods}")
+    print(f" Datasets:  {datasets}")
+    print(f" Seeds:     {seeds}")
+    print(f" Model:     {args.model} | Rounds: {args.rounds}")
+    print(f" Precision: {args.precision} | Batch: {args.batch_size} (Eval: {args.eval_batch_size})")
     print("============================================================")
 
     summary_records = []
@@ -130,6 +149,13 @@ def main():
                     "num_clients": args.clients,
                     "rounds": args.rounds,
                     "batch_size": args.batch_size,
+                    "eval_batch_size": args.eval_batch_size,
+                    "eval_every": args.eval_every,
+                    "precision": args.precision,
+                    "data_workers": args.data_workers,
+                    "data_threads": args.data_threads,
+                    "data_prefetch": args.data_prefetch,
+                    "max_samples_eval": args.max_samples_eval,
                     "seed": s,
                     "data_dir": args.data_dir,
                     "skew_mode": args.skew_mode,
