@@ -2,7 +2,9 @@
 
 import argparse
 from collections.abc import Callable
+from typing import Any
 
+import numpy as np
 import optuna
 
 from fedig.config import ExperimentConfig
@@ -13,7 +15,11 @@ from sweeps.common import (
     build_study_name,
     create_study_with_retry,
     extract_objective_value,
+    get_camelyon_pruner,
+    get_camelyon_sampler,
     get_metric_direction,
+    run_stage2_verification,
+    update_best_config_file,
 )
 
 
@@ -36,17 +42,26 @@ def make_objective(
     data_prefetch: int = 4,
     max_samples_eval: int | None = None,
     metric: str = "val_loss_ema",
+    two_stage: bool = False,
     **kwargs,
 ) -> Callable[[optuna.Trial], float]:
     """Create objective function for FedIG hyperparameter sweep."""
 
     def objective(trial: optuna.Trial) -> float:
-        optimizer = trial.suggest_categorical("optimizer", ["adam", "sgd"])
-        learning_rate = trial.suggest_float("learning_rate", 1e-5, 1e-2, log=True)
-        mu = trial.suggest_float("mu", 1e-4, 1e-1, log=True)
-        lambda_min = trial.suggest_float("lambda_min", -50.0, -1.0)
-        beta = trial.suggest_categorical("beta", [0.0, 0.5, 0.9])
-        use_projection = trial.suggest_categorical("use_projection", [True, False])
+        if two_stage or dataset == "camelyon17":
+            optimizer = "adam"
+            learning_rate = trial.suggest_float("learning_rate", 1e-5, 1e-2, log=True)
+            mu = trial.suggest_float("mu", 1e-4, 1e-1, log=True)
+            lambda_min = trial.suggest_float("lambda_min", -50.0, -1.0)
+            beta = trial.suggest_categorical("beta", [0.0, 0.5, 0.9])
+            use_projection = False
+        else:
+            optimizer = trial.suggest_categorical("optimizer", ["adam", "sgd"])
+            learning_rate = trial.suggest_float("learning_rate", 1e-5, 1e-2, log=True)
+            mu = trial.suggest_float("mu", 1e-4, 1e-1, log=True)
+            lambda_min = trial.suggest_float("lambda_min", -50.0, -1.0)
+            beta = trial.suggest_categorical("beta", [0.0, 0.5, 0.9])
+            use_projection = trial.suggest_categorical("use_projection", [True, False])
 
         group_suffix = f"-{skew_mode}" if skew_mode != "unidirectional" else ""
         config = ExperimentConfig(
@@ -81,6 +96,8 @@ def make_objective(
 
         def eval_callback(step: int, metrics: dict) -> None:
             val_metric = metrics.get(metric, metrics.get("val_loss_ema", metrics.get("val_loss", float("inf"))))
+            if np.isnan(val_metric) or np.isinf(val_metric) or val_metric > 1e4:
+                raise optuna.TrialPruned()
             trial.report(val_metric, step=step)
             if trial.should_prune():
                 raise optuna.TrialPruned()
@@ -141,7 +158,7 @@ def run_sweep(
     model: str = "simple_cnn",
     clients: int = 2,
     rounds: int = 50,
-    n_trials: int = 20,
+    n_trials: int | None = None,
     seed: int = 42,
     data_dir: str | None = None,
     skew_mode: str = "unidirectional",
@@ -157,17 +174,38 @@ def run_sweep(
     max_samples_eval: int | None = None,
     metric: str = "val_loss_ema",
     direction: str | None = None,
+    two_stage: bool | None = None,
+    stage2_seeds: int = 3,
+    stage2_top_k: int = 5,
+    output_config_file: str | None = None,
     **kwargs,
 ) -> optuna.Study:
-    """Run FedIG Optuna sweep."""
+    """Run FedIG Optuna sweep with optional Two-Stage Racing."""
+    is_two_stage = (dataset == "camelyon17") if two_stage is None else two_stage
     resolved_direction = direction if direction is not None else get_metric_direction(metric)
     study_name = build_study_name("fedig", dataset, clients, rounds, skew_mode=skew_mode, batch_size=batch_size)
-    pruner = optuna.pruners.HyperbandPruner(
-        min_resource=min(6, rounds),
-        max_resource=rounds,
-        reduction_factor=3,
+    d = 4 if is_two_stage else 6
+
+    if is_two_stage:
+        pruner = get_camelyon_pruner(rounds=rounds)
+        sampler = get_camelyon_sampler(d=d, seed=seed)
+        effective_trials = n_trials if n_trials is not None else int(9 * d)
+    else:
+        pruner = optuna.pruners.HyperbandPruner(
+            min_resource=min(6, rounds),
+            max_resource=rounds,
+            reduction_factor=3,
+        )
+        sampler = None
+        effective_trials = n_trials if n_trials is not None else 20
+
+    study = create_study_with_retry(
+        study_name=study_name,
+        storage=storage,
+        pruner=pruner,
+        sampler=sampler,
+        direction=resolved_direction,
     )
-    study = create_study_with_retry(study_name=study_name, storage=storage, pruner=pruner, direction=resolved_direction)
     objective = make_objective(
         dataset=dataset,
         model=model,
@@ -187,11 +225,66 @@ def run_sweep(
         data_prefetch=data_prefetch,
         max_samples_eval=max_samples_eval,
         metric=metric,
+        two_stage=is_two_stage,
         **kwargs,
     )
-    study.optimize(objective, n_trials=n_trials)
-    print(f"FedIG Sweep finished! Best trial loss: {study.best_trial.value:.4f}")
-    print(f"Best parameters: {study.best_trial.params}")
+    study.optimize(objective, n_trials=effective_trials)
+    print(f"FedIG Stage 1 finished! Best trial metric: {study.best_trial.value:.4f}")
+    print(f"Best parameters (Stage 1): {study.best_trial.params}")
+
+    if is_two_stage:
+
+        def make_cfg(params: dict[str, Any], s: int) -> ExperimentConfig:
+            group_suffix = f"-{skew_mode}" if skew_mode != "unidirectional" else ""
+            cfg_kwargs = {
+                "method": "fedig",
+                "model": model,
+                "dataset": dataset,
+                "precision": precision,
+                "num_clients": clients,
+                "rounds": rounds,
+                "batch_size": batch_size,
+                "eval_batch_size": eval_batch_size,
+                "eval_every": eval_every,
+                "model_selection_metric": metric,
+                "seed": s,
+                "data_dir": data_dir,
+                "skew_mode": skew_mode,
+                "data_workers": data_workers,
+                "data_threads": data_threads,
+                "data_prefetch": data_prefetch,
+                "max_samples_eval": max_samples_eval,
+                "no_log": no_log,
+                "wandb_group": f"fedig-stage2-{dataset}{group_suffix}",
+                "wandb_name": f"stage2_seed_{s}",
+                "wandb_tags": ["sweep_stage2", "fedig", dataset, f"seed_{s}"],
+            }
+            cfg_kwargs.update(params)
+            if "optimizer" not in cfg_kwargs:
+                cfg_kwargs["optimizer"] = "adam"
+            if "use_projection" not in cfg_kwargs:
+                cfg_kwargs["use_projection"] = False
+            return ExperimentConfig(**cfg_kwargs)
+
+        stage2_results = run_stage2_verification(
+            study=study,
+            make_config_fn=make_cfg,
+            train_fn=lambda cfg: run_federated_training(cfg, logger=None),
+            base_seed=seed,
+            top_k=stage2_top_k,
+            n_seeds=stage2_seeds,
+            metric=metric,
+            direction=resolved_direction,
+        )
+
+        cfg_file = output_config_file or f"configs/best_{dataset}.json"
+        best_p = dict(stage2_results["best_params"])
+        if "optimizer" not in best_p:
+            best_p["optimizer"] = "adam"
+        if "use_projection" not in best_p:
+            best_p["use_projection"] = False
+        update_best_config_file(cfg_file, "fedig", best_p)
+
     return study
 
 
@@ -226,6 +319,11 @@ if __name__ == "__main__":
         choices=["minimize", "maximize"],
         help="Optimization direction (inferred from metric if not specified)",
     )
+    parser.add_argument("--two-stage", dest="two_stage", action="store_true", default=None)
+    parser.add_argument("--no-two-stage", dest="two_stage", action="store_false", default=None)
+    parser.add_argument("--stage2-seeds", type=int, default=3, help="Number of total seeds in Stage 2 verification")
+    parser.add_argument("--stage2-top-k", type=int, default=5, help="Number of top configs to verify in Stage 2")
+    parser.add_argument("--output-config-file", type=str, default=None, help="Path to export verified best config JSON")
     parser.add_argument("--no-log", action="store_true")
     args = parser.parse_args()
 
@@ -244,4 +342,8 @@ if __name__ == "__main__":
         eval_every=args.eval_every,
         metric=args.metric,
         direction=args.direction,
+        two_stage=args.two_stage,
+        stage2_seeds=args.stage2_seeds,
+        stage2_top_k=args.stage2_top_k,
+        output_config_file=args.output_config_file,
     )

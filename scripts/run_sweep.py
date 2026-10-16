@@ -102,6 +102,38 @@ def main():
         choices=["minimize", "maximize"],
         help="Optimization direction (inferred from metric if not specified)",
     )
+    parser.add_argument(
+        "--two-stage",
+        dest="two_stage",
+        action="store_true",
+        default=None,
+        help="Enable Two-Stage Racing (auto-enabled for camelyon17)",
+    )
+    parser.add_argument(
+        "--no-two-stage",
+        dest="two_stage",
+        action="store_false",
+        default=None,
+        help="Disable Two-Stage Racing",
+    )
+    parser.add_argument(
+        "--stage2-seeds",
+        type=int,
+        default=3,
+        help="Number of random seeds in Stage 2 verification (default: 3)",
+    )
+    parser.add_argument(
+        "--stage2-top-k",
+        type=int,
+        default=5,
+        help="Number of top candidate configs to verify in Stage 2 (default: 5)",
+    )
+    parser.add_argument(
+        "--output-config-file",
+        type=str,
+        default=None,
+        help="Output path to save verified best configuration JSON",
+    )
     parser.add_argument("--no-log", action="store_true")
 
     args = parser.parse_args()
@@ -126,6 +158,10 @@ def main():
         "max_samples_eval": args.max_samples_eval,
         "metric": args.metric,
         "direction": args.direction,
+        "two_stage": args.two_stage,
+        "stage2_seeds": args.stage2_seeds,
+        "stage2_top_k": args.stage2_top_k,
+        "output_config_file": args.output_config_file,
     }
 
     if args.method == "fedig":

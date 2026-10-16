@@ -187,3 +187,111 @@ def test_build_study_name_skew_mode():
         build_study_name("fedig", "waterbirds", 15, 300, skew_mode="bidirectional")
         == "fedig-sweep-waterbirds-bidirectional-c15-r300"
     )
+
+
+def test_camelyon_pruner_and_sampler():
+    """Verify get_camelyon_pruner enforces 40% grace period and get_camelyon_sampler sets 5d startup."""
+    import optuna
+
+    from sweeps.common import get_camelyon_pruner, get_camelyon_sampler
+
+    pruner = get_camelyon_pruner(rounds=100)
+    assert isinstance(pruner, optuna.pruners.MedianPruner)
+    assert pruner._n_warmup_steps == 40
+    assert pruner._n_startup_trials == 5
+
+    sampler = get_camelyon_sampler(d=4, seed=123)
+    assert isinstance(sampler, optuna.samplers.TPESampler)
+    assert sampler._n_startup_trials == 20
+    assert sampler._multivariate is True
+
+
+def test_stage2_verification_ranking(tmp_path):
+    """Verify Stage 2 racing prevents seed-hacking by ranking candidates with mu + 0.5*sigma."""
+    import optuna
+
+    from sweeps.common import run_stage2_verification, update_best_config_file
+
+    study = optuna.create_study(direction="minimize")
+
+    # Candidate A had a lucky low loss in Stage 1, but unstable across seeds
+    trial_a = optuna.trial.create_trial(
+        params={"lr": 0.001},
+        distributions={"lr": optuna.distributions.FloatDistribution(1e-4, 1e-1)},
+        value=0.40,
+        user_attrs={"best_val_acc": 0.85, "test_acc_at_best_val": 0.60},
+    )
+    study.add_trial(trial_a)
+
+    # Candidate B had higher loss in Stage 1, but highly stable across seeds
+    trial_b = optuna.trial.create_trial(
+        params={"lr": 0.01},
+        distributions={"lr": optuna.distributions.FloatDistribution(1e-4, 1e-1)},
+        value=0.50,
+        user_attrs={"best_val_acc": 0.80, "test_acc_at_best_val": 0.75},
+    )
+    study.add_trial(trial_b)
+
+    def make_config_fn(params, seed):
+        return {"params": params, "seed": seed}
+
+    def train_fn(cfg):
+        # Candidate A collapses on subsequent seeds
+        if cfg["params"]["lr"] == 0.001:
+            val_loss = 0.90 if cfg["seed"] == 43 else 0.85
+            return {"best_val_loss_ema": val_loss, "best_val_acc": 0.55, "test_acc": 0.50}
+        # Candidate B remains rock solid
+        val_loss = 0.51 if cfg["seed"] == 43 else 0.49
+        return {"best_val_loss_ema": val_loss, "best_val_acc": 0.81, "test_acc": 0.76}
+
+    results = run_stage2_verification(
+        study=study,
+        make_config_fn=make_config_fn,
+        train_fn=train_fn,
+        base_seed=42,
+        top_k=2,
+        n_seeds=3,
+        metric="val_loss_ema",
+        direction="minimize",
+    )
+
+    # Candidate B (lr=0.01) should win the verification race!
+    assert results["best_params"]["lr"] == 0.01
+    assert len(results["all_candidates"]) == 2
+
+    # Verify config updating
+    cfg_file = tmp_path / "best_test.json"
+    update_best_config_file(cfg_file, "fedavg", results["best_params"])
+    assert cfg_file.is_file()
+
+    import json
+
+    with open(cfg_file) as f:
+        saved = json.load(f)
+    assert saved["fedavg"]["lr"] == 0.01
+
+
+def test_two_stage_sweep_execution(tmp_path):
+    """Test full execution of two-stage sweep on synthetic dataset."""
+    from sweeps.fedavg_sweep import run_sweep
+
+    cfg_file = tmp_path / "best_synthetic.json"
+    study = run_sweep(
+        dataset="synthetic",
+        model="simple_cnn",
+        clients=2,
+        rounds=2,
+        eval_every=1,
+        n_trials=2,
+        seed=42,
+        storage=":memory:",
+        no_log=True,
+        two_stage=True,
+        stage2_seeds=2,
+        stage2_top_k=2,
+        output_config_file=str(cfg_file),
+    )
+
+    assert len(study.trials) == 2
+    assert study.user_attrs.get("stage2_verified_best_params") is not None
+    assert cfg_file.is_file()

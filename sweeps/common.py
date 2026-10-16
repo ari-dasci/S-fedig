@@ -1,8 +1,11 @@
+import json
 import logging
 import sqlite3
 import time
+from pathlib import Path
 from typing import Any
 
+import numpy as np
 import optuna
 
 LOGGER = logging.getLogger(__name__)
@@ -78,6 +81,7 @@ def create_study_with_retry(
     storage: str | None = None,
     direction: str = "minimize",
     pruner: optuna.pruners.BasePruner | None = None,
+    sampler: optuna.samplers.BaseSampler | None = None,
     max_attempts: int = 8,
     sleep_seconds: float = 1.0,
 ) -> optuna.study.Study:
@@ -90,6 +94,7 @@ def create_study_with_retry(
                 storage=resolved_storage,
                 direction=direction,
                 pruner=pruner,
+                sampler=sampler,
                 load_if_exists=True,
             )
 
@@ -106,3 +111,192 @@ def create_study_with_retry(
             )
             time.sleep(wait_seconds)
     raise RuntimeError("Failed to create Optuna study due to persistent SQLite locks.")
+
+
+def get_camelyon_pruner(rounds: int) -> optuna.pruners.MedianPruner:
+    """Conservative MedianPruner with 40% grace period and min 5 trials."""
+    warmup_steps = max(1, int(0.4 * rounds))
+    return optuna.pruners.MedianPruner(
+        n_startup_trials=5,
+        n_warmup_steps=warmup_steps,
+        interval_steps=1,
+    )
+
+
+def get_camelyon_sampler(d: int, seed: int = 42) -> optuna.samplers.TPESampler:
+    """High-startup TPESampler with n_startup_trials >= 5d and multivariate=True."""
+    startup_trials = max(10, int(5 * d))
+    return optuna.samplers.TPESampler(
+        n_startup_trials=startup_trials,
+        multivariate=True,
+        seed=seed,
+    )
+
+
+def run_stage2_verification(
+    study: optuna.study.Study,
+    make_config_fn: Any,
+    train_fn: Any,
+    base_seed: int = 42,
+    top_k: int = 5,
+    n_seeds: int = 3,
+    metric: str = "val_loss_ema",
+    direction: str = "minimize",
+) -> dict[str, Any]:
+    """Execute Stage 2 Verification Racing across random seeds for top Stage 1 candidate configurations.
+
+    Evaluates the top-k unique parameter configurations from Stage 1 on (n_seeds - 1) additional
+    random seeds (seeds = [base_seed, base_seed + 1, ..., base_seed + n_seeds - 1]).
+    Ranks candidates by:
+        - direction == "minimize": mean + 0.5 * std (pessimistic upper confidence bound)
+        - direction == "maximize": mean - 0.5 * std (pessimistic lower confidence bound)
+    """
+    completed_trials = [t for t in study.trials if t.state == optuna.trial.TrialState.COMPLETE]
+    if not completed_trials:
+        completed_trials = [t for t in study.trials if t.value is not None]
+
+    if not completed_trials:
+        LOGGER.warning("No completed trials found in study for Stage 2 verification.")
+        fallback_params = dict(study.best_trial.params) if study.best_trial else {}
+        return {"best_params": fallback_params, "all_candidates": []}
+
+    is_min = direction.lower() == "minimize"
+    sorted_trials = sorted(
+        completed_trials,
+        key=lambda t: t.value if t.value is not None else (float("inf") if is_min else float("-inf")),
+        reverse=not is_min,
+    )
+
+    # Deduplicate configurations by params
+    seen_params: list[dict[str, Any]] = []
+    unique_candidates: list[optuna.trial.FrozenTrial] = []
+    for t in sorted_trials:
+        if t.params not in seen_params:
+            seen_params.append(t.params)
+            unique_candidates.append(t)
+        if len(unique_candidates) >= top_k:
+            break
+
+    LOGGER.info(
+        "Starting Stage 2 Verification Racing on top %d configs across %d seeds (base_seed=%d)",
+        len(unique_candidates),
+        n_seeds,
+        base_seed,
+    )
+    print("\n" + "=" * 70)
+    print(f" FedIG Stage 2 Verification Racing (Top {len(unique_candidates)} configs × {n_seeds} seeds)")
+    print("=" * 70)
+
+    evaluated_candidates: list[dict[str, Any]] = []
+    seeds = [base_seed + i for i in range(n_seeds)]
+
+    for rank, candidate_trial in enumerate(unique_candidates, 1):
+        params = dict(candidate_trial.params)
+        print(
+            f"\n[Candidate {rank}/{len(unique_candidates)}] Stage 1 Trial #{candidate_trial.number} | Params: {params}"
+        )
+
+        # Seed 0 is the Stage 1 run
+        seed_scores = [candidate_trial.value]
+        val_accs = [candidate_trial.user_attrs.get("best_val_acc")]
+        test_accs = [candidate_trial.user_attrs.get("test_acc_at_best_val")]
+
+        # Run remaining seeds
+        for s in seeds[1:]:
+            cfg = make_config_fn(params, s)
+            try:
+                res = train_fn(cfg)
+                s_obj = extract_objective_value(res, metric=metric)
+                seed_scores.append(s_obj)
+                val_accs.append(res.get("best_val_acc"))
+                test_accs.append(res.get("test_acc"))
+                val_acc_display = f"{res['best_val_acc']:.4f}" if res.get("best_val_acc") is not None else "N/A"
+                test_acc_display = f"{res['test_acc']:.4f}" if res.get("test_acc") is not None else "N/A"
+                print(f"  Seed {s}: {metric}={s_obj:.4f} | val_acc={val_acc_display} | test_acc={test_acc_display}")
+            except Exception as e:
+                LOGGER.error("Stage 2 run failed on seed %d with error: %s", s, e)
+                seed_scores.append(float("inf") if is_min else float("-inf"))
+
+        valid_scores = [sc for sc in seed_scores if sc is not None and np.isfinite(sc)]
+        if valid_scores:
+            mean_score = float(np.mean(valid_scores))
+            std_score = float(np.std(valid_scores, ddof=1)) if len(valid_scores) > 1 else 0.0
+        else:
+            mean_score = float("inf") if is_min else float("-inf")
+            std_score = 0.0
+
+        if is_min:
+            selection_score = mean_score + 0.5 * std_score
+        else:
+            selection_score = mean_score - 0.5 * std_score
+
+        valid_val_accs = [a for a in val_accs if a is not None]
+        mean_val_acc = float(np.mean(valid_val_accs)) if valid_val_accs else None
+        valid_test_accs = [a for a in test_accs if a is not None]
+        mean_test_acc = float(np.mean(valid_test_accs)) if valid_test_accs else None
+
+        val_acc_str = f"{mean_val_acc:.4f}" if mean_val_acc is not None else "N/A"
+        print(
+            f"  --> Score (mean {('+' if is_min else '-')} 0.5*std): {selection_score:.4f} "
+            f"(mean={mean_score:.4f}, std={std_score:.4f}) | mean_val_acc={val_acc_str}"
+        )
+
+        evaluated_candidates.append(
+            {
+                "stage1_trial": candidate_trial.number,
+                "params": params,
+                "seed_scores": seed_scores,
+                "mean_score": mean_score,
+                "std_score": std_score,
+                "selection_score": selection_score,
+                "mean_val_acc": mean_val_acc,
+                "mean_test_acc": mean_test_acc,
+            }
+        )
+
+    # Sort candidates by selection_score
+    evaluated_candidates.sort(key=lambda c: c["selection_score"], reverse=not is_min)
+    best_candidate = evaluated_candidates[0]
+
+    study.set_user_attr("stage2_verified_best_params", best_candidate["params"])
+    study.set_user_attr("stage2_rankings", evaluated_candidates)
+
+    print("\n" + "=" * 70)
+    print(" Stage 2 Verification Final Rankings")
+    print("=" * 70)
+    for idx, c in enumerate(evaluated_candidates, 1):
+        v_acc = f"{c['mean_val_acc']:.4f}" if c["mean_val_acc"] is not None else "N/A"
+        print(
+            f"  #{idx} Stage 1 #{c['stage1_trial']} | Score: {c['selection_score']:.4f} "
+            f"| Mean: {c['mean_score']:.4f} ± {c['std_score']:.4f} | Val Acc: {v_acc} "
+            f"| Params: {c['params']}"
+        )
+    print(f"\nWinner: Stage 1 Trial #{best_candidate['stage1_trial']} with params: {best_candidate['params']}\n")
+
+    return {
+        "best_params": best_candidate["params"],
+        "best_candidate": best_candidate,
+        "all_candidates": evaluated_candidates,
+    }
+
+
+def update_best_config_file(
+    config_path: str | Path,
+    method: str,
+    params: dict[str, Any],
+) -> None:
+    """Update or create a JSON config file with verified best parameters for a method."""
+    path = Path(config_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    current_data = {}
+    if path.is_file():
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                current_data = json.load(f)
+        except Exception as e:
+            LOGGER.warning("Could not read existing config at %s (%s), writing fresh file.", path, e)
+    current_data[method] = params
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(current_data, f, indent=2)
+    LOGGER.info("Saved best configuration for '%s' to %s", method, path)
+    print(f"Updated best config file: {path} (method '{method}')")
