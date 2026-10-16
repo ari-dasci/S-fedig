@@ -190,15 +190,20 @@ def test_build_study_name_skew_mode():
 
 
 def test_camelyon_pruner_and_sampler():
-    """Verify get_camelyon_pruner enforces 40% grace period and get_camelyon_sampler sets 5d startup."""
+    """Verify get_camelyon_pruner defaults to NopPruner (anti-deadlock) or MedianPruner with 40% grace period."""
     import optuna
 
     from sweeps.common import get_camelyon_pruner, get_camelyon_sampler
 
-    pruner = get_camelyon_pruner(rounds=100)
-    assert isinstance(pruner, optuna.pruners.MedianPruner)
-    assert pruner._n_warmup_steps == 40
-    assert pruner._n_startup_trials == 5
+    # Default should be NopPruner to avoid frozen-median pruning deadlock on noisy OOD metrics
+    nop_pruner = get_camelyon_pruner(rounds=100)
+    assert isinstance(nop_pruner, optuna.pruners.NopPruner)
+
+    # Explicit median pruner should enforce 40% grace period
+    median_pruner = get_camelyon_pruner(rounds=100, pruner_type="median")
+    assert isinstance(median_pruner, optuna.pruners.MedianPruner)
+    assert median_pruner._n_warmup_steps == 40
+    assert median_pruner._n_startup_trials == 5
 
     sampler = get_camelyon_sampler(d=4, seed=123)
     assert isinstance(sampler, optuna.samplers.TPESampler)
@@ -272,10 +277,15 @@ def test_stage2_verification_ranking(tmp_path):
 
 
 def test_two_stage_sweep_execution(tmp_path):
-    """Test full execution of two-stage sweep on synthetic dataset."""
+    """Test full execution of two-stage sweep on synthetic dataset with SQLite DB file persistence."""
+    import optuna
+
     from sweeps.fedavg_sweep import run_sweep
 
     cfg_file = tmp_path / "best_synthetic.json"
+    db_file = tmp_path / "custom_optuna.db"
+
+    # Test that passing a plain path without sqlite:/// works via get_optuna_storage
     study = run_sweep(
         dataset="synthetic",
         model="simple_cnn",
@@ -284,7 +294,7 @@ def test_two_stage_sweep_execution(tmp_path):
         eval_every=1,
         n_trials=2,
         seed=42,
-        storage=":memory:",
+        storage=str(db_file),
         no_log=True,
         two_stage=True,
         stage2_seeds=2,
@@ -295,3 +305,13 @@ def test_two_stage_sweep_execution(tmp_path):
     assert len(study.trials) == 2
     assert study.user_attrs.get("stage2_verified_best_params") is not None
     assert cfg_file.is_file()
+    assert db_file.is_file()
+
+    # Verify both Stage 1 and Stage 2 companion studies exist in SQLite DB
+    studies = optuna.get_all_study_names(storage=f"sqlite:///{db_file}")
+    assert study.study_name in studies
+    assert f"{study.study_name}-stage2" in studies
+
+    stage2_study = optuna.load_study(study_name=f"{study.study_name}-stage2", storage=f"sqlite:///{db_file}")
+    assert len(stage2_study.trials) > 0
+    assert stage2_study.trials[0].user_attrs.get("stage") == 2

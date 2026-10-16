@@ -48,6 +48,8 @@ def get_optuna_storage(storage: str | None = None) -> str | None:
         return DEFAULT_STORAGE
     if storage in ("memory", ":memory:"):
         return None
+    if "://" not in storage:
+        return f"sqlite:///{storage}"
     return storage
 
 
@@ -113,14 +115,21 @@ def create_study_with_retry(
     raise RuntimeError("Failed to create Optuna study due to persistent SQLite locks.")
 
 
-def get_camelyon_pruner(rounds: int) -> optuna.pruners.MedianPruner:
-    """Conservative MedianPruner with 40% grace period and min 5 trials."""
-    warmup_steps = max(1, int(0.4 * rounds))
-    return optuna.pruners.MedianPruner(
-        n_startup_trials=5,
-        n_warmup_steps=warmup_steps,
-        interval_steps=1,
-    )
+def get_camelyon_pruner(rounds: int, pruner_type: str = "nop") -> optuna.pruners.BasePruner:
+    """Return pruner for Camelyon17 / Two-Stage Racing.
+
+    Defaults to NopPruner() because multi-fidelity epoch pruning on noisy OOD metrics
+    causes a frozen-median deadlock (trials 5+ get pruned and the completed pool never updates).
+    Catastrophic divergences (NaN/Inf/loss explosion) are caught directly in eval_callback.
+    """
+    if pruner_type == "median":
+        warmup_steps = max(1, int(0.4 * rounds))
+        return optuna.pruners.MedianPruner(
+            n_startup_trials=5,
+            n_warmup_steps=warmup_steps,
+            interval_steps=1,
+        )
+    return optuna.pruners.NopPruner()
 
 
 def get_camelyon_sampler(d: int, seed: int = 42) -> optuna.samplers.TPESampler:
@@ -190,6 +199,19 @@ def run_stage2_verification(
     evaluated_candidates: list[dict[str, Any]] = []
     seeds = [base_seed + i for i in range(n_seeds)]
 
+    stage2_study = None
+    if getattr(study, "_storage", None) is not None:
+        try:
+            stage2_study_name = f"{study.study_name}-stage2"
+            stage2_study = optuna.create_study(
+                study_name=stage2_study_name,
+                storage=study._storage,
+                direction=direction,
+                load_if_exists=True,
+            )
+        except Exception as e:
+            LOGGER.warning("Could not initialize Stage 2 companion study: %s", e)
+
     for rank, candidate_trial in enumerate(unique_candidates, 1):
         params = dict(candidate_trial.params)
         print(
@@ -200,6 +222,26 @@ def run_stage2_verification(
         seed_scores = [candidate_trial.value]
         val_accs = [candidate_trial.user_attrs.get("best_val_acc")]
         test_accs = [candidate_trial.user_attrs.get("test_acc_at_best_val")]
+
+        if stage2_study is not None:
+            try:
+                stage2_study.add_trial(
+                    optuna.trial.create_trial(
+                        params=params,
+                        distributions=candidate_trial.distributions,
+                        value=candidate_trial.value,
+                        user_attrs={
+                            "candidate_rank": rank,
+                            "seed": seeds[0],
+                            "best_val_acc": candidate_trial.user_attrs.get("best_val_acc"),
+                            "test_acc_at_best_val": candidate_trial.user_attrs.get("test_acc_at_best_val"),
+                            "stage": 2,
+                            "stage1_trial": candidate_trial.number,
+                        },
+                    )
+                )
+            except Exception as e:
+                LOGGER.debug("Could not log seed 0 to stage2 study: %s", e)
 
         # Run remaining seeds
         for s in seeds[1:]:
@@ -213,6 +255,23 @@ def run_stage2_verification(
                 val_acc_display = f"{res['best_val_acc']:.4f}" if res.get("best_val_acc") is not None else "N/A"
                 test_acc_display = f"{res['test_acc']:.4f}" if res.get("test_acc") is not None else "N/A"
                 print(f"  Seed {s}: {metric}={s_obj:.4f} | val_acc={val_acc_display} | test_acc={test_acc_display}")
+
+                if stage2_study is not None and s_obj is not None and np.isfinite(s_obj):
+                    stage2_study.add_trial(
+                        optuna.trial.create_trial(
+                            params=params,
+                            distributions=candidate_trial.distributions,
+                            value=s_obj,
+                            user_attrs={
+                                "candidate_rank": rank,
+                                "seed": s,
+                                "best_val_acc": res.get("best_val_acc"),
+                                "test_acc_at_best_val": res.get("test_acc"),
+                                "stage": 2,
+                                "stage1_trial": candidate_trial.number,
+                            },
+                        )
+                    )
             except Exception as e:
                 LOGGER.error("Stage 2 run failed on seed %d with error: %s", s, e)
                 seed_scores.append(float("inf") if is_min else float("-inf"))
@@ -260,6 +319,8 @@ def run_stage2_verification(
 
     study.set_user_attr("stage2_verified_best_params", best_candidate["params"])
     study.set_user_attr("stage2_rankings", evaluated_candidates)
+    if stage2_study is not None:
+        study.set_user_attr("stage2_study_name", stage2_study.study_name)
 
     print("\n" + "=" * 70)
     print(" Stage 2 Verification Final Rankings")

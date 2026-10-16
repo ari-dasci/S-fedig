@@ -156,6 +156,13 @@ def main():
         default=None,
         help="Custom output path to save verified best configuration JSON",
     )
+    parser.add_argument(
+        "--pruner",
+        type=str,
+        default="nop",
+        choices=["nop", "median", "hyperband"],
+        help="Stage 1 pruner type: 'nop' (default, disables aggressive pruning), 'median', 'hyperband'",
+    )
     parser.add_argument("--no-log", action="store_true", help="Disable W&B logging")
 
     args = parser.parse_args()
@@ -213,6 +220,7 @@ def main():
                     "stage2_seeds": args.stage2_seeds,
                     "stage2_top_k": args.stage2_top_k,
                     "output_config_file": out_cfg,
+                    "pruner": args.pruner,
                 }
                 if m == "vrex":
                     sweep_kwargs["epochs"] = args.rounds

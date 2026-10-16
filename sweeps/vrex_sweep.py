@@ -169,6 +169,7 @@ def run_sweep(
     stage2_seeds: int = 3,
     stage2_top_k: int = 5,
     output_config_file: str | None = None,
+    pruner: str = "nop",
     **kwargs,
 ) -> optuna.Study:
     """Run Centralized V-REx Optuna sweep with optional Two-Stage Racing."""
@@ -180,11 +181,11 @@ def run_sweep(
     d = 2 if is_two_stage else 3
 
     if is_two_stage:
-        pruner = get_camelyon_pruner(rounds=epochs)
+        active_pruner = get_camelyon_pruner(rounds=epochs, pruner_type=pruner)
         sampler = get_camelyon_sampler(d=d, seed=seed)
         effective_trials = n_trials if n_trials is not None else int(9 * d)
     else:
-        pruner = optuna.pruners.HyperbandPruner(
+        active_pruner = optuna.pruners.HyperbandPruner(
             min_resource=min(6, epochs),
             max_resource=epochs,
             reduction_factor=3,
@@ -195,7 +196,7 @@ def run_sweep(
     study = create_study_with_retry(
         study_name=study_name,
         storage=storage,
-        pruner=pruner,
+        pruner=active_pruner,
         sampler=sampler,
         direction=resolved_direction,
     )
@@ -315,6 +316,13 @@ if __name__ == "__main__":
     parser.add_argument("--stage2-seeds", type=int, default=3, help="Number of total seeds in Stage 2 verification")
     parser.add_argument("--stage2-top-k", type=int, default=5, help="Number of top configs to verify in Stage 2")
     parser.add_argument("--output-config-file", type=str, default=None, help="Path to export verified best config JSON")
+    parser.add_argument(
+        "--pruner",
+        type=str,
+        default="nop",
+        choices=["nop", "median", "hyperband"],
+        help="Stage 1 pruner type: 'nop' (default, disables aggressive pruning), 'median', 'hyperband'",
+    )
     parser.add_argument("--no-log", action="store_true")
     args = parser.parse_args()
 
@@ -337,4 +345,5 @@ if __name__ == "__main__":
         stage2_seeds=args.stage2_seeds,
         stage2_top_k=args.stage2_top_k,
         output_config_file=args.output_config_file,
+        pruner=args.pruner,
     )
