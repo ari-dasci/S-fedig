@@ -4,6 +4,7 @@ import jax
 import jax.numpy as jnp
 from flax import nnx
 
+from fedig.methods.base import ISIC2019_FLAMBY_ALPHA, compute_loss, weighted_focal_loss
 from fedig.methods.fedavg import FedAvg
 from fedig.methods.fedig import FedIG
 from fedig.methods.fediir import FedIIR
@@ -169,3 +170,34 @@ def test_all_methods_uint8_and_bfloat16_h100():
     step_vrex = jax.jit(vrex.train_step, donate_argnums=(0, 1))
     p5, o5, met5 = step_vrex(vrex.params, vrex.opt_state, x_uint8, y)
     assert not jnp.isnan(met5["loss_vrex"])
+
+
+def test_focal_loss_and_methods():
+    """Verify FLamby weighted focal loss computation and integration with FedAvg and FedIG."""
+    logits = jnp.zeros((4, 8), dtype=jnp.float32)
+    y = jnp.array([0, 1, 5, 7], dtype=jnp.int32)
+
+    loss_focal = weighted_focal_loss(logits, y, alpha=ISIC2019_FLAMBY_ALPHA, gamma=2.0)
+    assert loss_focal.shape == ()
+    assert loss_focal > 0.0
+
+    # compute_loss with loss_type="focal"
+    loss_val = compute_loss(logits, y, num_classes=8, loss_type="focal")
+    assert not jnp.isnan(loss_val)
+
+    # Test FedAvg with focal loss
+    rng = jax.random.PRNGKey(42)
+    m_fedavg = create_model("simple_cnn", num_classes=8, rngs=nnx.Rngs(1))
+    fedavg = FedAvg(m_fedavg, num_clients=2, num_classes=8, loss_type="focal")
+    step_fedavg = jax.jit(fedavg.step_round)
+    x = jnp.ones((2, 4, 28, 28, 3), dtype=jnp.float32)
+    y_cohort = jnp.array([[0, 1, 2, 3], [4, 5, 6, 7]], dtype=jnp.int32)
+    _, _, _, met_avg = step_fedavg(fedavg.params, fedavg.opt_state, None, x, y_cohort, rng)
+    assert not jnp.isnan(met_avg["loss_mean"])
+
+    # Test FedIG with focal loss
+    m_fedig = create_model("simple_cnn", num_classes=8, rngs=nnx.Rngs(2))
+    fedig = FedIG(m_fedig, num_clients=2, num_classes=8, loss_type="focal")
+    step_fedig = jax.jit(fedig.step_round)
+    _, _, _, met_ig = step_fedig(fedig.params, fedig.opt_state, fedig.init_method_state(), x, y_cohort, rng)
+    assert not jnp.isnan(met_ig["loss_mean"])

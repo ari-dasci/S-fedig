@@ -33,10 +33,16 @@ def main():
             "vlcs",
             "waterbirds",
             "camelyon17",
+            "fed_isic2019",
             "synthetic",
         ],
     )
-    parser.add_argument("--model", type=str, default="simple_cnn", choices=["simple_cnn", "resnet18"])
+    parser.add_argument(
+        "--model",
+        type=str,
+        default="simple_cnn",
+        choices=["simple_cnn", "resnet18", "efficientnet_b0", "efficientnet"],
+    )
     parser.add_argument("--clients", type=int, default=2)
     parser.add_argument("--rounds", type=int, default=50)
     parser.add_argument("--n-trials", type=int, default=20)
@@ -161,11 +167,18 @@ def main():
     clients = args.clients
     if args.dataset == "pacs" and clients == 2:
         clients = 3
-    test_domain = args.test_domain or ("cartoon" if args.dataset == "pacs" else None)
+    elif args.dataset == "fed_isic2019" and clients == 2:
+        clients = 4
+    test_domain = args.test_domain or (
+        "5" if args.dataset == "fed_isic2019" else ("cartoon" if args.dataset == "pacs" else None)
+    )
+    model = args.model
+    if args.dataset == "fed_isic2019" and model == "simple_cnn":
+        model = "efficientnet_b0"
 
     sweep_common_args = {
         "dataset": args.dataset,
-        "model": args.model,
+        "model": model,
         "clients": clients,
         "n_trials": args.n_trials,
         "seed": args.seed,

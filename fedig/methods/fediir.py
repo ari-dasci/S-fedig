@@ -12,7 +12,11 @@ import jax.numpy as jnp
 import optax
 from flax import nnx
 
-from fedig.methods.base import BaseFederatedMethod, cross_entropy_loss, preprocess_model_input
+from fedig.methods.base import (
+    BaseFederatedMethod,
+    compute_loss,
+    preprocess_model_input,
+)
 
 
 class FedIIRState(NamedTuple):
@@ -31,10 +35,12 @@ class FedIIR(BaseFederatedMethod):
         learning_rate: float = 0.01,
         optimizer: optax.GradientTransformation | None = None,
         compute_dtype: jnp.dtype = jnp.bfloat16,
+        loss_type: str = "cross_entropy",
     ):
         super().__init__(model, num_clients, learning_rate, optimizer, compute_dtype=compute_dtype)
         self.num_classes = num_classes
         self.gamma = gamma
+        self.loss_type = loss_type
 
         # Phase 1: Client classifier gradient evaluation
         def client_clf_grad(params, x_c, y_c):
@@ -44,7 +50,7 @@ class FedIIR(BaseFederatedMethod):
                 p_full = {"backbone": params["backbone"], "classifier": clf_p}
                 m = nnx.merge(self.graphdef, p_full)
                 logits = m(x_c_prep)
-                return cross_entropy_loss(logits, y_c, self.num_classes)
+                return compute_loss(logits, y_c, self.num_classes, loss_type=self.loss_type)
 
             return jax.grad(loss_clf)(params["classifier"])
 
@@ -56,13 +62,13 @@ class FedIIR(BaseFederatedMethod):
 
             def iir_obj(p):
                 m = nnx.merge(self.graphdef, p)
-                risk = cross_entropy_loss(m(x_c_prep), y_c, self.num_classes)
+                risk = compute_loss(m(x_c_prep), y_c, self.num_classes, loss_type=self.loss_type)
 
                 # Inner gradient w.r.t classifier
                 def loss_clf_inner(clf_p):
                     p_full = {"backbone": p["backbone"], "classifier": clf_p}
                     m_inner = nnx.merge(self.graphdef, p_full)
-                    return cross_entropy_loss(m_inner(x_c_prep), y_c, self.num_classes)
+                    return compute_loss(m_inner(x_c_prep), y_c, self.num_classes, loss_type=self.loss_type)
 
                 local_clf_g = jax.grad(loss_clf_inner)(p["classifier"])
 

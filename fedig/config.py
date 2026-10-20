@@ -16,6 +16,8 @@ def get_dataset_metadata(dataset: str) -> tuple[tuple[int, int, int], int]:
         return (64, 64, 3), 2
     elif dataset == "camelyon17":
         return (96, 96, 3), 2
+    elif dataset == "fed_isic2019":
+        return (224, 224, 3), 8
     else:
         return (28, 28, 3), 2
 
@@ -26,8 +28,9 @@ class ExperimentConfig:
 
     # Method & Model
     method: Literal["fedig", "fedavg", "fedsr", "fediir", "vrex"] = "fedig"
-    model: Literal["simple_cnn", "resnet18", "mlp"] = "simple_cnn"
+    model: Literal["simple_cnn", "resnet18", "efficientnet_b0", "mlp"] = "simple_cnn"
     precision: Literal["float32", "bfloat16"] = "bfloat16"
+    pretrained: bool = False
 
     # Dataset & Partitioning
     dataset: Literal[
@@ -37,10 +40,14 @@ class ExperimentConfig:
         "vlcs",
         "waterbirds",
         "camelyon17",
+        "fed_isic2019",
         "synthetic",
     ] = "irm_prob_colored_mnist"
-    test_domain: str | None = None  # e.g. "cartoon" for PACS, "VOC2007" for VLCS, "2" for Camelyon17
+    test_domain: str | None = (
+        None  # e.g. "cartoon" for PACS, "VOC2007" for VLCS, "2" for Camelyon17, "5" for fed_isic2019
+    )
     val_source: Literal["target", "train"] = "target"
+    loss_type: Literal["cross_entropy", "focal"] = "cross_entropy"
     num_clients: int | None = None
     batch_size: int = 64
     eval_batch_size: int = 256
@@ -54,12 +61,23 @@ class ExperimentConfig:
         if self.image_shape == (28, 28, 3) and default_shape != (28, 28, 3):
             self.image_shape = default_shape
         if self.num_clients is None:
-            if self.dataset in ("pacs", "camelyon17"):
+            if self.dataset == "fed_isic2019":
+                self.num_clients = 4
+            elif self.dataset in ("pacs", "camelyon17"):
                 self.num_clients = 3
             else:
                 self.num_clients = 2
         if self.dataset == "pacs" and self.test_domain is None:
             self.test_domain = "cartoon"
+        if self.dataset == "fed_isic2019":
+            if self.test_domain is None:
+                self.test_domain = "5"
+            if self.model == "simple_cnn":
+                self.model = "efficientnet_b0"
+            if self.loss_type == "cross_entropy":
+                self.loss_type = "focal"
+            if self.model_selection_metric == "val_acc":
+                self.model_selection_metric = "val_loss_ema"
 
     # Federated / Training Loop
     rounds: int = 100

@@ -131,20 +131,56 @@ def run_profiling(
     )
     opt = optax.adam(learning_rate=1e-3)
 
+    loss_type = getattr(config, "loss_type", "cross_entropy")
     if method == "fedig":
-        m_inst = FedIG(model, clients, config.num_classes, optimizer=opt, compute_dtype=compute_dtype)
+        m_inst = FedIG(
+            model,
+            clients,
+            config.num_classes,
+            optimizer=opt,
+            compute_dtype=compute_dtype,
+            loss_type=loss_type,
+        )
         is_centralized = False
     elif method == "fedavg":
-        m_inst = FedAvg(model, clients, config.num_classes, optimizer=opt, compute_dtype=compute_dtype)
+        m_inst = FedAvg(
+            model,
+            clients,
+            config.num_classes,
+            optimizer=opt,
+            compute_dtype=compute_dtype,
+            loss_type=loss_type,
+        )
         is_centralized = False
     elif method == "fedsr":
-        m_inst = FedSR(model, clients, config.num_classes, optimizer=opt, compute_dtype=compute_dtype)
+        m_inst = FedSR(
+            model,
+            clients,
+            config.num_classes,
+            optimizer=opt,
+            compute_dtype=compute_dtype,
+            loss_type=loss_type,
+        )
         is_centralized = False
     elif method == "fediir":
-        m_inst = FedIIR(model, clients, config.num_classes, optimizer=opt, compute_dtype=compute_dtype)
+        m_inst = FedIIR(
+            model,
+            clients,
+            config.num_classes,
+            optimizer=opt,
+            compute_dtype=compute_dtype,
+            loss_type=loss_type,
+        )
         is_centralized = False
     elif method == "vrex":
-        m_inst = CentralizedVReX(model, config.num_classes, clients, optimizer=opt, compute_dtype=compute_dtype)
+        m_inst = CentralizedVReX(
+            model,
+            config.num_classes,
+            clients,
+            optimizer=opt,
+            compute_dtype=compute_dtype,
+            loss_type=loss_type,
+        )
         is_centralized = True
     else:
         raise ValueError(f"Unknown method {method}")
@@ -262,6 +298,7 @@ def run_profiling(
             val_y,
             config.num_classes,
             batch_size=eval_batch_size,
+            loss_type=loss_type,
         )
     t_val = time.perf_counter() - t_val0
 
@@ -276,6 +313,7 @@ def run_profiling(
             test_y,
             config.num_classes,
             batch_size=eval_batch_size,
+            loss_type=loss_type,
         )
     t_test = time.perf_counter() - t_test0
 
@@ -356,10 +394,16 @@ def main():
             "waterbirds",
             "irm_prob_colored_mnist",
             "prob_colored_mnist",
+            "fed_isic2019",
             "synthetic",
         ],
     )
-    parser.add_argument("--model", type=str, default="simple_cnn", choices=["simple_cnn", "resnet18"])
+    parser.add_argument(
+        "--model",
+        type=str,
+        default="simple_cnn",
+        choices=["simple_cnn", "resnet18", "efficientnet_b0", "efficientnet"],
+    )
     parser.add_argument("--clients", type=int, default=3)
     parser.add_argument("--rounds", type=int, default=25)
     parser.add_argument("--batch-size", type=int, default=64)
@@ -379,11 +423,18 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
+    clients = args.clients
+    if args.dataset == "fed_isic2019" and clients == 3:
+        clients = 4
+    model = args.model
+    if args.dataset == "fed_isic2019" and model == "simple_cnn":
+        model = "efficientnet_b0"
+
     run_profiling(
         method=args.method,
         dataset=args.dataset,
-        model_name=args.model,
-        clients=args.clients,
+        model_name=model,
+        clients=clients,
         rounds=args.rounds,
         batch_size=args.batch_size,
         eval_batch_size=args.eval_batch_size,

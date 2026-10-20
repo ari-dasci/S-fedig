@@ -50,7 +50,7 @@ def make_objective(
     """Create objective function for Centralized V-REx hyperparameter sweep."""
 
     def objective(trial: optuna.Trial) -> float:
-        if two_stage or dataset == "camelyon17":
+        if two_stage or dataset in ("camelyon17", "fed_isic2019"):
             optimizer = "adam"
             learning_rate = trial.suggest_float("learning_rate", 1e-5, 1e-2, log=True)
             variance_weight = trial.suggest_float("variance_weight", 1e-2, 1e2, log=True)
@@ -181,7 +181,7 @@ def run_sweep(
     **kwargs,
 ) -> optuna.Study:
     """Run Centralized V-REx Optuna sweep with optional Two-Stage Racing."""
-    is_two_stage = (dataset == "camelyon17") if two_stage is None else two_stage
+    is_two_stage = (dataset in ("camelyon17", "fed_isic2019")) if two_stage is None else two_stage
     resolved_direction = direction if direction is not None else get_metric_direction(metric)
     study_name = build_study_name(
         "vrex-centralized",
@@ -362,11 +362,18 @@ if __name__ == "__main__":
     clients = args.clients
     if args.dataset == "pacs" and clients == 2:
         clients = 3
-    test_domain = args.test_domain or ("cartoon" if args.dataset == "pacs" else None)
+    elif args.dataset == "fed_isic2019" and clients == 2:
+        clients = 4
+    test_domain = args.test_domain or (
+        "5" if args.dataset == "fed_isic2019" else ("cartoon" if args.dataset == "pacs" else None)
+    )
+    model = args.model
+    if args.dataset == "fed_isic2019" and model == "simple_cnn":
+        model = "efficientnet_b0"
 
     run_sweep(
         dataset=args.dataset,
-        model=args.model,
+        model=model,
         clients=clients,
         epochs=args.epochs,
         n_trials=args.n_trials,

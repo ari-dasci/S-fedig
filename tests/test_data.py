@@ -9,6 +9,7 @@ import pytest
 from fedig.config import ExperimentConfig
 from fedig.data import (
     create_camelyon17_federated,
+    create_fed_isic2019_federated,
     create_irm_prob_colored_mnist,
     create_pacs_federated,
     create_prob_colored_mnist,
@@ -111,10 +112,24 @@ def test_camelyon17_loader():
     assert len(test_split.x) > 0
 
 
+def test_fed_isic2019_loader():
+    # Test fallback synthetic fed_isic2019 loading
+    isic_loader, val_split, test_split = create_fed_isic2019_federated(
+        image_size=32, batch_size=4, max_samples_per_client=20
+    )
+    assert isic_loader.num_clients == 4
+    batch = isic_loader.sample_batch()
+    assert batch.x.shape == (4, 4, 32, 32, 3)
+    assert batch.y.shape == (4, 4)
+    assert len(val_split.x) > 0
+    assert len(test_split.x) > 0
+
+
 def test_resolve_dataset_dirs(tmp_path, monkeypatch):
     """Verify that dataset path resolvers respect custom arguments and environment variables."""
     from fedig.data import (
         resolve_camelyon17_dir,
+        resolve_fed_isic2019_dir,
         resolve_mnist_dir,
         resolve_pacs_dir,
         resolve_vlcs_dir,
@@ -150,6 +165,9 @@ def test_resolve_dataset_dirs(tmp_path, monkeypatch):
     cam_resolved = resolve_camelyon17_dir(mock_dir)
     assert cam_resolved is not None
 
+    isic_resolved = resolve_fed_isic2019_dir(mock_dir)
+    assert isic_resolved is not None
+
     # Test environment variable resolution (DATA_DIR, FEDIG_DATA_DIR)
     monkeypatch.setenv("DATA_DIR", mock_dir)
     assert resolve_mnist_dir() is not None
@@ -157,6 +175,7 @@ def test_resolve_dataset_dirs(tmp_path, monkeypatch):
     assert resolve_vlcs_dir() is not None
     assert resolve_waterbirds_dir() is not None
     assert resolve_camelyon17_dir() is not None
+    assert resolve_fed_isic2019_dir() is not None
 
 
 def test_mock_datasets_loaded_by_loaders(tmp_path):
@@ -211,6 +230,14 @@ def test_mock_datasets_loaded_by_loaders(tmp_path):
     assert cam_loader.num_clients == 3
     batch = cam_loader.sample_batch()
     assert batch.x.shape == (3, 2, 16, 16, 3)
+
+    # Test Fed-ISIC2019 with data_dir
+    isic_loader, _val_isic, isic_split = create_fed_isic2019_federated(
+        image_size=16, batch_size=2, data_dir=mock_dir, seed=42
+    )
+    assert isic_loader.num_clients == 4
+    batch_isic = isic_loader.sample_batch()
+    assert batch_isic.x.shape == (4, 2, 16, 16, 3)
 
 
 def test_get_federated_data_propagates_data_dir(tmp_path):
@@ -386,6 +413,25 @@ def test_download_datasets_cli_simulation(tmp_path, monkeypatch):
     main()
     assert os.path.isfile(os.path.join(out_dir, "camelyon17_v1.0", "metadata.csv"))
 
+    # Simulate CLI for fed_isic2019 with --to-arrayrecord
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "download_datasets.py",
+            "--data-dir",
+            out_dir,
+            "--dataset",
+            "fed_isic2019",
+            "--mock",
+            "--to-arrayrecord",
+            "--force",
+        ],
+    )
+    main()
+    assert os.path.isfile(os.path.join(out_dir, "fed_isic2019", "fed_isic2019_train.arrayrecord"))
+    assert os.path.isfile(os.path.join(out_dir, "fed_isic2019", "fed_isic2019_partition.npz"))
+
 
 def test_convert_pacs_to_arrayrecord_cli(tmp_path, monkeypatch):
     """Verify convert_pacs_to_arrayrecord CLI entry point repacks dataset."""
@@ -416,6 +462,39 @@ def test_convert_pacs_to_arrayrecord_cli(tmp_path, monkeypatch):
     assert (pacs_dir / "pacs_partition.npz").is_file()
     assert (pacs_dir / "pacs_val.arrayrecord").is_file()
     assert (pacs_dir / "pacs_test.arrayrecord").is_file()
+
+
+def test_convert_fed_isic2019_to_arrayrecord_cli(tmp_path, monkeypatch):
+    """Verify convert_fed_isic2019_to_arrayrecord CLI entry point repacks dataset."""
+    import sys
+
+    from scripts.convert_fed_isic2019_to_arrayrecord import main
+    from scripts.download_datasets import create_mock_fed_isic2019
+
+    isic_dir = tmp_path / "isic_cli"
+    isic_dir.mkdir()
+    create_mock_fed_isic2019(str(isic_dir))
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "convert_fed_isic2019_to_arrayrecord.py",
+            "--data-dir",
+            str(isic_dir),
+            "--image-size",
+            "32",
+            "--val-center",
+            "4",
+            "--test-center",
+            "5",
+        ],
+    )
+    main()
+    assert (isic_dir / "fed_isic2019_train.arrayrecord").is_file()
+    assert (isic_dir / "fed_isic2019_partition.npz").is_file()
+    assert (isic_dir / "fed_isic2019_val.arrayrecord").is_file()
+    assert (isic_dir / "fed_isic2019_test.arrayrecord").is_file()
 
 
 def test_vectorized_client_data_loader_replacement_and_edge_cases():

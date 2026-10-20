@@ -7,7 +7,11 @@ import jax.numpy as jnp
 import optax
 from flax import nnx
 
-from fedig.methods.base import BaseFederatedMethod, cross_entropy_loss, preprocess_model_input
+from fedig.methods.base import (
+    BaseFederatedMethod,
+    compute_loss,
+    preprocess_model_input,
+)
 
 
 class FedAvg(BaseFederatedMethod):
@@ -21,9 +25,11 @@ class FedAvg(BaseFederatedMethod):
         learning_rate: float = 0.01,
         optimizer: optax.GradientTransformation | None = None,
         compute_dtype: jnp.dtype = jnp.bfloat16,
+        loss_type: str = "cross_entropy",
     ):
         super().__init__(model, num_clients, learning_rate, optimizer, compute_dtype=compute_dtype)
         self.num_classes = num_classes
+        self.loss_type = loss_type
 
         # Vectorized client loss and gradient function
         def client_loss_and_grad(params, x_c, y_c):
@@ -32,7 +38,7 @@ class FedAvg(BaseFederatedMethod):
             def loss_fn(p):
                 m = nnx.merge(self.graphdef, p)
                 logits = m(x_c_prep)
-                return cross_entropy_loss(logits, y_c, self.num_classes)
+                return compute_loss(logits, y_c, self.num_classes, loss_type=self.loss_type)
 
             return jax.value_and_grad(loss_fn)(params)
 

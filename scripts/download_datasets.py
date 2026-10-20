@@ -286,6 +286,55 @@ def create_mock_camelyon17(target_dir: str):
     print("Mock Camelyon17 created successfully.")
 
 
+def create_mock_fed_isic2019(target_dir: str):
+    """Generate minimal valid Fed-ISIC-2019 center structure and mock parquet."""
+    print(f"Generating mock Fed-ISIC-2019 dataset in {target_dir}...")
+    os.makedirs(target_dir, exist_ok=True)
+    rng = np.random.default_rng(42)
+    classes = ["MEL", "NV", "BCC", "AK", "BKL", "DF", "VASC", "SCC"]
+    centers = [0, 1, 2, 3, 4, 5]
+
+    for c in centers:
+        for cls_name in classes:
+            cdir = os.path.join(target_dir, f"center_{c}", cls_name)
+            os.makedirs(cdir, exist_ok=True)
+            for idx in range(2):
+                img_arr = rng.integers(0, 255, size=(32, 32, 3), dtype=np.uint8)
+                img = Image.fromarray(img_arr)
+                img.save(os.path.join(cdir, f"sample_{idx}.jpg"), "JPEG")
+
+    # Also generate mock parquet for parquet-loader tests
+    try:
+        import io
+
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        rows_center, rows_label, rows_img = [], [], []
+        for c in centers:
+            for cls_idx in range(len(classes)):
+                img_arr = rng.integers(0, 255, size=(32, 32, 3), dtype=np.uint8)
+                buf = io.BytesIO()
+                Image.fromarray(img_arr).save(buf, format="JPEG")
+                rows_center.append(c)
+                rows_label.append(cls_idx)
+                rows_img.append({"bytes": buf.getvalue(), "path": None})
+
+        tbl = pa.table(
+            {
+                "center": pa.array(rows_center, type=pa.int64()),
+                "label": pa.array(rows_label, type=pa.int64()),
+                "image": pa.array(rows_img),
+            }
+        )
+        pq.write_table(tbl, os.path.join(target_dir, "train-00000-of-00001.parquet"))
+        pq.write_table(tbl, os.path.join(target_dir, "test-00000-of-00001.parquet"))
+    except Exception:
+        pass
+
+    print("Mock Fed-ISIC-2019 created successfully.")
+
+
 def download_mnist(data_dir: str, unpack: bool = True, force: bool = False, mock: bool = False) -> str:
     """Download MNIST raw IDX files into data_dir/MNIST/raw."""
     target_dir = os.path.join(data_dir, "MNIST", "raw")
@@ -645,6 +694,76 @@ def download_camelyon17(
     return target_dir
 
 
+def download_fed_isic2019(
+    data_dir: str,
+    unpack: bool = True,
+    force: bool = False,
+    mock: bool = False,
+    to_arrayrecord: bool = False,
+    image_size: int = 224,
+    test_center: int = 5,
+    val_center: int = 4,
+) -> str:
+    """Download and extract Fed-ISIC-2019 dataset into data_dir/fed_isic2019."""
+    target_dir = os.path.join(data_dir, "fed_isic2019")
+    os.makedirs(target_dir, exist_ok=True)
+
+    has_ar = os.path.isfile(os.path.join(target_dir, "fed_isic2019_train.arrayrecord")) and os.path.isfile(
+        os.path.join(target_dir, "fed_isic2019_partition.npz")
+    )
+    p_train = os.path.join(target_dir, "train-00000-of-00001.parquet")
+    p_test = os.path.join(target_dir, "test-00000-of-00001.parquet")
+    has_parquet = os.path.isfile(p_train) and os.path.isfile(p_test)
+
+    if not force and not mock:
+        if to_arrayrecord and has_ar:
+            print(f"Fed-ISIC-2019 ArrayRecord files already exist in {target_dir}. Skipping download.")
+            return target_dir
+        elif not to_arrayrecord and has_parquet:
+            print(f"Fed-ISIC-2019 parquet files already exist in {target_dir}. Skipping download.")
+            return target_dir
+
+    if mock:
+        create_mock_fed_isic2019(target_dir)
+        if to_arrayrecord:
+            from scripts.convert_fed_isic2019_to_arrayrecord import convert_fed_isic2019
+
+            convert_fed_isic2019(
+                data_dir=target_dir,
+                output_dir=target_dir,
+                image_size=image_size,
+                test_center=test_center,
+                val_center=val_center,
+            )
+        return target_dir
+
+    print(f"Downloading Fed-ISIC-2019 from Hugging Face (flwrlabs/fed-isic2019) into {target_dir}...")
+    from scripts.convert_fed_isic2019_to_arrayrecord import (
+        FED_ISIC2019_HF_TEST_URL,
+        FED_ISIC2019_HF_TRAIN_URL,
+    )
+
+    ok_tr = _download_file(FED_ISIC2019_HF_TRAIN_URL, p_train)
+    ok_te = _download_file(FED_ISIC2019_HF_TEST_URL, p_test)
+
+    if not (ok_tr and ok_te):
+        print("Warning: Failed to download Fed-ISIC-2019 parquet shards. Falling back to synthetic mock dataset.")
+        create_mock_fed_isic2019(target_dir)
+
+    if to_arrayrecord:
+        from scripts.convert_fed_isic2019_to_arrayrecord import convert_fed_isic2019
+
+        convert_fed_isic2019(
+            data_dir=target_dir,
+            output_dir=target_dir,
+            image_size=image_size,
+            test_center=test_center,
+            val_center=val_center,
+        )
+
+    return target_dir
+
+
 def download_all(
     data_dir: str,
     unpack: bool = True,
@@ -654,8 +773,10 @@ def download_all(
     image_size: int = 64,
     test_domain: str = "cartoon",
     val_source: str = "target",
+    test_center: int = 5,
+    val_center: int = 4,
 ) -> dict[str, str]:
-    """Download and prepare all benchmark datasets (MNIST, PACS, VLCS, Waterbirds, Camelyon17)."""
+    """Download and prepare all benchmark datasets (MNIST, PACS, VLCS, Waterbirds, Camelyon17, Fed-ISIC-2019)."""
     results = {}
     print(f"Target data directory: {data_dir}\n")
 
@@ -673,6 +794,16 @@ def download_all(
     results["vlcs"] = download_vlcs(data_dir, unpack=unpack, force=force, mock=mock)
     results["waterbirds"] = download_waterbirds(data_dir, unpack=unpack, force=force, mock=mock)
     results["camelyon17"] = download_camelyon17(data_dir, unpack=unpack, force=force, mock=mock)
+    results["fed_isic2019"] = download_fed_isic2019(
+        data_dir,
+        unpack=unpack,
+        force=force,
+        mock=mock,
+        to_arrayrecord=to_arrayrecord,
+        image_size=224 if image_size == 64 else image_size,
+        test_center=test_center,
+        val_center=val_center,
+    )
 
     return results
 
@@ -692,7 +823,7 @@ def main():
         "--dataset",
         type=str,
         default="all",
-        choices=["all", "mnist", "pacs", "vlcs", "waterbirds", "camelyon17"],
+        choices=["all", "mnist", "pacs", "vlcs", "waterbirds", "camelyon17", "fed_isic2019"],
         help="Dataset to download, or 'all' for all benchmarks",
     )
     parser.add_argument(
@@ -713,13 +844,13 @@ def main():
     parser.add_argument(
         "--to-arrayrecord",
         action="store_true",
-        help="Convert dataset (e.g. PACS) into physically contiguous ArrayRecord format for H100 GPU",
+        help="Convert dataset (e.g. PACS, Fed-ISIC-2019) into physically contiguous ArrayRecord format for H100 GPU",
     )
     parser.add_argument(
         "--image-size",
         type=int,
         default=64,
-        help="Image resolution for ArrayRecord repacking (default: 64)",
+        help="Image resolution for ArrayRecord repacking (default: 64, for ISIC: 224)",
     )
     parser.add_argument(
         "--test-domain",
@@ -734,6 +865,18 @@ def main():
         default="target",
         choices=["target", "train"],
         help="Source of validation split ('target' held-out from test domain, 'train' from training clients)",
+    )
+    parser.add_argument(
+        "--test-center",
+        type=int,
+        default=5,
+        help="Held-out center for Fed-ISIC-2019 testing (default: 5)",
+    )
+    parser.add_argument(
+        "--val-center",
+        type=int,
+        default=4,
+        help="Held-out center for Fed-ISIC-2019 validation (default: 4)",
     )
 
     args = parser.parse_args()
@@ -763,6 +906,8 @@ def main():
             image_size=args.image_size,
             test_domain=args.test_domain,
             val_source=args.val_source,
+            test_center=args.test_center,
+            val_center=args.val_center,
         )
     elif args.dataset == "mnist":
         download_mnist(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
@@ -783,6 +928,17 @@ def main():
         download_waterbirds(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
     elif args.dataset == "camelyon17":
         download_camelyon17(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
+    elif args.dataset == "fed_isic2019":
+        download_fed_isic2019(
+            target_data_dir,
+            unpack=unpack,
+            force=args.force,
+            mock=args.mock,
+            to_arrayrecord=args.to_arrayrecord,
+            image_size=224 if args.image_size == 64 else args.image_size,
+            test_center=args.test_center,
+            val_center=args.val_center,
+        )
 
     print("\nDataset preparation finished successfully.")
 

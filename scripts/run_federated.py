@@ -15,7 +15,12 @@ from fedig.training.federated_runner import run_federated_training
 def main():
     parser = argparse.ArgumentParser(description="FedIG Standalone Federated Runner")
     parser.add_argument("--method", type=str, default="fedig", choices=["fedig", "fedavg", "fedsr", "fediir"])
-    parser.add_argument("--model", type=str, default="simple_cnn", choices=["simple_cnn", "resnet18"])
+    parser.add_argument(
+        "--model",
+        type=str,
+        default="simple_cnn",
+        choices=["simple_cnn", "resnet18", "efficientnet_b0", "efficientnet"],
+    )
     parser.add_argument(
         "--dataset",
         type=str,
@@ -27,6 +32,7 @@ def main():
             "vlcs",
             "waterbirds",
             "camelyon17",
+            "fed_isic2019",
             "synthetic",
         ],
     )
@@ -90,12 +96,21 @@ def main():
 
     image_shape, num_classes = get_dataset_metadata(args.dataset)
 
-    clients = 3 if (args.clients == 2 and args.dataset in ("camelyon17", "pacs")) else args.clients
-    test_domain = args.test_domain or ("cartoon" if args.dataset == "pacs" else None)
+    clients = (
+        4
+        if (args.clients == 2 and args.dataset == "fed_isic2019")
+        else (3 if (args.clients == 2 and args.dataset in ("camelyon17", "pacs")) else args.clients)
+    )
+    test_domain = args.test_domain or (
+        "5" if args.dataset == "fed_isic2019" else ("cartoon" if args.dataset == "pacs" else None)
+    )
+    model = args.model
+    if args.dataset == "fed_isic2019" and model == "simple_cnn":
+        model = "efficientnet_b0"
 
     config = ExperimentConfig(
         method=args.method,
-        model=args.model,
+        model=model,
         dataset=args.dataset,
         num_clients=clients,
         rounds=args.rounds,

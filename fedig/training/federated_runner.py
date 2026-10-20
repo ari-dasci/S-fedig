@@ -77,6 +77,7 @@ def run_federated_training(
 
     # 5. Method instantiation
     num_clients = getattr(train_loader, "num_clients", config.num_clients)
+    loss_type = getattr(config, "loss_type", "cross_entropy")
     if config.method == "fedig":
         method = FedIG(
             model=model,
@@ -90,6 +91,7 @@ def run_federated_training(
             use_projection=config.use_projection,
             optimizer=opt,
             compute_dtype=compute_dtype,
+            loss_type=loss_type,
         )
     elif config.method == "fedavg":
         method = FedAvg(
@@ -99,6 +101,7 @@ def run_federated_training(
             learning_rate=config.learning_rate,
             optimizer=opt,
             compute_dtype=compute_dtype,
+            loss_type=loss_type,
         )
     elif config.method == "fedsr":
         method = FedSR(
@@ -112,6 +115,7 @@ def run_federated_training(
             learning_rate=config.learning_rate,
             optimizer=opt,
             compute_dtype=compute_dtype,
+            loss_type=loss_type,
         )
     elif config.method == "fediir":
         method = FedIIR(
@@ -122,6 +126,7 @@ def run_federated_training(
             learning_rate=config.learning_rate,
             optimizer=opt,
             compute_dtype=compute_dtype,
+            loss_type=loss_type,
         )
     else:
         raise ValueError(f"Unknown federated method: {config.method}")
@@ -194,6 +199,7 @@ def run_federated_training(
                         groups=val_split.groups,
                         batch_size=config.eval_batch_size,
                         return_groups=True,
+                        loss_type=loss_type,
                     )
                 else:
                     val_loss, val_acc, val_wga, val_group_accs = 0.0, 0.0, None, {}
@@ -236,6 +242,7 @@ def run_federated_training(
                         groups=test_split.groups,
                         batch_size=config.eval_batch_size,
                         return_groups=True,
+                        loss_type=loss_type,
                     )
                     final_test_acc = test_acc
                     final_test_wga = test_wga if test_wga is not None else -1.0

@@ -12,7 +12,11 @@ import jax.numpy as jnp
 import optax
 from flax import nnx
 
-from fedig.methods.base import BaseFederatedMethod, cross_entropy_loss, preprocess_model_input
+from fedig.methods.base import (
+    BaseFederatedMethod,
+    compute_loss,
+    preprocess_model_input,
+)
 from fedig.models.fedsr_model import FedSRModel
 
 
@@ -93,6 +97,7 @@ class FedSR(BaseFederatedMethod):
         learning_rate: float = 0.01,
         optimizer: optax.GradientTransformation | None = None,
         compute_dtype: jnp.dtype = jnp.bfloat16,
+        loss_type: str = "cross_entropy",
     ):
         super().__init__(model, num_clients, learning_rate, optimizer, compute_dtype=compute_dtype)
         self.num_classes = num_classes
@@ -100,6 +105,7 @@ class FedSR(BaseFederatedMethod):
         self.l2r_coeff = l2r_coeff
         self.cmi_coeff = cmi_coeff
         self.stats_momentum = stats_momentum
+        self.loss_type = loss_type
 
         def client_loss_and_grad(params, x_c, y_c, rng_c, c_mus, c_log_vars):
             x_c_prep = preprocess_model_input(x_c, target_dtype=self.compute_dtype)
@@ -107,7 +113,7 @@ class FedSR(BaseFederatedMethod):
             def loss_fn(p):
                 m = nnx.merge(self.graphdef, p)
                 logits, mu, log_var, z = m(x_c_prep, rng=rng_c, return_embedding=True)
-                ce = cross_entropy_loss(logits, y_c, self.num_classes)
+                ce = compute_loss(logits, y_c, self.num_classes, loss_type=self.loss_type)
                 l2r = compute_l2r_loss(z)
                 cmi = compute_cmi_loss(mu, log_var, y_c, c_mus, c_log_vars)
                 total = ce + self.l2r_coeff * l2r + self.cmi_coeff * cmi

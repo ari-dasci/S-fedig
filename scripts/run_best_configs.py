@@ -72,7 +72,7 @@ def main():
         "--model",
         type=str,
         default="resnet18",
-        choices=["simple_cnn", "resnet18"],
+        choices=["simple_cnn", "resnet18", "efficientnet_b0", "efficientnet"],
         help="Backbone architecture",
     )
     parser.add_argument(
@@ -153,7 +153,12 @@ def main():
         n_clients = args.clients
         if d == "pacs" and n_clients < 3:
             n_clients = 3
-        test_domain = args.test_domain or ("cartoon" if d == "pacs" else None)
+        elif d == "fed_isic2019" and n_clients < 4:
+            n_clients = 4
+        test_domain = args.test_domain or ("5" if d == "fed_isic2019" else ("cartoon" if d == "pacs" else None))
+        model = args.model
+        if d == "fed_isic2019" and model in ("simple_cnn", "resnet18"):
+            model = "efficientnet_b0"
 
         d_best_configs = best_configs
         if not (args.config_file and os.path.isfile(args.config_file)):
@@ -170,7 +175,7 @@ def main():
             for s in seeds:
                 cfg_kwargs = {
                     "method": m,
-                    "model": args.model,
+                    "model": model,
                     "dataset": d,
                     "num_clients": n_clients,
                     "test_domain": test_domain,

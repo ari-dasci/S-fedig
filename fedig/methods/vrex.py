@@ -12,7 +12,10 @@ import jax.numpy as jnp
 import optax
 from flax import nnx
 
-from fedig.methods.base import cross_entropy_loss, preprocess_model_input
+from fedig.methods.base import (
+    compute_loss,
+    preprocess_model_input,
+)
 
 
 def compute_vrex_loss(
@@ -21,6 +24,7 @@ def compute_vrex_loss(
     num_classes: int,
     variance_weight: float = 1.0,
     ddof: int = 1,
+    loss_type: str = "cross_entropy",
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Compute V-REx objective from per-environment logits and labels.
 
@@ -30,6 +34,7 @@ def compute_vrex_loss(
         num_classes: number of output classes
         variance_weight: weight beta for environmental variance penalty
         ddof: delta degrees of freedom for variance penalty (default 1, ddof=1 per Krueger et al.)
+        loss_type: loss function ('cross_entropy' or 'focal')
 
     Returns:
         (vrex_objective, mean_risk, variance_risk)
@@ -37,12 +42,12 @@ def compute_vrex_loss(
     if isinstance(logits_per_env, jnp.ndarray) and logits_per_env.ndim == 3:
         # Vectorized across environments: (E, B, C)
         def env_loss(log_e, lab_e):
-            return cross_entropy_loss(log_e, lab_e, num_classes)
+            return compute_loss(log_e, lab_e, num_classes, loss_type=loss_type)
 
         env_losses = jax.vmap(env_loss)(logits_per_env, labels_per_env)
     else:
         env_losses = jnp.stack(
-            [cross_entropy_loss(lg, y, num_classes) for lg, y in zip(logits_per_env, labels_per_env)]
+            [compute_loss(lg, y, num_classes, loss_type=loss_type) for lg, y in zip(logits_per_env, labels_per_env)]
         )
 
     mean_risk = jnp.mean(env_losses)
@@ -66,6 +71,7 @@ class CentralizedVReX:
         ddof: int = 1,
         optimizer: optax.GradientTransformation | None = None,
         compute_dtype: jnp.dtype = jnp.bfloat16,
+        loss_type: str = "cross_entropy",
     ):
         self.num_classes = num_classes
         self.num_envs = num_envs
@@ -73,6 +79,7 @@ class CentralizedVReX:
         self.variance_weight = variance_weight
         self.ddof = ddof
         self.compute_dtype = compute_dtype
+        self.loss_type = loss_type
         self.optimizer = optimizer if optimizer is not None else optax.adam(learning_rate)
 
         self.graphdef, self.params = nnx.split(model, nnx.Param)
@@ -95,7 +102,7 @@ class CentralizedVReX:
                 logits = [m(x_e) for x_e in x_envs_prep]
 
             obj, mean_r, var_r = compute_vrex_loss(
-                logits, y_envs, self.num_classes, self.variance_weight, ddof=self.ddof
+                logits, y_envs, self.num_classes, self.variance_weight, ddof=self.ddof, loss_type=self.loss_type
             )
             return obj, (mean_r, var_r)
 

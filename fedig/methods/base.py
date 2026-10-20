@@ -9,12 +9,49 @@ import numpy as np
 import optax
 from flax import nnx
 
+ISIC2019_FLAMBY_ALPHA = jnp.array(
+    [5.5813, 2.0472, 7.0204, 26.1194, 9.5369, 101.0707, 92.5224, 38.3443],
+    dtype=jnp.float32,
+)
+
 
 def cross_entropy_loss(logits: jnp.ndarray, labels: jnp.ndarray, num_classes: int) -> jnp.ndarray:
     """Standard multi-class cross-entropy loss."""
     one_hot = jax.nn.one_hot(labels, num_classes)
     log_probs = jax.nn.log_softmax(logits)
     return -jnp.mean(jnp.sum(one_hot * log_probs, axis=-1))
+
+
+def weighted_focal_loss(
+    logits: jnp.ndarray,
+    labels: jnp.ndarray,
+    alpha: jnp.ndarray | None = None,
+    gamma: float = 2.0,
+) -> jnp.ndarray:
+    """Weighted Focal Loss as formulated in FLamby for ISIC-2019."""
+    if alpha is None:
+        alpha = ISIC2019_FLAMBY_ALPHA
+    one_hot = jax.nn.one_hot(labels, logits.shape[-1], dtype=logits.dtype)
+    log_probs = jax.nn.log_softmax(logits, axis=-1)
+    logpt = jnp.sum(log_probs * one_hot, axis=-1)
+    pt = jnp.exp(logpt)
+    at = alpha[labels]
+    loss = -at * ((1.0 - pt) ** gamma) * logpt
+    return jnp.mean(loss)
+
+
+def compute_loss(
+    logits: jnp.ndarray,
+    labels: jnp.ndarray,
+    num_classes: int,
+    loss_type: str = "cross_entropy",
+    alpha: jnp.ndarray | None = None,
+    gamma: float = 2.0,
+) -> jnp.ndarray:
+    """Unified loss dispatcher supporting cross-entropy and weighted focal loss."""
+    if loss_type in ("focal", "weighted_focal"):
+        return weighted_focal_loss(logits, labels, alpha=alpha, gamma=gamma)
+    return cross_entropy_loss(logits, labels, num_classes)
 
 
 def compute_accuracy(logits: jnp.ndarray, labels: jnp.ndarray) -> jnp.ndarray:
@@ -50,6 +87,7 @@ def evaluate_model(
     groups: np.ndarray | None = None,
     batch_size: int = 256,
     return_groups: bool = False,
+    loss_type: str = "cross_entropy",
 ) -> tuple[float, float] | tuple[float, float, float | None, dict[int, float]]:
     """Evaluate model on dataset (x, y) in minibatches to avoid OOM.
 
@@ -63,6 +101,7 @@ def evaluate_model(
         batch_size: Evaluation batch size.
         return_groups: If True, returns (loss, acc, wga, group_accs).
             If False, returns (loss, acc) for backward compatibility.
+        loss_type: Type of loss function ('cross_entropy' or 'focal').
     """
     n_samples = x.shape[0]
 
@@ -71,7 +110,7 @@ def evaluate_model(
         xb_prep = preprocess_model_input(xb, target_dtype=jnp.float32)
         mod = nnx.merge(graphdef, p)
         logits = mod(xb_prep)
-        loss = cross_entropy_loss(logits, yb, num_classes)
+        loss = compute_loss(logits, yb, num_classes, loss_type=loss_type)
         preds = jnp.argmax(logits, axis=-1)
         acc = jnp.mean(preds == yb)
         return loss, acc, preds

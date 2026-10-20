@@ -57,6 +57,9 @@ All datasets support automatic discovery, disk caching, and configurable paths v
 - **PACS**: 4 domains (`art_painting`, `cartoon`, `photo`, `sketch`), 7 classes. Downloaded directly from Hugging Face `flwrlabs/pacs`.
   - *High-Performance ArrayRecord Mode*: Automatically discovered if `pacs_train.arrayrecord` and `pacs_partition.npz` exist. Out-of-core zero-copy streaming via Grain and asynchronous `H100PrefetchIterator`.
   - *Image Directory Fallback*: Automatically reads legacy extracted folder structure `<domain>/<class>/*.jpg`.
+- **FED-ISIC2019**: 6 clinical centers (`0`, `1`, `2`, `3` for training clients; `4` for OOD validation; `5` for OOD test), 8 classes (`MEL`, `NV`, `BCC`, `AK`, `BKL`, `DF`, `VASC`, `SCC`). Downloaded from Hugging Face `flwrlabs/fed-isic2019`.
+  - *Architecture & Loss*: EfficientNet-B0 backbone with optional ImageNet pretraining, paired with FLamby's 8-class weighted focal loss ($\gamma=2.0$).
+  - *High-Performance ArrayRecord Mode*: Automatically discovered if `fed_isic2019_train.arrayrecord` and `fed_isic2019_partition.npz` exist.
 - **VLCS**: 4 domains (`Caltech101`, `LabelMe`, `SUN09`, `VOC2007`), 5 classes.
 - **Waterbirds**: Binary classification with spurious correlation background and Beta client skew.
 - **IRM Probabilistic Colored MNIST**: Binary digit classification with inverted environment coloring and 0.25 label noise.
@@ -67,6 +70,7 @@ All datasets support automatic discovery, disk caching, and configurable paths v
   ```bash
   uv run python scripts/convert_camelyon17_to_arrayrecord.py --data-dir <path_to_camelyon17>
   uv run python scripts/convert_pacs_to_arrayrecord.py --data-dir <path_to_pacs>
+  uv run python scripts/convert_fed_isic2019_to_arrayrecord.py --data-dir <path_to_fed_isic2019>
   ```
 - **H100 Hardware & Pipeline Profiler**:
   ```bash

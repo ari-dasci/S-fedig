@@ -37,6 +37,7 @@ from fedig.data.colored_mnist import (
     create_prob_colored_mnist,
     resolve_mnist_dir,
 )
+from fedig.data.fed_isic2019 import create_fed_isic2019_federated, resolve_fed_isic2019_dir
 from fedig.data.pacs import create_pacs_federated, resolve_pacs_dir
 from fedig.data.vlcs import create_vlcs_federated, resolve_vlcs_dir
 from fedig.data.waterbirds import create_waterbirds_federated, resolve_waterbirds_dir
@@ -147,6 +148,24 @@ def get_federated_data(
             num_threads=num_threads,
             prefetch_buffer_size=prefetch_buffer_size,
         )
+    elif dataset == "fed_isic2019":
+        test_center = int(config.test_domain) if config.test_domain is not None else 5
+        val_center = 4 if test_center != 4 else 5
+        img_size = config.image_shape[0]
+        return create_fed_isic2019_federated(
+            test_center=test_center,
+            val_center=val_center,
+            image_size=img_size,
+            batch_size=batch_size,
+            num_clients=config.num_clients,
+            data_dir=config.data_dir,
+            max_samples_per_center=config.samples_per_client,
+            max_samples_eval=getattr(config, "max_samples_eval", None),
+            seed=seed,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
+        )
     elif dataset == "synthetic":
         rng = np.random.default_rng(seed)
         K = config.num_clients
@@ -203,6 +222,7 @@ __all__ = [
     "VectorizedNormalize",
     "build_fl_dataloader",
     "create_camelyon17_federated",
+    "create_fed_isic2019_federated",
     "create_fl_dataloader",
     "create_irm_prob_colored_mnist",
     "create_pacs_federated",
@@ -212,6 +232,7 @@ __all__ = [
     "get_federated_data",
     "prefetch_to_device",
     "resolve_camelyon17_dir",
+    "resolve_fed_isic2019_dir",
     "resolve_mnist_dir",
     "resolve_pacs_dir",
     "resolve_vlcs_dir",

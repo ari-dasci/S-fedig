@@ -6,7 +6,7 @@
 #   ./scripts/download_datasets.sh [--data-dir DIR] [--dataset DATASET] [--mock]
 #
 # Datasets:
-#   all (default), mnist, pacs, vlcs, waterbirds, camelyon17
+#   all (default), mnist, pacs, vlcs, waterbirds, camelyon17, fed_isic2019
 # ==============================================================================
 
 set -euo pipefail
@@ -57,7 +57,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --help|-h)
-      echo "Usage: $0 [--data-dir DIR] [--dataset all|mnist|pacs|vlcs|waterbirds|camelyon17] [--mock] [--force] [--no-unpack] [--to-arrayrecord] [--image-size SIZE]"
+      echo "Usage: $0 [--data-dir DIR] [--dataset all|mnist|pacs|vlcs|waterbirds|camelyon17|fed_isic2019] [--mock] [--force] [--no-unpack] [--to-arrayrecord] [--image-size SIZE]"
       exit 0
       ;;
     *)

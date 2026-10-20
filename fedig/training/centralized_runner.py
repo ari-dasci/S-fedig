@@ -58,6 +58,7 @@ def run_centralized_training(
     else:
         opt = optax.adam(learning_rate=config.learning_rate)
 
+    loss_type = getattr(config, "loss_type", "cross_entropy")
     vrex = CentralizedVReX(
         model=model,
         num_classes=config.num_classes,
@@ -66,6 +67,7 @@ def run_centralized_training(
         variance_weight=config.variance_weight,
         optimizer=opt,
         compute_dtype=compute_dtype,
+        loss_type=loss_type,
     )
 
     params = vrex.params
@@ -127,6 +129,7 @@ def run_centralized_training(
                     groups=test_split.groups,
                     batch_size=config.eval_batch_size,
                     return_groups=True,
+                    loss_type=loss_type,
                 )
                 if has_val:
                     val_loss, val_acc, val_wga, val_group_accs = evaluate_model(
@@ -138,6 +141,7 @@ def run_centralized_training(
                         groups=val_split.groups,
                         batch_size=config.eval_batch_size,
                         return_groups=True,
+                        loss_type=loss_type,
                     )
                 else:
                     val_loss, val_acc, val_wga, val_group_accs = test_loss, test_acc, test_wga, test_group_accs

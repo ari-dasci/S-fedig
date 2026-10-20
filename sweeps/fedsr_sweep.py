@@ -50,7 +50,7 @@ def make_objective(
     """Create objective function for FedSR hyperparameter sweep."""
 
     def objective(trial: optuna.Trial) -> float:
-        if two_stage or dataset == "camelyon17":
+        if two_stage or dataset in ("camelyon17", "fed_isic2019"):
             optimizer = "adam"
             learning_rate = trial.suggest_float("learning_rate", 1e-5, 1e-2, log=True)
             l2r_coeff = trial.suggest_float("l2r_coeff", 1e-4, 1e-1, log=True)
@@ -187,7 +187,7 @@ def run_sweep(
     **kwargs,
 ) -> optuna.Study:
     """Run FedSR Optuna sweep with optional Two-Stage Racing."""
-    is_two_stage = (dataset == "camelyon17") if two_stage is None else two_stage
+    is_two_stage = (dataset in ("camelyon17", "fed_isic2019")) if two_stage is None else two_stage
     resolved_direction = direction if direction is not None else get_metric_direction(metric)
     study_name = build_study_name(
         "fedsr", dataset, clients, rounds, skew_mode=skew_mode, batch_size=batch_size, test_domain=test_domain
@@ -364,11 +364,18 @@ if __name__ == "__main__":
     clients = args.clients
     if args.dataset == "pacs" and clients == 2:
         clients = 3
-    test_domain = args.test_domain or ("cartoon" if args.dataset == "pacs" else None)
+    elif args.dataset == "fed_isic2019" and clients == 2:
+        clients = 4
+    test_domain = args.test_domain or (
+        "5" if args.dataset == "fed_isic2019" else ("cartoon" if args.dataset == "pacs" else None)
+    )
+    model = args.model
+    if args.dataset == "fed_isic2019" and model == "simple_cnn":
+        model = "efficientnet_b0"
 
     run_sweep(
         dataset=args.dataset,
-        model=args.model,
+        model=model,
         clients=clients,
         rounds=args.rounds,
         n_trials=args.n_trials,
