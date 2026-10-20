@@ -54,16 +54,19 @@ All datasets support automatic discovery, disk caching, and configurable paths v
 - **CAMELYON17-WILDS**: 5 hospital centers (0, 3, 4 for training clients; 1 for OOD validation; 2 for OOD test), 2 classes.
   - *High-Performance ArrayRecord Mode*: Automatically discovered if `camelyon17_train.arrayrecord` and `camelyon17_partition.npz` exist. Evaluates 15,000+ images/sec on H100.
   - *Parquet Streaming Mode*: Fallback on-the-fly streaming from Hugging Face Parquet shards using [`Camelyon17ParquetSource`](file:///home/mariogmarq/Documentos/fedig/fedig/data/camelyon17.py) with persistent thread pools and lazy arrays ([`LazyParquetArray`](file:///home/mariogmarq/Documentos/fedig/fedig/data/camelyon17.py)).
-- **PACS**: 4 domains (`art_painting`, `cartoon`, `photo`, `sketch`), 7 classes.
+- **PACS**: 4 domains (`art_painting`, `cartoon`, `photo`, `sketch`), 7 classes. Downloaded directly from Hugging Face `flwrlabs/pacs`.
+  - *High-Performance ArrayRecord Mode*: Automatically discovered if `pacs_train.arrayrecord` and `pacs_partition.npz` exist. Out-of-core zero-copy streaming via Grain and asynchronous `H100PrefetchIterator`.
+  - *Image Directory Fallback*: Automatically reads legacy extracted folder structure `<domain>/<class>/*.jpg`.
 - **VLCS**: 4 domains (`Caltech101`, `LabelMe`, `SUN09`, `VOC2007`), 5 classes.
 - **Waterbirds**: Binary classification with spurious correlation background and Beta client skew.
 - **IRM Probabilistic Colored MNIST**: Binary digit classification with inverted environment coloring and 0.25 label noise.
 
 ### Dataset Utilities & Scripts:
-- **Dataset Download**: `scripts/download_datasets.py` or `./scripts/download_datasets.sh` (supports `--mock` flag for offline tests).
+- **Dataset Download**: `scripts/download_datasets.py` or `./scripts/download_datasets.sh` (supports `--mock` flag for offline tests and `--to-arrayrecord` to automatically repack).
 - **Repack to Contiguous ArrayRecord**:
   ```bash
   uv run python scripts/convert_camelyon17_to_arrayrecord.py --data-dir <path_to_camelyon17>
+  uv run python scripts/convert_pacs_to_arrayrecord.py --data-dir <path_to_pacs>
   ```
 - **H100 Hardware & Pipeline Profiler**:
   ```bash

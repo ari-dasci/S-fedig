@@ -59,6 +59,19 @@ def main():
         help="Client correlation skew mode (unidirectional, bidirectional, extreme)",
     )
     parser.add_argument(
+        "--test-domain",
+        type=str,
+        default=None,
+        help="Held-out domain for testing (default: 'cartoon' for PACS)",
+    )
+    parser.add_argument(
+        "--val-source",
+        type=str,
+        default="target",
+        choices=["target", "train"],
+        help="Validation split source ('target' held out from test domain for sweeps/HPO, 'train' from training clients)",
+    )
+    parser.add_argument(
         "--precision",
         type=str,
         default="bfloat16",
@@ -145,10 +158,15 @@ def main():
 
     args = parser.parse_args()
 
+    clients = args.clients
+    if args.dataset == "pacs" and clients == 2:
+        clients = 3
+    test_domain = args.test_domain or ("cartoon" if args.dataset == "pacs" else None)
+
     sweep_common_args = {
         "dataset": args.dataset,
         "model": args.model,
-        "clients": args.clients,
+        "clients": clients,
         "n_trials": args.n_trials,
         "seed": args.seed,
         "data_dir": args.data_dir,
@@ -170,6 +188,8 @@ def main():
         "stage2_top_k": args.stage2_top_k,
         "output_config_file": args.output_config_file,
         "pruner": args.pruner,
+        "test_domain": test_domain,
+        "val_source": args.val_source,
     }
 
     if args.method == "fedig":

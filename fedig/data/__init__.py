@@ -82,16 +82,20 @@ def get_federated_data(
             prefetch_buffer_size=prefetch_buffer_size,
         )
     elif dataset == "pacs":
-        test_domain = config.test_domain or "sketch"
+        test_domain = config.test_domain or "cartoon"
         img_size = config.image_shape[0]
+        val_source = getattr(config, "val_source", "target")
         return create_pacs_federated(
             test_domain=test_domain,
             image_size=img_size,
             batch_size=batch_size,
             num_clients=config.num_clients,
             data_dir=config.data_dir,
+            max_samples_per_domain=config.samples_per_client,
+            max_samples_eval=getattr(config, "max_samples_eval", None),
             seed=seed,
             val_fraction=config.val_fraction,
+            val_source=val_source,
             worker_count=worker_count,
             num_threads=num_threads,
             prefetch_buffer_size=prefetch_buffer_size,

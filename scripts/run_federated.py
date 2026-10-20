@@ -31,6 +31,19 @@ def main():
         ],
     )
     parser.add_argument("--clients", type=int, default=2)
+    parser.add_argument(
+        "--test-domain",
+        type=str,
+        default=None,
+        help="Held-out domain for testing (default: 'cartoon' for PACS)",
+    )
+    parser.add_argument(
+        "--val-source",
+        type=str,
+        default="target",
+        choices=["target", "train"],
+        help="Validation split source ('target' held-out from test domain, 'train' from training clients)",
+    )
     parser.add_argument("--rounds", type=int, default=50)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--samples-per-client", type=int, default=None, help="Cap training samples per client")
@@ -77,7 +90,8 @@ def main():
 
     image_shape, num_classes = get_dataset_metadata(args.dataset)
 
-    clients = 3 if (args.clients == 2 and args.dataset == "camelyon17") else args.clients
+    clients = 3 if (args.clients == 2 and args.dataset in ("camelyon17", "pacs")) else args.clients
+    test_domain = args.test_domain or ("cartoon" if args.dataset == "pacs" else None)
 
     config = ExperimentConfig(
         method=args.method,
@@ -90,6 +104,8 @@ def main():
         eval_every=args.eval_every,
         seed=args.seed,
         data_dir=args.data_dir,
+        test_domain=test_domain,
+        val_source=args.val_source,
         skew_mode=args.skew_mode,
         optimizer=args.optimizer,
         learning_rate=args.lr,

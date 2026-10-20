@@ -43,7 +43,7 @@ WATERBIRDS_URL = "https://nlp.stanford.edu/data/dro/waterbird_complete95_forest2
 CAMELYON17_URL = "https://worksheets.codalab.org/rest/bundles/0xe45e15f39fb54e9d9e919556af67aabe/contents/blob/"
 
 PACS_URLS = [
-    "https://huggingface.co/datasets/PTeterwak/DomainBed_OOP/resolve/main/PACS.tar.gz",
+    "https://huggingface.co/datasets/flwrlabs/pacs/resolve/main/data/train-00000-of-00001.parquet",
 ]
 
 VLCS_URLS = [
@@ -341,20 +341,46 @@ def download_mnist(data_dir: str, unpack: bool = True, force: bool = False, mock
     return target_dir
 
 
-def download_pacs(data_dir: str, unpack: bool = True, force: bool = False, mock: bool = False) -> str:
+def download_pacs(
+    data_dir: str,
+    unpack: bool = True,
+    force: bool = False,
+    mock: bool = False,
+    to_arrayrecord: bool = False,
+    image_size: int = 64,
+    test_domain: str = "cartoon",
+    val_source: str = "target",
+) -> str:
     """Download and extract PACS dataset into data_dir/PACS."""
     target_dir = os.path.join(data_dir, "PACS")
     os.makedirs(target_dir, exist_ok=True)
 
     domains = ["art_painting", "cartoon", "photo", "sketch"]
     has_domains = all(os.path.isdir(os.path.join(target_dir, d)) for d in domains)
+    has_ar = os.path.isfile(os.path.join(target_dir, "pacs_train.arrayrecord")) and os.path.isfile(
+        os.path.join(target_dir, "pacs_partition.npz")
+    )
 
-    if has_domains and not force and not mock:
-        print(f"PACS dataset already exists in {target_dir}. Skipping download.")
-        return target_dir
+    if not force and not mock:
+        if to_arrayrecord and has_ar:
+            print(f"PACS ArrayRecord files already exist in {target_dir}. Skipping download.")
+            return target_dir
+        elif not to_arrayrecord and has_domains:
+            print(f"PACS dataset already exists in {target_dir}. Skipping download.")
+            return target_dir
 
     if mock:
         create_mock_pacs(target_dir)
+        if to_arrayrecord:
+            from scripts.convert_pacs_to_arrayrecord import convert_pacs
+
+            convert_pacs(
+                data_dir=target_dir,
+                output_dir=target_dir,
+                image_size=image_size,
+                test_domain=test_domain,
+                val_source=val_source,
+            )
         return target_dir
 
     download_success = False
@@ -362,7 +388,12 @@ def download_pacs(data_dir: str, unpack: bool = True, force: bool = False, mock:
 
     for url in PACS_URLS:
         print(f"Trying PACS source: {url}...")
-        archive_name = "PACS.tar.gz" if url.endswith(".tar.gz") else "pacs.zip"
+        if url.endswith(".parquet"):
+            archive_name = "pacs.parquet"
+        elif url.endswith(".tar.gz") or url.endswith(".tar"):
+            archive_name = "PACS.tar.gz"
+        else:
+            archive_name = "pacs.zip"
         archive_path = os.path.join(target_dir, archive_name)
         if _download_file(url, archive_path):
             download_success = True
@@ -372,12 +403,47 @@ def download_pacs(data_dir: str, unpack: bool = True, force: bool = False, mock:
     if not download_success:
         print("Warning: All PACS download sources failed. Falling back to synthetic mock dataset.")
         create_mock_pacs(target_dir)
+        if to_arrayrecord:
+            from scripts.convert_pacs_to_arrayrecord import convert_pacs
+
+            convert_pacs(
+                data_dir=target_dir,
+                output_dir=target_dir,
+                image_size=image_size,
+                test_domain=test_domain,
+                val_source=val_source,
+            )
         return target_dir
 
     if unpack and downloaded_archive and os.path.isfile(downloaded_archive):
         print(f"Extracting {downloaded_archive} into {target_dir}...")
         try:
-            if downloaded_archive.endswith(".tar.gz") or downloaded_archive.endswith(".tar"):
+            if downloaded_archive.endswith(".parquet"):
+                import pyarrow.parquet as pq
+
+                table = pq.read_table(downloaded_archive)
+                domains_col = table["domain"].to_pylist()
+                labels_col = table["label"].to_pylist()
+                images_col = table["image"].to_pylist()
+                classes = [
+                    "dog",
+                    "elephant",
+                    "giraffe",
+                    "guitar",
+                    "horse",
+                    "house",
+                    "person",
+                ]
+                for i, (d, lbl, img_dict) in enumerate(zip(domains_col, labels_col, images_col)):
+                    cls_name = classes[lbl]
+                    out_dir = os.path.join(target_dir, d, cls_name)
+                    os.makedirs(out_dir, exist_ok=True)
+                    fname = img_dict.get("path") or f"pic_{i:05d}.jpg"
+                    out_path = os.path.join(out_dir, fname)
+                    if not os.path.exists(out_path):
+                        with open(out_path, "wb") as f_out:
+                            f_out.write(img_dict["bytes"])
+            elif downloaded_archive.endswith(".tar.gz") or downloaded_archive.endswith(".tar"):
                 with tarfile.open(downloaded_archive, "r:*") as tar:
                     tar.extractall(path=target_dir)
             elif downloaded_archive.endswith(".zip"):
@@ -398,6 +464,17 @@ def download_pacs(data_dir: str, unpack: bool = True, force: bool = False, mock:
         except Exception as e:
             print(f"Warning: Extraction encountered error: {e}. Falling back to mock dataset.")
             create_mock_pacs(target_dir)
+
+    if to_arrayrecord:
+        from scripts.convert_pacs_to_arrayrecord import convert_pacs
+
+        convert_pacs(
+            data_dir=target_dir,
+            output_dir=target_dir,
+            image_size=image_size,
+            test_domain=test_domain,
+            val_source=val_source,
+        )
 
     print(f"PACS ready at: {target_dir}")
     return target_dir
@@ -573,13 +650,26 @@ def download_all(
     unpack: bool = True,
     force: bool = False,
     mock: bool = False,
+    to_arrayrecord: bool = False,
+    image_size: int = 64,
+    test_domain: str = "cartoon",
+    val_source: str = "target",
 ) -> dict[str, str]:
     """Download and prepare all benchmark datasets (MNIST, PACS, VLCS, Waterbirds, Camelyon17)."""
     results = {}
     print(f"Target data directory: {data_dir}\n")
 
     results["mnist"] = download_mnist(data_dir, unpack=unpack, force=force, mock=mock)
-    results["pacs"] = download_pacs(data_dir, unpack=unpack, force=force, mock=mock)
+    results["pacs"] = download_pacs(
+        data_dir,
+        unpack=unpack,
+        force=force,
+        mock=mock,
+        to_arrayrecord=to_arrayrecord,
+        image_size=image_size,
+        test_domain=test_domain,
+        val_source=val_source,
+    )
     results["vlcs"] = download_vlcs(data_dir, unpack=unpack, force=force, mock=mock)
     results["waterbirds"] = download_waterbirds(data_dir, unpack=unpack, force=force, mock=mock)
     results["camelyon17"] = download_camelyon17(data_dir, unpack=unpack, force=force, mock=mock)
@@ -620,6 +710,31 @@ def main():
         action="store_true",
         help="Generate small synthetic mock datasets on disk for offline testing/CI without downloading",
     )
+    parser.add_argument(
+        "--to-arrayrecord",
+        action="store_true",
+        help="Convert dataset (e.g. PACS) into physically contiguous ArrayRecord format for H100 GPU",
+    )
+    parser.add_argument(
+        "--image-size",
+        type=int,
+        default=64,
+        help="Image resolution for ArrayRecord repacking (default: 64)",
+    )
+    parser.add_argument(
+        "--test-domain",
+        type=str,
+        default="cartoon",
+        choices=["art_painting", "cartoon", "photo", "sketch"],
+        help="Held-out domain for PACS (default: cartoon)",
+    )
+    parser.add_argument(
+        "--val-source",
+        type=str,
+        default="target",
+        choices=["target", "train"],
+        help="Source of validation split ('target' held-out from test domain, 'train' from training clients)",
+    )
 
     args = parser.parse_args()
     target_data_dir = os.path.abspath(os.path.expanduser(args.data_dir or get_default_data_dir()))
@@ -628,21 +743,40 @@ def main():
     print("=" * 60)
     print(" FedIG Benchmark Dataset Downloader")
     print("=" * 60)
-    print(f"Destination: {target_data_dir}")
-    print(f"Target:      {args.dataset}")
-    print(f"Unpack:      {unpack}")
-    print(f"Force:       {args.force}")
-    print(f"Mock mode:   {args.mock}")
+    print(f"Destination:     {target_data_dir}")
+    print(f"Target:          {args.dataset}")
+    print(f"Unpack:          {unpack}")
+    print(f"Force:           {args.force}")
+    print(f"Mock mode:       {args.mock}")
+    print(f"To ArrayRecord:  {args.to_arrayrecord}")
     print("=" * 60)
 
     os.makedirs(target_data_dir, exist_ok=True)
 
     if args.dataset == "all":
-        download_all(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
+        download_all(
+            target_data_dir,
+            unpack=unpack,
+            force=args.force,
+            mock=args.mock,
+            to_arrayrecord=args.to_arrayrecord,
+            image_size=args.image_size,
+            test_domain=args.test_domain,
+            val_source=args.val_source,
+        )
     elif args.dataset == "mnist":
         download_mnist(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
     elif args.dataset == "pacs":
-        download_pacs(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
+        download_pacs(
+            target_data_dir,
+            unpack=unpack,
+            force=args.force,
+            mock=args.mock,
+            to_arrayrecord=args.to_arrayrecord,
+            image_size=args.image_size,
+            test_domain=args.test_domain,
+            val_source=args.val_source,
+        )
     elif args.dataset == "vlcs":
         download_vlcs(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
     elif args.dataset == "waterbirds":

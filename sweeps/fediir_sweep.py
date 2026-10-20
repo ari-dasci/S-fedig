@@ -43,6 +43,8 @@ def make_objective(
     max_samples_eval: int | None = None,
     metric: str = "val_loss_ema",
     two_stage: bool = False,
+    test_domain: str | None = None,
+    val_source: str = "target",
     **kwargs,
 ) -> Callable[[optuna.Trial], float]:
     """Create objective function for FedIIR hyperparameter sweep."""
@@ -58,6 +60,8 @@ def make_objective(
             gamma = trial.suggest_float("gamma", 0.1, 10.0, log=True)
 
         group_suffix = f"-{skew_mode}" if skew_mode != "unidirectional" else ""
+        if test_domain:
+            group_suffix += f"-{test_domain}"
         config = ExperimentConfig(
             method="fediir",
             model=model,  # type: ignore
@@ -76,6 +80,8 @@ def make_objective(
             data_threads=data_threads,
             data_prefetch=data_prefetch,
             max_samples_eval=max_samples_eval,
+            test_domain=test_domain,
+            val_source=val_source,  # type: ignore
             optimizer=optimizer,
             learning_rate=learning_rate,
             gamma=gamma,
@@ -170,12 +176,16 @@ def run_sweep(
     stage2_top_k: int = 5,
     output_config_file: str | None = None,
     pruner: str = "nop",
+    test_domain: str | None = None,
+    val_source: str = "target",
     **kwargs,
 ) -> optuna.Study:
     """Run FedIIR Optuna sweep with optional Two-Stage Racing."""
     is_two_stage = (dataset == "camelyon17") if two_stage is None else two_stage
     resolved_direction = direction if direction is not None else get_metric_direction(metric)
-    study_name = build_study_name("fediir", dataset, clients, rounds, skew_mode=skew_mode, batch_size=batch_size)
+    study_name = build_study_name(
+        "fediir", dataset, clients, rounds, skew_mode=skew_mode, batch_size=batch_size, test_domain=test_domain
+    )
     d = 2 if is_two_stage else 3
 
     if is_two_stage:
@@ -218,6 +228,8 @@ def run_sweep(
         max_samples_eval=max_samples_eval,
         metric=metric,
         two_stage=is_two_stage,
+        test_domain=test_domain,
+        val_source=val_source,
         **kwargs,
     )
     study.optimize(objective, n_trials=effective_trials)
@@ -228,6 +240,8 @@ def run_sweep(
 
         def make_cfg(params: dict[str, Any], s: int) -> ExperimentConfig:
             group_suffix = f"-{skew_mode}" if skew_mode != "unidirectional" else ""
+            if test_domain:
+                group_suffix += f"-{test_domain}"
             cfg_kwargs = {
                 "method": "fediir",
                 "model": model,
@@ -246,6 +260,8 @@ def run_sweep(
                 "data_threads": data_threads,
                 "data_prefetch": data_prefetch,
                 "max_samples_eval": max_samples_eval,
+                "test_domain": test_domain,
+                "val_source": val_source,
                 "no_log": no_log,
                 "wandb_group": f"fediir-stage2-{dataset}{group_suffix}",
                 "wandb_name": f"stage2_seed_{s}",
@@ -319,13 +335,31 @@ if __name__ == "__main__":
         choices=["nop", "median", "hyperband"],
         help="Stage 1 pruner type: 'nop' (default, disables aggressive pruning), 'median', 'hyperband'",
     )
+    parser.add_argument(
+        "--test-domain",
+        type=str,
+        default=None,
+        help="Held-out domain for testing (default: 'cartoon' for PACS)",
+    )
+    parser.add_argument(
+        "--val-source",
+        type=str,
+        default="target",
+        choices=["target", "train"],
+        help="Validation split source ('target' held out from test domain for sweeps/HPO, 'train' from training clients)",
+    )
     parser.add_argument("--no-log", action="store_true")
     args = parser.parse_args()
+
+    clients = args.clients
+    if args.dataset == "pacs" and clients == 2:
+        clients = 3
+    test_domain = args.test_domain or ("cartoon" if args.dataset == "pacs" else None)
 
     run_sweep(
         dataset=args.dataset,
         model=args.model,
-        clients=args.clients,
+        clients=clients,
         rounds=args.rounds,
         n_trials=args.n_trials,
         data_dir=args.data_dir,
@@ -342,4 +376,6 @@ if __name__ == "__main__":
         stage2_top_k=args.stage2_top_k,
         output_config_file=args.output_config_file,
         pruner=args.pruner,
+        test_domain=test_domain,
+        val_source=args.val_source,
     )

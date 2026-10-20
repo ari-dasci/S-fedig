@@ -48,8 +48,16 @@ while [[ $# -gt 0 ]]; do
       EXTRA_ARGS+=("--no-unpack")
       shift
       ;;
+    --to-arrayrecord)
+      EXTRA_ARGS+=("--to-arrayrecord")
+      shift
+      ;;
+    --image-size)
+      EXTRA_ARGS+=("--image-size" "$2")
+      shift 2
+      ;;
     --help|-h)
-      echo "Usage: $0 [--data-dir DIR] [--dataset all|mnist|pacs|vlcs|waterbirds|camelyon17] [--mock] [--force] [--no-unpack]"
+      echo "Usage: $0 [--data-dir DIR] [--dataset all|mnist|pacs|vlcs|waterbirds|camelyon17] [--mock] [--force] [--no-unpack] [--to-arrayrecord] [--image-size SIZE]"
       exit 0
       ;;
     *)

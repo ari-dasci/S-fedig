@@ -109,6 +109,19 @@ def main():
         choices=["unidirectional", "bidirectional", "extreme"],
         help="Client correlation skew mode for Waterbirds (unidirectional, bidirectional, extreme)",
     )
+    parser.add_argument(
+        "--test-domain",
+        type=str,
+        default=None,
+        help="Held-out domain for testing (default: 'cartoon' for PACS)",
+    )
+    parser.add_argument(
+        "--val-source",
+        type=str,
+        default="target",
+        choices=["target", "train"],
+        help="Validation split source ('target' held out from test domain, 'train' from training clients)",
+    )
     parser.add_argument("--data-dir", type=str, default=None, help="Root dataset storage directory")
     parser.add_argument("--wandb-project", type=str, default="fedig-best-configs", help="W&B project name")
     parser.add_argument("--no-log", action="store_true", help="Disable W&B logging")
@@ -137,8 +150,21 @@ def main():
     summary_records = []
 
     for d in datasets:
+        n_clients = args.clients
+        if d == "pacs" and n_clients < 3:
+            n_clients = 3
+        test_domain = args.test_domain or ("cartoon" if d == "pacs" else None)
+
+        d_best_configs = best_configs
+        if not (args.config_file and os.path.isfile(args.config_file)):
+            auto_cfg_file = f"configs/best_{d}.json"
+            if os.path.isfile(auto_cfg_file):
+                print(f"Loading custom configs for {d} from {auto_cfg_file}")
+                with open(auto_cfg_file, "r") as f:
+                    d_best_configs = json.load(f)
+
         for m in methods:
-            m_params = best_configs.get(m, {})
+            m_params = d_best_configs.get(m, {})
             print(f"\n>>> Running evaluation: method={m}, dataset={d} across seeds {seeds}...")
 
             for s in seeds:
@@ -146,7 +172,9 @@ def main():
                     "method": m,
                     "model": args.model,
                     "dataset": d,
-                    "num_clients": args.clients,
+                    "num_clients": n_clients,
+                    "test_domain": test_domain,
+                    "val_source": args.val_source,
                     "rounds": args.rounds,
                     "batch_size": args.batch_size,
                     "eval_batch_size": args.eval_batch_size,

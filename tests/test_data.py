@@ -360,12 +360,62 @@ def test_download_datasets_cli_simulation(tmp_path, monkeypatch):
     main()
     assert os.path.isdir(os.path.join(out_dir, "PACS"))
 
+    # Simulate CLI for pacs with --to-arrayrecord
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "download_datasets.py",
+            "--data-dir",
+            out_dir,
+            "--dataset",
+            "pacs",
+            "--mock",
+            "--to-arrayrecord",
+            "--force",
+        ],
+    )
+    main()
+    assert os.path.isfile(os.path.join(out_dir, "PACS", "pacs_train.arrayrecord"))
+    assert os.path.isfile(os.path.join(out_dir, "PACS", "pacs_partition.npz"))
+
     # Simulate CLI for camelyon17
     monkeypatch.setattr(
         sys, "argv", ["download_datasets.py", "--data-dir", out_dir, "--dataset", "camelyon17", "--mock"]
     )
     main()
     assert os.path.isfile(os.path.join(out_dir, "camelyon17_v1.0", "metadata.csv"))
+
+
+def test_convert_pacs_to_arrayrecord_cli(tmp_path, monkeypatch):
+    """Verify convert_pacs_to_arrayrecord CLI entry point repacks dataset."""
+    import sys
+
+    from scripts.convert_pacs_to_arrayrecord import main
+    from scripts.download_datasets import create_mock_pacs
+
+    pacs_dir = tmp_path / "pacs_cli"
+    pacs_dir.mkdir()
+    create_mock_pacs(str(pacs_dir))
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "convert_pacs_to_arrayrecord.py",
+            "--data-dir",
+            str(pacs_dir),
+            "--image-size",
+            "32",
+            "--test-domain",
+            "sketch",
+        ],
+    )
+    main()
+    assert (pacs_dir / "pacs_train.arrayrecord").is_file()
+    assert (pacs_dir / "pacs_partition.npz").is_file()
+    assert (pacs_dir / "pacs_val.arrayrecord").is_file()
+    assert (pacs_dir / "pacs_test.arrayrecord").is_file()
 
 
 def test_vectorized_client_data_loader_replacement_and_edge_cases():

@@ -67,9 +67,12 @@ def build_study_name(
     rounds: int,
     skew_mode: str = "unidirectional",
     batch_size: int = 64,
+    test_domain: str | None = None,
 ) -> str:
     """Standardized Optuna study naming convention."""
     base = f"{method_name}-sweep-{dataset}"
+    if test_domain:
+        base = f"{base}-domain-{test_domain}"
     if skew_mode and skew_mode != "unidirectional":
         base = f"{base}-{skew_mode}"
     base = f"{base}-c{clients}-r{rounds}"

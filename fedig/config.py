@@ -39,8 +39,9 @@ class ExperimentConfig:
         "camelyon17",
         "synthetic",
     ] = "irm_prob_colored_mnist"
-    test_domain: str | None = None  # e.g. "sketch" for PACS, "VOC2007" for VLCS, "2" for Camelyon17
-    num_clients: int = 2
+    test_domain: str | None = None  # e.g. "cartoon" for PACS, "VOC2007" for VLCS, "2" for Camelyon17
+    val_source: Literal["target", "train"] = "target"
+    num_clients: int | None = None
     batch_size: int = 64
     eval_batch_size: int = 256
     num_classes: int = 2
@@ -52,6 +53,13 @@ class ExperimentConfig:
             self.num_classes = default_classes
         if self.image_shape == (28, 28, 3) and default_shape != (28, 28, 3):
             self.image_shape = default_shape
+        if self.num_clients is None:
+            if self.dataset in ("pacs", "camelyon17"):
+                self.num_clients = 3
+            else:
+                self.num_clients = 2
+        if self.dataset == "pacs" and self.test_domain is None:
+            self.test_domain = "cartoon"
 
     # Federated / Training Loop
     rounds: int = 100

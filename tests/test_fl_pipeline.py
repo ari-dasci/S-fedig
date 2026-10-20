@@ -325,3 +325,82 @@ def test_camelyon17_arrayrecord_discovery_and_loading(tmp_path):
     assert len(val_split.x) == 10
     assert len(test_split.x) == 10
     assert val_split.x.shape == (10, 96, 96, 3)
+
+
+def test_pacs_arrayrecord_conversion_and_loading(tmp_path):
+    """Verify that convert_pacs creates valid ArrayRecord files and create_pacs_federated loads them."""
+    from fedig.data.pacs import create_pacs_federated
+    from scripts.convert_pacs_to_arrayrecord import convert_pacs
+    from scripts.download_datasets import create_mock_pacs
+
+    pacs_raw_dir = tmp_path / "pacs_raw"
+    pacs_raw_dir.mkdir()
+    create_mock_pacs(str(pacs_raw_dir))
+
+    ar_out_dir = tmp_path / "pacs_ar"
+    ar_out_dir.mkdir()
+
+    convert_pacs(
+        data_dir=str(pacs_raw_dir),
+        output_dir=str(ar_out_dir),
+        image_size=32,
+        test_domain="sketch",
+        val_fraction=0.2,
+        seed=42,
+    )
+
+    assert (ar_out_dir / "pacs_train.arrayrecord").is_file()
+    assert (ar_out_dir / "pacs_partition.npz").is_file()
+    assert (ar_out_dir / "pacs_val.arrayrecord").is_file()
+    assert (ar_out_dir / "pacs_test.arrayrecord").is_file()
+
+    loader, val_split, test_split = create_pacs_federated(
+        test_domain="sketch",
+        image_size=32,
+        batch_size=4,
+        data_dir=str(ar_out_dir),
+        seed=42,
+        worker_count=0,
+    )
+
+    assert loader is not None
+    assert loader.num_clients == 3
+
+    # Test grain iterator
+    batch = next(iter(loader))
+    assert batch["x"].shape == (3, 4, 32, 32, 3)
+    assert batch["x"].dtype == np.uint8
+    assert batch["y"].shape == (3, 4)
+
+    # Test sample_batch method
+    fb = loader.sample_batch()
+    assert fb.x.shape == (3, 4, 32, 32, 3)
+    assert fb.x.dtype == np.uint8
+
+    assert len(val_split.x) > 0
+    assert len(test_split.x) > 0
+    assert val_split.x.shape[1:] == (32, 32, 3)
+    assert test_split.x.shape[1:] == (32, 32, 3)
+    loader.close()
+
+
+def test_download_pacs_to_arrayrecord_mock(tmp_path):
+    """Verify download_pacs with to_arrayrecord=True repacks mock PACS."""
+    from fedig.data.pacs import create_pacs_federated
+    from scripts.download_datasets import download_pacs
+
+    pacs_dir = download_pacs(str(tmp_path), mock=True, to_arrayrecord=True, image_size=32)
+    assert os.path.isdir(pacs_dir)
+    assert os.path.isfile(os.path.join(pacs_dir, "pacs_train.arrayrecord"))
+    assert os.path.isfile(os.path.join(pacs_dir, "pacs_partition.npz"))
+
+    loader, val_split, test_split = create_pacs_federated(
+        data_dir=pacs_dir,
+        image_size=32,
+        batch_size=2,
+        worker_count=0,
+    )
+    assert loader.num_clients == 3
+    b = loader.sample_batch()
+    assert b.x.shape == (3, 2, 32, 32, 3)
+    loader.close()
