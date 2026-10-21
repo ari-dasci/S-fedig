@@ -222,9 +222,7 @@ def main():
 
         model = args.model
         if model is None:
-            if d == "fed_isic2019":
-                model = "efficientnet_b0"
-            elif d in ("pacs", "vlcs"):
+            if d in ("fed_isic2019", "pacs", "vlcs"):
                 model = "resnet18"
             else:
                 model = "simple_cnn"

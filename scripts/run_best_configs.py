@@ -157,8 +157,8 @@ def main():
             n_clients = 4
         test_domain = args.test_domain or ("5" if d == "fed_isic2019" else ("cartoon" if d == "pacs" else None))
         model = args.model
-        if d == "fed_isic2019" and model in ("simple_cnn", "resnet18"):
-            model = "efficientnet_b0"
+        if d in ("fed_isic2019", "pacs", "vlcs") and model == "simple_cnn":
+            model = "resnet18"
 
         d_best_configs = best_configs
         if not (args.config_file and os.path.isfile(args.config_file)):

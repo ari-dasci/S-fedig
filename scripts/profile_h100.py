@@ -456,8 +456,8 @@ def main():
     if args.dataset == "fed_isic2019" and clients == 3:
         clients = 4
     model = args.model
-    if args.dataset == "fed_isic2019" and model == "simple_cnn":
-        model = "efficientnet_b0"
+    if args.dataset in ("fed_isic2019", "pacs", "vlcs") and model == "simple_cnn":
+        model = "resnet18"
 
     run_profiling(
         method=args.method,

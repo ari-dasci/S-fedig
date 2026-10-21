@@ -179,9 +179,7 @@ def main():
         "5" if args.dataset == "fed_isic2019" else ("cartoon" if args.dataset == "pacs" else None)
     )
     model = args.model
-    if args.dataset == "fed_isic2019" and model == "simple_cnn":
-        model = "efficientnet_b0"
-    elif args.dataset in ("pacs", "vlcs") and model == "simple_cnn":
+    if args.dataset in ("fed_isic2019", "pacs", "vlcs") and model == "simple_cnn":
         model = "resnet18"
 
     sweep_common_args = {

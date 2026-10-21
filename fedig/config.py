@@ -70,13 +70,11 @@ class ExperimentConfig:
                 self.num_clients = 2
         if self.dataset == "pacs" and self.test_domain is None:
             self.test_domain = "cartoon"
-        if self.dataset in ("pacs", "vlcs") and self.model == "simple_cnn":
+        if self.dataset in ("pacs", "vlcs", "fed_isic2019") and self.model == "simple_cnn":
             self.model = "resnet18"
         if self.dataset == "fed_isic2019":
             if self.test_domain is None:
                 self.test_domain = "5"
-            if self.model == "simple_cnn":
-                self.model = "efficientnet_b0"
             if self.loss_type == "cross_entropy":
                 self.loss_type = "focal"
             if self.model_selection_metric == "val_acc":
