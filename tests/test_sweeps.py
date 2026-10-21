@@ -211,6 +211,20 @@ def test_camelyon_pruner_and_sampler():
     assert sampler._multivariate is True
 
 
+def test_tpe_sampler_isic_and_pacs():
+    """Verify get_tpe_sampler configures multivariate, constant_liar, group, and 10 startup trials."""
+    import optuna
+
+    from sweeps.common import get_tpe_sampler
+
+    sampler = get_tpe_sampler(d=4, seed=42)
+    assert isinstance(sampler, optuna.samplers.TPESampler)
+    assert sampler._n_startup_trials == 10
+    assert sampler._multivariate is True
+    assert sampler._group is True
+    assert sampler._constant_liar is True
+
+
 def test_stage2_verification_ranking(tmp_path):
     """Verify Stage 2 racing prevents seed-hacking by ranking candidates with mu + 0.5*sigma."""
     import optuna

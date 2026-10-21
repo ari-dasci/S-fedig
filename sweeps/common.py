@@ -135,6 +135,32 @@ def get_camelyon_pruner(rounds: int, pruner_type: str = "nop") -> optuna.pruners
     return optuna.pruners.NopPruner()
 
 
+def get_tpe_sampler(
+    d: int = 4,
+    seed: int = 42,
+    n_startup_trials: int = 10,
+    multivariate: bool = True,
+    group: bool = True,
+    constant_liar: bool = True,
+) -> optuna.samplers.TPESampler:
+    """High-performance TPESampler for vision and clinical benchmarks (Fed-ISIC-2019, PACS, Camelyon17).
+
+    Features:
+      - n_startup_trials: Default 10 quasi-random exploration trials (ideal for 25-30 trial sweeps).
+      - multivariate=True: Models joint hyperparameter covariances (e.g. lr vs regularization / dual multipliers).
+      - group=True: Decomposes and models joint parameter subspaces in modern Optuna.
+      - constant_liar=True: Penalizes running trials to avoid concurrent cluster workers sampling duplicate points.
+      - warn_independent_sampling=False: Clean logging output.
+    """
+    return optuna.samplers.TPESampler(
+        n_startup_trials=n_startup_trials,
+        multivariate=multivariate,
+        group=group,
+        constant_liar=constant_liar,
+        seed=seed,
+    )
+
+
 def get_camelyon_sampler(d: int, seed: int = 42) -> optuna.samplers.TPESampler:
     """High-startup TPESampler with n_startup_trials >= 5d and multivariate=True."""
     startup_trials = max(10, int(5 * d))

@@ -18,6 +18,7 @@ from sweeps.common import (
     get_camelyon_pruner,
     get_camelyon_sampler,
     get_metric_direction,
+    get_tpe_sampler,
     run_stage2_verification,
     update_best_config_file,
 )
@@ -199,7 +200,10 @@ def run_sweep(
 
     if is_two_stage:
         active_pruner = get_camelyon_pruner(rounds=rounds, pruner_type=pruner)
-        sampler = get_camelyon_sampler(d=d, seed=seed)
+        if dataset in ("fed_isic2019", "pacs"):
+            sampler = get_tpe_sampler(d=d, seed=seed, n_startup_trials=10)
+        else:
+            sampler = get_camelyon_sampler(d=d, seed=seed)
         effective_trials = n_trials if n_trials is not None else int(9 * d)
     else:
         active_pruner = optuna.pruners.HyperbandPruner(
@@ -207,7 +211,10 @@ def run_sweep(
             max_resource=rounds,
             reduction_factor=3,
         )
-        sampler = None
+        if dataset in ("fed_isic2019", "pacs"):
+            sampler = get_tpe_sampler(d=d, seed=seed, n_startup_trials=10)
+        else:
+            sampler = None
         effective_trials = n_trials if n_trials is not None else 20
 
     study = create_study_with_retry(
