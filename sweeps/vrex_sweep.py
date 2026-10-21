@@ -389,6 +389,16 @@ if __name__ == "__main__":
     if args.dataset in ("fed_isic2019", "pacs", "vlcs") and model == "simple_cnn":
         model = "resnet18"
 
+    batch_size = args.batch_size
+    if args.dataset == "fed_isic2019" and batch_size == 64:
+        batch_size = 16
+    elif args.dataset == "pacs" and batch_size == 64:
+        batch_size = 32
+
+    eval_batch_size = args.eval_batch_size
+    if args.dataset in ("fed_isic2019", "pacs") and eval_batch_size == 256:
+        eval_batch_size = 64
+
     run_sweep(
         dataset=args.dataset,
         model=model,
@@ -399,8 +409,8 @@ if __name__ == "__main__":
         skew_mode=args.skew_mode,
         storage=args.storage,
         no_log=args.no_log,
-        batch_size=args.batch_size,
-        eval_batch_size=args.eval_batch_size,
+        batch_size=batch_size,
+        eval_batch_size=eval_batch_size,
         eval_every=args.eval_every,
         metric=args.metric,
         direction=args.direction,

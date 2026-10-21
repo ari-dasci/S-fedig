@@ -227,6 +227,16 @@ def main():
             else:
                 model = "simple_cnn"
 
+        batch_size = args.batch_size
+        if d == "fed_isic2019" and batch_size == 64:
+            batch_size = 16
+        elif d == "pacs" and batch_size == 64:
+            batch_size = 32
+
+        eval_batch_size = args.eval_batch_size
+        if d in ("fed_isic2019", "pacs") and eval_batch_size == 256:
+            eval_batch_size = 64
+
         for m in methods:
             if m not in SWEEP_DISPATCH:
                 print(f"Warning: Unknown method '{m}', skipping.")
@@ -246,8 +256,8 @@ def main():
                     "skew_mode": args.skew_mode,
                     "storage": args.storage,
                     "no_log": args.no_log,
-                    "batch_size": args.batch_size,
-                    "eval_batch_size": args.eval_batch_size,
+                    "batch_size": batch_size,
+                    "eval_batch_size": eval_batch_size,
                     "eval_every": args.eval_every,
                     "precision": args.precision,
                     "data_workers": args.data_workers,

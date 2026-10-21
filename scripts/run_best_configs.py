@@ -160,6 +160,16 @@ def main():
         if d in ("fed_isic2019", "pacs", "vlcs") and model == "simple_cnn":
             model = "resnet18"
 
+        batch_size = args.batch_size
+        if d == "fed_isic2019" and batch_size == 64:
+            batch_size = 16
+        elif d == "pacs" and batch_size == 64:
+            batch_size = 32
+
+        eval_batch_size = args.eval_batch_size
+        if d in ("fed_isic2019", "pacs") and eval_batch_size == 256:
+            eval_batch_size = 64
+
         d_best_configs = best_configs
         if not (args.config_file and os.path.isfile(args.config_file)):
             auto_cfg_file = f"configs/best_{d}.json"
@@ -181,8 +191,8 @@ def main():
                     "test_domain": test_domain,
                     "val_source": args.val_source,
                     "rounds": args.rounds,
-                    "batch_size": args.batch_size,
-                    "eval_batch_size": args.eval_batch_size,
+                    "batch_size": batch_size,
+                    "eval_batch_size": eval_batch_size,
                     "eval_every": args.eval_every,
                     "precision": args.precision,
                     "data_workers": args.data_workers,

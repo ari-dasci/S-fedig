@@ -182,10 +182,15 @@ class ResNet18Backbone(nnx.Module):
         x = nnx.relu(self.norm1(self.conv1(x)))
         if self.stem_type == "7x7":
             x = nnx.max_pool(x, window_shape=(3, 3), strides=(2, 2), padding=((1, 1), (1, 1)))
-        x = self.layer1(x)
-        x = self.layer2(x)
-        x = self.layer3(x)
-        x = self.layer4(x)
+
+        def _run_stage(layer: nnx.Module, inp: jnp.ndarray) -> jnp.ndarray:
+            return layer(inp)
+
+        _stage_fn = nnx.remat(_run_stage)
+        x = _stage_fn(self.layer1, x)
+        x = _stage_fn(self.layer2, x)
+        x = _stage_fn(self.layer3, x)
+        x = _stage_fn(self.layer4, x)
         # Global Average Pooling -> (B, 512)
         emb = jnp.mean(x, axis=(1, 2))
         return emb

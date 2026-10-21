@@ -68,8 +68,13 @@ class ExperimentConfig:
                 self.num_clients = 3
             else:
                 self.num_clients = 2
-        if self.dataset == "pacs" and self.test_domain is None:
-            self.test_domain = "cartoon"
+        if self.dataset == "pacs":
+            if self.test_domain is None:
+                self.test_domain = "cartoon"
+            if self.batch_size == 64:
+                self.batch_size = 32
+            if self.eval_batch_size == 256:
+                self.eval_batch_size = 64
         if self.dataset in ("pacs", "vlcs", "fed_isic2019") and self.model == "simple_cnn":
             self.model = "resnet18"
         if self.dataset == "fed_isic2019":
@@ -79,6 +84,10 @@ class ExperimentConfig:
                 self.loss_type = "focal"
             if self.model_selection_metric == "val_acc":
                 self.model_selection_metric = "val_loss_ema"
+            if self.batch_size == 64:
+                self.batch_size = 16
+            if self.eval_batch_size == 256:
+                self.eval_batch_size = 64
         if self.dataset in ("irm_prob_colored_mnist", "prob_colored_mnist", "synthetic"):
             self.normalize_imagenet = False
 
