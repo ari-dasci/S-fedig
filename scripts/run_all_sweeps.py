@@ -18,6 +18,7 @@ ALL_DATASETS = [
     "vlcs",
     "waterbirds",
     "camelyon17",
+    "fed_isic2019",
     "irm_prob_colored_mnist",
 ]
 
@@ -55,9 +56,22 @@ def main():
     parser.add_argument(
         "--model",
         type=str,
-        default="simple_cnn",
-        choices=["simple_cnn", "resnet18"],
-        help="Backbone model",
+        default=None,
+        choices=["simple_cnn", "resnet18", "efficientnet_b0", "efficientnet"],
+        help="Backbone model (default: auto-selected by dataset)",
+    )
+    parser.add_argument(
+        "--test-domain",
+        type=str,
+        default=None,
+        help="Held-out domain/center for testing (default: 'cartoon' for PACS, '5' for fed_isic2019)",
+    )
+    parser.add_argument(
+        "--val-source",
+        type=str,
+        default="target",
+        choices=["target", "train"],
+        help="Validation split source ('target' held out from test domain for sweeps/HPO, 'train' from training clients)",
     )
     parser.add_argument("--clients", type=int, default=3, help="Number of federated clients")
     parser.add_argument("--rounds", type=int, default=50, help="Rounds / epochs per trial")
@@ -187,6 +201,28 @@ def main():
     print("============================================================")
 
     for d in datasets:
+        n_clients = args.clients
+        if d == "pacs" and n_clients < 3:
+            n_clients = 3
+        elif d == "fed_isic2019" and n_clients < 4:
+            n_clients = 4
+
+        test_domain = args.test_domain
+        if test_domain is None:
+            if d == "pacs":
+                test_domain = "cartoon"
+            elif d == "fed_isic2019":
+                test_domain = "5"
+
+        model = args.model
+        if model is None:
+            if d == "fed_isic2019":
+                model = "efficientnet_b0"
+            elif d in ("pacs", "vlcs"):
+                model = "resnet18"
+            else:
+                model = "simple_cnn"
+
         for m in methods:
             if m not in SWEEP_DISPATCH:
                 print(f"Warning: Unknown method '{m}', skipping.")
@@ -198,8 +234,8 @@ def main():
                 out_cfg = args.output_config_file or f"configs/best_{d}.json"
                 sweep_kwargs = {
                     "dataset": d,
-                    "model": args.model,
-                    "clients": args.clients,
+                    "model": model,
+                    "clients": n_clients,
                     "n_trials": args.n_trials,
                     "seed": args.seed,
                     "data_dir": args.data_dir,
@@ -221,6 +257,8 @@ def main():
                     "stage2_top_k": args.stage2_top_k,
                     "output_config_file": out_cfg,
                     "pruner": args.pruner,
+                    "test_domain": test_domain,
+                    "val_source": args.val_source,
                 }
                 if m == "vrex":
                     sweep_kwargs["epochs"] = args.rounds

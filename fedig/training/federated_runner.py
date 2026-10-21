@@ -1,5 +1,6 @@
 """Synchronized federated training runner in JAX / Flax NNX."""
 
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -40,6 +41,14 @@ def run_federated_training(
     rng = jax.random.PRNGKey(config.seed)
     model_rng, round_rng = jax.random.split(rng)
     device = get_default_accelerator_device()
+    dev_str = str(device) if device is not None else "unknown"
+    is_gpu = "gpu" in dev_str.lower() or "cuda" in dev_str.lower()
+    if not is_gpu:
+        print(
+            f"[fedig WARNING] JAX is executing on CPU ({dev_str}), NOT on a GPU accelerator! GPU utilization in nvidia-smi will be 0%."
+        )
+    else:
+        print(f"[fedig] Target Accelerator: {dev_str}")
 
     # 2. Data loading
     train_loader, val_split, test_split = get_federated_data(config)
@@ -66,6 +75,7 @@ def run_federated_training(
         z_dim=config.z_dim,
         dtype=compute_dtype,
         param_dtype=jnp.float32,
+        pretrained=getattr(config, "pretrained", False),
         rngs=nnx.Rngs(params=int(model_rng[0])),
     )
 
@@ -163,6 +173,10 @@ def run_federated_training(
 
     try:
         for r in range(1, config.rounds + 1):
+            if r == 1:
+                print(
+                    f"[fedig] Round 1: Compiling vectorized federated XLA kernel on {dev_str} (GPU usage in nvidia-smi will show 0% during compilation)..."
+                )
             round_rng, step_rng = jax.random.split(round_rng)
             try:
                 batch = next(train_iter)
@@ -173,9 +187,16 @@ def run_federated_training(
             bx = batch["x"] if isinstance(batch, dict) else batch.x
             by = batch["y"] if isinstance(batch, dict) else batch.y
 
+            t_step0 = time.perf_counter()
             params, opt_state, method_state, round_metrics = step_round_jit(
                 params, opt_state, method_state, bx, by, step_rng
             )
+            # Ensure completion for timing round 1
+            if r == 1:
+                step_dur = time.perf_counter() - t_step0
+                print(
+                    f"[fedig] Round 1 compilation & execution complete ({step_dur:.2f}s). Entering steady-state execution."
+                )
 
             # Logging train round metrics
             log_payload = {f"{config.method}/Train/{k}": v for k, v in round_metrics.items()}

@@ -761,6 +761,16 @@ def download_fed_isic2019(
             val_center=val_center,
         )
 
+    # Pre-download EfficientNet-B0 ImageNet weights while internet is available
+    weights_dir = os.environ.get("FEDIG_MODELS_DIR") or os.path.expanduser("~/.cache/fedig/models")
+    os.makedirs(weights_dir, exist_ok=True)
+    weights_path = os.path.join(weights_dir, "efficientnet_b0.safetensors")
+    if not os.path.isfile(weights_path) and not mock:
+        from fedig.models.efficientnet import EFFICIENTNET_B0_SAFETENSORS_URL
+
+        print(f"Pre-downloading EfficientNet-B0 ImageNet pretrained weights into {weights_path}...")
+        _download_file(EFFICIENTNET_B0_SAFETENSORS_URL, weights_path)
+
     return target_dir
 
 

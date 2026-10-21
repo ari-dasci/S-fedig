@@ -278,22 +278,32 @@ def load_pretrained_efficientnet_weights(
 
     Args:
         backbone: EfficientNetB0Backbone instance.
-        cache_dir: Directory to cache weights (default: ~/.cache/fedig/models).
+        cache_dir: Directory to cache weights (default: FEDIG_MODELS_DIR or ~/.cache/fedig/models).
 
     Returns:
         True if weights were loaded successfully, False on fallback.
     """
-    resolved_dir = cache_dir or os.path.expanduser("~/.cache/fedig/models")
+    resolved_dir = cache_dir or os.environ.get("FEDIG_MODELS_DIR") or os.path.expanduser("~/.cache/fedig/models")
     os.makedirs(resolved_dir, exist_ok=True)
     weights_path = os.path.join(resolved_dir, "efficientnet_b0.safetensors")
 
     if not os.path.isfile(weights_path):
         print(f"Downloading EfficientNet-B0 pretrained weights from {EFFICIENTNET_B0_SAFETENSORS_URL} ...")
         try:
-            urllib.request.urlretrieve(EFFICIENTNET_B0_SAFETENSORS_URL, weights_path)
+            req = urllib.request.Request(
+                EFFICIENTNET_B0_SAFETENSORS_URL,
+                headers={"User-Agent": "fedig/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=15) as response, open(weights_path, "wb") as out_f:
+                out_f.write(response.read())
             print(f"Saved pretrained weights to {weights_path}")
         except Exception as e:
             print(f"Warning: Failed to download pretrained EfficientNet-B0 weights ({e}). Initializing from scratch.")
+            if os.path.exists(weights_path):
+                try:
+                    os.remove(weights_path)
+                except OSError:
+                    pass
             return False
 
     try:
