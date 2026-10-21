@@ -335,6 +335,16 @@ def run_federated_training(
                     }
                     eval_callback(r, eval_metrics)
 
+                # Periodic progress output to console
+                train_loss_val = round_metrics.get("loss_mean", round_metrics.get("loss", float("nan")))
+                print(
+                    f"[{config.method}] Round {r:3d}/{config.rounds:3d} | "
+                    f"Train Loss: {float(train_loss_val):.4f} | "
+                    f"Val Loss: {float(val_loss):.4f} | "
+                    f"Val Acc: {val_acc * 100:.2f}% | "
+                    f"Best Val Acc: {best_val_acc * 100:.2f}%"
+                )
+
             if logger is not None:
                 logger.log(log_payload, step=r)
     finally:

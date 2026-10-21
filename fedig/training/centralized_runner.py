@@ -233,6 +233,16 @@ def run_centralized_training(
                     }
                     eval_callback(ep, eval_metrics)
 
+                # Periodic progress output to console
+                train_loss_val = step_metrics.get("loss_mean", step_metrics.get("loss_vrex", float("nan")))
+                print(
+                    f"[vrex] Epoch {ep:3d}/{config.epochs:3d} | "
+                    f"Train Loss: {float(train_loss_val):.4f} | "
+                    f"Val Loss: {float(val_loss):.4f} | "
+                    f"Val Acc: {val_acc * 100:.2f}% | "
+                    f"Best Val Acc: {best_val_acc * 100:.2f}%"
+                )
+
             if logger is not None:
                 logger.log(log_payload, step=ep)
     finally:

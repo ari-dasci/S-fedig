@@ -388,6 +388,8 @@ if __name__ == "__main__":
     model = args.model
     if args.dataset == "fed_isic2019" and model == "simple_cnn":
         model = "efficientnet_b0"
+    elif args.dataset in ("pacs", "vlcs") and model == "simple_cnn":
+        model = "resnet18"
 
     run_sweep(
         dataset=args.dataset,

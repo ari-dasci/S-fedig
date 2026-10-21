@@ -69,6 +69,8 @@ class ExperimentConfig:
                 self.num_clients = 2
         if self.dataset == "pacs" and self.test_domain is None:
             self.test_domain = "cartoon"
+        if self.dataset in ("pacs", "vlcs") and self.model == "simple_cnn":
+            self.model = "resnet18"
         if self.dataset == "fed_isic2019":
             if self.test_domain is None:
                 self.test_domain = "5"
