@@ -72,6 +72,8 @@ class CentralizedVReX:
         optimizer: optax.GradientTransformation | None = None,
         compute_dtype: jnp.dtype = jnp.bfloat16,
         loss_type: str = "cross_entropy",
+        normalize_mean: jnp.ndarray | None = None,
+        normalize_std: jnp.ndarray | None = None,
     ):
         self.num_classes = num_classes
         self.num_envs = num_envs
@@ -80,6 +82,8 @@ class CentralizedVReX:
         self.ddof = ddof
         self.compute_dtype = compute_dtype
         self.loss_type = loss_type
+        self.normalize_mean = normalize_mean
+        self.normalize_std = normalize_std
         self.optimizer = optimizer if optimizer is not None else optax.adam(learning_rate)
 
         self.graphdef, self.params = nnx.split(model, nnx.Param)
@@ -88,7 +92,12 @@ class CentralizedVReX:
         def loss_and_metrics_fn(params, x_envs, y_envs):
             m = nnx.merge(self.graphdef, params)
             if isinstance(x_envs, jnp.ndarray):
-                x_envs_prep = preprocess_model_input(x_envs, target_dtype=self.compute_dtype)
+                x_envs_prep = preprocess_model_input(
+                    x_envs,
+                    target_dtype=self.compute_dtype,
+                    mean=self.normalize_mean,
+                    std=self.normalize_std,
+                )
                 if x_envs_prep.ndim == 5:
                     # Shape (E, B, H, W, C) -> forward per environment
                     def fwd_env(x_e):
@@ -98,7 +107,15 @@ class CentralizedVReX:
                 else:
                     logits = m(x_envs_prep)
             else:
-                x_envs_prep = [preprocess_model_input(x_e, target_dtype=self.compute_dtype) for x_e in x_envs]
+                x_envs_prep = [
+                    preprocess_model_input(
+                        x_e,
+                        target_dtype=self.compute_dtype,
+                        mean=self.normalize_mean,
+                        std=self.normalize_std,
+                    )
+                    for x_e in x_envs
+                ]
                 logits = [m(x_e) for x_e in x_envs_prep]
 
             obj, mean_r, var_r = compute_vrex_loss(

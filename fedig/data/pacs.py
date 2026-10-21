@@ -102,7 +102,7 @@ def resolve_pacs_dir(custom_path: str | None = None) -> str | None:
 
 def _load_domain_images(
     domain_path: str,
-    image_size: int = 64,
+    image_size: int = 224,
     max_samples: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Load and preprocess images from a PACS domain folder."""
@@ -128,8 +128,7 @@ def _load_domain_images(
             try:
                 with Image.open(fpath) as img:
                     img_rgb = img.convert("RGB").resize((image_size, image_size))
-                    arr = np.asarray(img_rgb, dtype=np.float32) / 255.0
-                    arr = (arr - IMAGENET_MEAN) / IMAGENET_STD
+                    arr = np.asarray(img_rgb, dtype=np.uint8)
                     images.append(arr)
                     labels.append(class_idx)
             except Exception:
@@ -140,13 +139,13 @@ def _load_domain_images(
             break
 
     if len(images) == 0:
-        return np.zeros((0, image_size, image_size, 3), dtype=np.float32), np.zeros((0,), dtype=np.int32)
-    return np.asarray(images, dtype=np.float32), np.asarray(labels, dtype=np.int32)
+        return np.zeros((0, image_size, image_size, 3), dtype=np.uint8), np.zeros((0,), dtype=np.int32)
+    return np.asarray(images, dtype=np.uint8), np.asarray(labels, dtype=np.int32)
 
 
 def create_pacs_federated(
     test_domain: str = "cartoon",
-    image_size: int = 64,
+    image_size: int = 224,
     batch_size: int = 64,
     num_clients: int | None = None,
     data_dir: str | None = None,

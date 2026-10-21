@@ -135,7 +135,7 @@ def _process_image_to_uint8(img_bytes: bytes, target_size: int) -> np.ndarray:
 def convert_pacs(
     data_dir: str | None = None,
     output_dir: str | None = None,
-    image_size: int = 64,
+    image_size: int = 224,
     test_domain: str = "cartoon",
     val_fraction: float = 0.2,
     val_source: str = "target",
@@ -439,8 +439,8 @@ def main() -> None:
     parser.add_argument(
         "--image-size",
         type=int,
-        default=64,
-        help="Spatial resolution for images (default: 64).",
+        default=224,
+        help="Spatial resolution for images (default: 224).",
     )
     parser.add_argument(
         "--test-domain",

@@ -13,7 +13,7 @@ from fedig.config import ExperimentConfig
 from fedig.data import get_federated_data
 from fedig.data.loader import H100PrefetchIterator, get_default_accelerator_device
 from fedig.logging import WandbLogger
-from fedig.methods.base import evaluate_model
+from fedig.methods.base import IMAGENET_MEAN, IMAGENET_STD, evaluate_model
 from fedig.methods.fedavg import FedAvg
 from fedig.methods.fedig import FedIG
 from fedig.methods.fediir import FedIIR
@@ -88,6 +88,14 @@ def run_federated_training(
     # 5. Method instantiation
     num_clients = getattr(train_loader, "num_clients", config.num_clients)
     loss_type = getattr(config, "loss_type", "cross_entropy")
+    normalize_mean, normalize_std = None, None
+    if getattr(config, "normalize_imagenet", False) and (
+        config.dataset in ("pacs", "vlcs", "fed_isic2019", "camelyon17")
+        or config.model in ("resnet18", "efficientnet_b0")
+    ):
+        normalize_mean = IMAGENET_MEAN
+        normalize_std = IMAGENET_STD
+
     if config.method == "fedig":
         method = FedIG(
             model=model,
@@ -102,6 +110,8 @@ def run_federated_training(
             optimizer=opt,
             compute_dtype=compute_dtype,
             loss_type=loss_type,
+            normalize_mean=normalize_mean,
+            normalize_std=normalize_std,
         )
     elif config.method == "fedavg":
         method = FedAvg(
@@ -112,6 +122,8 @@ def run_federated_training(
             optimizer=opt,
             compute_dtype=compute_dtype,
             loss_type=loss_type,
+            normalize_mean=normalize_mean,
+            normalize_std=normalize_std,
         )
     elif config.method == "fedsr":
         method = FedSR(
@@ -126,6 +138,8 @@ def run_federated_training(
             optimizer=opt,
             compute_dtype=compute_dtype,
             loss_type=loss_type,
+            normalize_mean=normalize_mean,
+            normalize_std=normalize_std,
         )
     elif config.method == "fediir":
         method = FedIIR(
@@ -137,6 +151,8 @@ def run_federated_training(
             optimizer=opt,
             compute_dtype=compute_dtype,
             loss_type=loss_type,
+            normalize_mean=normalize_mean,
+            normalize_std=normalize_std,
         )
     else:
         raise ValueError(f"Unknown federated method: {config.method}")
@@ -221,6 +237,8 @@ def run_federated_training(
                         batch_size=config.eval_batch_size,
                         return_groups=True,
                         loss_type=loss_type,
+                        normalize_mean=normalize_mean,
+                        normalize_std=normalize_std,
                     )
                 else:
                     val_loss, val_acc, val_wga, val_group_accs = 0.0, 0.0, None, {}
@@ -264,6 +282,8 @@ def run_federated_training(
                         batch_size=config.eval_batch_size,
                         return_groups=True,
                         loss_type=loss_type,
+                        normalize_mean=normalize_mean,
+                        normalize_std=normalize_std,
                     )
                     final_test_acc = test_acc
                     final_test_wga = test_wga if test_wga is not None else -1.0

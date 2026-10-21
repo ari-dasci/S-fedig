@@ -45,8 +45,18 @@ class FedIG(BaseFederatedMethod):
         optimizer: optax.GradientTransformation | None = None,
         compute_dtype: jnp.dtype = jnp.bfloat16,
         loss_type: str = "cross_entropy",
+        normalize_mean: jnp.ndarray | None = None,
+        normalize_std: jnp.ndarray | None = None,
     ):
-        super().__init__(model, num_clients, learning_rate, optimizer, compute_dtype=compute_dtype)
+        super().__init__(
+            model,
+            num_clients,
+            learning_rate,
+            optimizer,
+            compute_dtype=compute_dtype,
+            normalize_mean=normalize_mean,
+            normalize_std=normalize_std,
+        )
         self.num_classes = num_classes
         self.mu = mu
         self.lambda_min = lambda_min
@@ -56,7 +66,12 @@ class FedIG(BaseFederatedMethod):
         self.loss_type = loss_type
 
         def client_loss_and_grad(params, x_c, y_c):
-            x_c_prep = preprocess_model_input(x_c, target_dtype=self.compute_dtype)
+            x_c_prep = preprocess_model_input(
+                x_c,
+                target_dtype=self.compute_dtype,
+                mean=self.normalize_mean,
+                std=self.normalize_std,
+            )
 
             def loss_fn(p):
                 m = nnx.merge(self.graphdef, p)

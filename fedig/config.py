@@ -9,7 +9,7 @@ def get_dataset_metadata(dataset: str) -> tuple[tuple[int, int, int], int]:
     if dataset in ("irm_prob_colored_mnist", "prob_colored_mnist"):
         return (28, 28, 3), 2
     elif dataset == "pacs":
-        return (64, 64, 3), 7
+        return (224, 224, 3), 7
     elif dataset == "vlcs":
         return (64, 64, 3), 5
     elif dataset == "waterbirds":
@@ -53,6 +53,7 @@ class ExperimentConfig:
     eval_batch_size: int = 256
     num_classes: int = 2
     image_shape: tuple[int, int, int] = (28, 28, 3)
+    normalize_imagenet: bool = True
 
     def __post_init__(self) -> None:
         default_shape, default_classes = get_dataset_metadata(self.dataset)
@@ -80,6 +81,8 @@ class ExperimentConfig:
                 self.loss_type = "focal"
             if self.model_selection_metric == "val_acc":
                 self.model_selection_metric = "val_loss_ema"
+        if self.dataset in ("irm_prob_colored_mnist", "prob_colored_mnist", "synthetic"):
+            self.normalize_imagenet = False
 
     # Federated / Training Loop
     rounds: int = 100

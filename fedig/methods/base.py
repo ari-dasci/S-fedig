@@ -14,6 +14,9 @@ ISIC2019_FLAMBY_ALPHA = jnp.array(
     dtype=jnp.float32,
 )
 
+IMAGENET_MEAN = jnp.array([0.485, 0.456, 0.406], dtype=jnp.float32)
+IMAGENET_STD = jnp.array([0.229, 0.224, 0.225], dtype=jnp.float32)
+
 
 def cross_entropy_loss(
     logits: jnp.ndarray,
@@ -85,18 +88,31 @@ def preprocess_model_input(
             x = x - mean.astype(target_dtype)
         if std is not None:
             x = x / std.astype(target_dtype)
-    elif jnp.issubdtype(x.dtype, jnp.floating) and x.dtype != target_dtype:
-        x = x.astype(target_dtype)
+    elif jnp.issubdtype(x.dtype, jnp.floating):
+        if x.dtype != target_dtype:
+            x = x.astype(target_dtype)
+        if mean is not None:
+            x = x - mean.astype(target_dtype)
+        if std is not None:
+            x = x / std.astype(target_dtype)
     return x
 
 
-_EVAL_STEP_CACHE: dict[tuple[int, int, str], Any] = {}
+_EVAL_STEP_CACHE: dict[tuple[Any, ...], Any] = {}
 
 
-def _get_eval_step(graphdef: nnx.GraphDef, num_classes: int, loss_type: str) -> Any:
-    key = (id(graphdef), num_classes, loss_type)
+def _get_eval_step(
+    graphdef: nnx.GraphDef,
+    num_classes: int,
+    loss_type: str,
+    mean_tuple: tuple[float, ...] | None = None,
+    std_tuple: tuple[float, ...] | None = None,
+) -> Any:
+    key = (id(graphdef), num_classes, loss_type, mean_tuple, std_tuple)
     step_fn = _EVAL_STEP_CACHE.get(key)
     if step_fn is None:
+        mean_arr = jnp.array(mean_tuple, dtype=jnp.float32) if mean_tuple is not None else None
+        std_arr = jnp.array(std_tuple, dtype=jnp.float32) if std_tuple is not None else None
 
         @jax.jit
         def _step(
@@ -105,7 +121,7 @@ def _get_eval_step(graphdef: nnx.GraphDef, num_classes: int, loss_type: str) -> 
             yb: jax.Array,
             mask: jax.Array,
         ) -> tuple[jax.Array, jax.Array, jax.Array]:
-            xb_prep = preprocess_model_input(xb, target_dtype=jnp.float32)
+            xb_prep = preprocess_model_input(xb, target_dtype=jnp.float32, mean=mean_arr, std=std_arr)
             mod = nnx.merge(graphdef, p)
             logits = mod(xb_prep)
             per_sample_loss = compute_loss(logits, yb, num_classes, loss_type=loss_type, reduction="none")
@@ -129,6 +145,8 @@ def evaluate_model(
     batch_size: int = 256,
     return_groups: bool = False,
     loss_type: str = "cross_entropy",
+    normalize_mean: jnp.ndarray | None = None,
+    normalize_std: jnp.ndarray | None = None,
 ) -> tuple[float, float] | tuple[float, float, float | None, dict[int, float]]:
     """Evaluate model on dataset (x, y) with static batch padding to eliminate dynamic-shape recompilations.
 
@@ -143,6 +161,8 @@ def evaluate_model(
         return_groups: If True, returns (loss, acc, wga, group_accs).
             If False, returns (loss, acc) for backward compatibility.
         loss_type: Type of loss function ('cross_entropy' or 'focal').
+        normalize_mean: Optional channel means for normalization.
+        normalize_std: Optional channel stds for normalization.
     """
     n_samples = int(x.shape[0])
     if n_samples == 0:
@@ -150,7 +170,9 @@ def evaluate_model(
             return 0.0, 0.0
         return 0.0, 0.0, None, {}
 
-    eval_step = _get_eval_step(graphdef, num_classes, loss_type)
+    mean_tup = tuple(float(v) for v in np.asarray(normalize_mean).flatten()) if normalize_mean is not None else None
+    std_tup = tuple(float(v) for v in np.asarray(normalize_std).flatten()) if normalize_std is not None else None
+    eval_step = _get_eval_step(graphdef, num_classes, loss_type, mean_tuple=mean_tup, std_tuple=std_tup)
 
     total_loss = 0.0
     total_acc = 0.0
@@ -224,10 +246,14 @@ class BaseFederatedMethod(ABC):
         learning_rate: float = 0.01,
         optimizer: optax.GradientTransformation | None = None,
         compute_dtype: jnp.dtype = jnp.bfloat16,
+        normalize_mean: jnp.ndarray | None = None,
+        normalize_std: jnp.ndarray | None = None,
     ):
         self.num_clients = num_clients
         self.learning_rate = learning_rate
         self.compute_dtype = compute_dtype
+        self.normalize_mean = normalize_mean
+        self.normalize_std = normalize_std
         self.optimizer = optimizer if optimizer is not None else optax.adam(learning_rate)
 
         # Split model into graph definition and parameter PyTree

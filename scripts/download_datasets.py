@@ -396,7 +396,7 @@ def download_pacs(
     force: bool = False,
     mock: bool = False,
     to_arrayrecord: bool = False,
-    image_size: int = 64,
+    image_size: int = 224,
     test_domain: str = "cartoon",
     val_source: str = "target",
 ) -> str:
@@ -807,7 +807,7 @@ def download_all(
         force=force,
         mock=mock,
         to_arrayrecord=to_arrayrecord,
-        image_size=image_size,
+        image_size=224 if image_size == 64 else image_size,
         test_domain=test_domain,
         val_source=val_source,
     )

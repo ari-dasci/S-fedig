@@ -12,7 +12,7 @@ from fedig.config import ExperimentConfig
 from fedig.data import get_federated_data
 from fedig.data.loader import H100PrefetchIterator, get_default_accelerator_device
 from fedig.logging import WandbLogger
-from fedig.methods.base import evaluate_model
+from fedig.methods.base import IMAGENET_MEAN, IMAGENET_STD, evaluate_model
 from fedig.methods.vrex import CentralizedVReX
 from fedig.models import create_model
 
@@ -59,6 +59,14 @@ def run_centralized_training(
         opt = optax.adam(learning_rate=config.learning_rate)
 
     loss_type = getattr(config, "loss_type", "cross_entropy")
+    normalize_mean, normalize_std = None, None
+    if getattr(config, "normalize_imagenet", False) and (
+        config.dataset in ("pacs", "vlcs", "fed_isic2019", "camelyon17")
+        or config.model in ("resnet18", "efficientnet_b0")
+    ):
+        normalize_mean = IMAGENET_MEAN
+        normalize_std = IMAGENET_STD
+
     vrex = CentralizedVReX(
         model=model,
         num_classes=config.num_classes,
@@ -68,6 +76,8 @@ def run_centralized_training(
         optimizer=opt,
         compute_dtype=compute_dtype,
         loss_type=loss_type,
+        normalize_mean=normalize_mean,
+        normalize_std=normalize_std,
     )
 
     params = vrex.params
@@ -130,6 +140,8 @@ def run_centralized_training(
                     batch_size=config.eval_batch_size,
                     return_groups=True,
                     loss_type=loss_type,
+                    normalize_mean=normalize_mean,
+                    normalize_std=normalize_std,
                 )
                 if has_val:
                     val_loss, val_acc, val_wga, val_group_accs = evaluate_model(
@@ -142,6 +154,8 @@ def run_centralized_training(
                         batch_size=config.eval_batch_size,
                         return_groups=True,
                         loss_type=loss_type,
+                        normalize_mean=normalize_mean,
+                        normalize_std=normalize_std,
                     )
                 else:
                     val_loss, val_acc, val_wga, val_group_accs = test_loss, test_acc, test_wga, test_group_accs
