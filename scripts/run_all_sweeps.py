@@ -73,6 +73,12 @@ def main():
         choices=["target", "train"],
         help="Validation split source ('target' held out from test domain for sweeps/HPO, 'train' from training clients)",
     )
+    parser.add_argument(
+        "--pretrained",
+        action="store_true",
+        default=False,
+        help="Use ImageNet pretrained weights for backbones (ResNet-18 / EfficientNet-B0)",
+    )
     parser.add_argument("--clients", type=int, default=3, help="Number of federated clients")
     parser.add_argument("--rounds", type=int, default=50, help="Rounds / epochs per trial")
     parser.add_argument("--batch-size", type=int, default=64, help="Minibatch size per client")
@@ -259,6 +265,7 @@ def main():
                     "pruner": args.pruner,
                     "test_domain": test_domain,
                     "val_source": args.val_source,
+                    "pretrained": args.pretrained,
                 }
                 if m == "vrex":
                     sweep_kwargs["epochs"] = args.rounds

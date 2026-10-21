@@ -160,6 +160,12 @@ def main():
         choices=["nop", "median", "hyperband"],
         help="Stage 1 pruner type: 'nop' (default, disables aggressive pruning), 'median', 'hyperband'",
     )
+    parser.add_argument(
+        "--pretrained",
+        action="store_true",
+        default=False,
+        help="Use ImageNet pretrained weights for backbones (ResNet-18 / EfficientNet-B0)",
+    )
     parser.add_argument("--no-log", action="store_true")
 
     args = parser.parse_args()
@@ -203,6 +209,7 @@ def main():
         "pruner": args.pruner,
         "test_domain": test_domain,
         "val_source": args.val_source,
+        "pretrained": args.pretrained,
     }
 
     if args.method == "fedig":

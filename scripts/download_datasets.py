@@ -525,6 +525,16 @@ def download_pacs(
             val_source=val_source,
         )
 
+    # Pre-download ResNet-18 ImageNet weights while internet is available
+    weights_dir = os.environ.get("FEDIG_MODELS_DIR") or os.path.expanduser("~/.cache/fedig/models")
+    os.makedirs(weights_dir, exist_ok=True)
+    weights_path = os.path.join(weights_dir, "resnet18.safetensors")
+    if not os.path.isfile(weights_path) and not mock:
+        from fedig.models.resnet import RESNET18_SAFETENSORS_URL
+
+        print(f"Pre-downloading ResNet-18 ImageNet pretrained weights into {weights_path}...")
+        _download_file(RESNET18_SAFETENSORS_URL, weights_path)
+
     print(f"PACS ready at: {target_dir}")
     return target_dir
 

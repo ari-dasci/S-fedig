@@ -8,7 +8,7 @@ from flax import nnx
 from fedig.models.efficientnet import EfficientNetB0Backbone
 from fedig.models.fedsr_model import FedSRModel
 from fedig.models.mlp import MLPBackbone
-from fedig.models.resnet import ResNet18Backbone
+from fedig.models.resnet import ResNet18Backbone, load_pretrained_resnet18_weights
 from fedig.models.simple_cnn import SimpleCNNBackbone, StandardClassifier
 
 
@@ -44,6 +44,7 @@ def create_model(
     elif model_name == "resnet18":
         backbone = ResNet18Backbone(
             in_channels=in_channels,
+            pretrained=pretrained,
             dtype=dtype,
             param_dtype=param_dtype,
             rngs=rngs,
@@ -103,4 +104,6 @@ __all__ = [
     "SimpleCNNBackbone",
     "StandardClassifier",
     "create_model",
+    "load_pretrained_efficientnet_weights",
+    "load_pretrained_resnet18_weights",
 ]

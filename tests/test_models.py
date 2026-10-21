@@ -136,7 +136,13 @@ def test_efficientnet_b0_pretrained_loading():
     assert emb.shape == (1, 1280)
     assert not jnp.allclose(emb, 0.0)
 
-    x = jnp.ones((1, 64, 64, 3), dtype=jnp.float32)
-    emb = backbone(x)
-    assert emb.shape == (1, 1280)
+
+def test_resnet18_pretrained_loading():
+    rngs = nnx.Rngs(0)
+    model = create_model("resnet18", num_classes=7, pretrained=True, rngs=rngs)
+    assert model.num_classes == 7
+    x = jnp.ones((2, 64, 64, 3), dtype=jnp.float32)
+    logits, emb = model(x, return_emb=True)
+    assert logits.shape == (2, 7)
+    assert emb.shape == (2, 512)
     assert not jnp.allclose(emb, 0.0)

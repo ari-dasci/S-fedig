@@ -321,8 +321,41 @@ def create_fed_isic2019_federated(
         )
         return ar_loader, v_split, t_split
 
-    if resolved_dir is None:
-        # Fallback synthetic Fed-ISIC-2019 dataset for offline testing
+    # 2. In-memory folder loading fallback
+    client_data = []
+    x_val, y_val = None, None
+    x_test, y_test = None, None
+    if resolved_dir is not None:
+        train_centers = [c for c in FED_ISIC2019_CENTERS if c != test_center and c != val_center]
+        if num_clients is not None:
+            train_centers = train_centers[:num_clients]
+
+        for c in train_centers:
+            c_path = os.path.join(resolved_dir, f"center_{c}")
+            if not os.path.isdir(c_path):
+                c_path = os.path.join(resolved_dir, str(c))
+            x_c, y_c = _load_center_images(c_path, image_size=image_size, max_samples=max_samples_per_center)
+            client_data.append((x_c, y_c))
+
+        val_path = os.path.join(resolved_dir, f"center_{val_center}")
+        if not os.path.isdir(val_path):
+            val_path = os.path.join(resolved_dir, str(val_center))
+        x_val, y_val = _load_center_images(val_path, image_size=image_size, max_samples=max_samples_eval)
+
+        test_path = os.path.join(resolved_dir, f"center_{test_center}")
+        if not os.path.isdir(test_path):
+            test_path = os.path.join(resolved_dir, str(test_center))
+        x_test, y_test = _load_center_images(test_path, image_size=image_size, max_samples=max_samples_eval)
+
+    # 3. Fallback synthetic Fed-ISIC-2019 dataset for offline testing if folders don't exist
+    if (
+        not client_data
+        or any(len(x_c) == 0 for x_c, _ in client_data)
+        or x_val is None
+        or len(x_val) == 0
+        or x_test is None
+        or len(x_test) == 0
+    ):
         rng = np.random.default_rng(seed)
         train_clients = []
         n_clients = num_clients if num_clients is not None else 4
@@ -352,29 +385,6 @@ def create_fed_isic2019_federated(
             DatasetSplit(x=x_val, y=y_val),
             DatasetSplit(x=x_te, y=y_te),
         )
-
-    # In-memory folder loading fallback
-    train_centers = [c for c in FED_ISIC2019_CENTERS if c != test_center and c != val_center]
-    if num_clients is not None:
-        train_centers = train_centers[:num_clients]
-
-    client_data = []
-    for c in train_centers:
-        c_path = os.path.join(resolved_dir, f"center_{c}")
-        if not os.path.isdir(c_path):
-            c_path = os.path.join(resolved_dir, str(c))
-        x_c, y_c = _load_center_images(c_path, image_size=image_size, max_samples=max_samples_per_center)
-        client_data.append((x_c, y_c))
-
-    val_path = os.path.join(resolved_dir, f"center_{val_center}")
-    if not os.path.isdir(val_path):
-        val_path = os.path.join(resolved_dir, str(val_center))
-    x_val, y_val = _load_center_images(val_path, image_size=image_size, max_samples=max_samples_eval)
-
-    test_path = os.path.join(resolved_dir, f"center_{test_center}")
-    if not os.path.isdir(test_path):
-        test_path = os.path.join(resolved_dir, str(test_center))
-    x_test, y_test = _load_center_images(test_path, image_size=image_size, max_samples=max_samples_eval)
 
     train_loader = VectorizedClientDataLoader(
         client_data,

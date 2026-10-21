@@ -87,6 +87,7 @@ def main():
     parser.add_argument("--gamma", type=float, default=1.0)
 
     # Logging
+    parser.add_argument("--pretrained", action="store_true", default=False, help="Use ImageNet pretrained weights")
     parser.add_argument("--no-log", action="store_true")
     parser.add_argument("--wandb-project", type=str, default="fedig")
     parser.add_argument("--wandb-group", type=str, default=None)
@@ -111,6 +112,7 @@ def main():
     config = ExperimentConfig(
         method=args.method,
         model=model,
+        pretrained=args.pretrained,
         dataset=args.dataset,
         num_clients=clients,
         rounds=args.rounds,

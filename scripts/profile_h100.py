@@ -200,7 +200,7 @@ def run_profiling(
     prefetch_iter = H100PrefetchIterator(train_loader, buffer_size=2, device=device)
 
     # 4. Warm-Up & JIT Compilation
-    print("      Executing round 0 to warm up and JIT compile XLA kernels...")
+    print("      Executing round 0 to warm up and JIT compile XLA training kernels...")
     warmup_batch = next(prefetch_iter)
     wb_x = warmup_batch["x"] if isinstance(warmup_batch, dict) else warmup_batch.x
     wb_y = warmup_batch["y"] if isinstance(warmup_batch, dict) else warmup_batch.y
@@ -213,7 +213,30 @@ def run_profiling(
         params, opt_state, _ = step_jit(params, opt_state, wb_x, wb_y)
     jax.block_until_ready(params)
     t_jit_compile = time.perf_counter() - t_jit0
-    print(f"      JIT Compilation Completed in {t_jit_compile:.3f}s")
+    print(f"      Training JIT Compilation Completed in {t_jit_compile:.3f}s")
+
+    t_eval_compile = 0.0
+    eval_target_split = val_split if len(val_split.x) > 0 else test_split
+    if len(eval_target_split.x) > 0:
+        print("      Warming up and JIT compiling evaluation kernel...")
+        t_ejit0 = time.perf_counter()
+        warmup_eval_x = eval_target_split.x[:eval_batch_size]
+        warmup_eval_y = eval_target_split.y[:eval_batch_size]
+        if hasattr(warmup_eval_x, "to_jax"):
+            warmup_eval_x = warmup_eval_x.to_jax()
+        warmup_eval_x = jnp.asarray(warmup_eval_x)
+        warmup_eval_y = jnp.asarray(warmup_eval_y)
+        _ = evaluate_model(
+            m_inst.graphdef,
+            params,
+            warmup_eval_x,
+            warmup_eval_y,
+            config.num_classes,
+            batch_size=eval_batch_size,
+            loss_type=loss_type,
+        )
+        t_eval_compile = time.perf_counter() - t_ejit0
+        print(f"      Evaluation JIT Compilation Completed in {t_eval_compile:.3f}s")
 
     # 5. Steady-State Training Loop
     print(f"\n[3/4] Profiling {rounds} Communication Rounds...")
@@ -341,7 +364,10 @@ def run_profiling(
     print(f"  Dataset & Model        : {dataset} ({m_name}, precision={precision})")
     print(f"  Batch Layout           : (C={clients}, B={batch_size}) -> {samples_per_round} samples/round")
     print("-" * 80)
-    print(f"  XLA JIT Compilation    : {t_jit_compile:.3f} s (one-time setup)")
+    comp_str = f"Training: {t_jit_compile:.3f} s"
+    if t_eval_compile > 0:
+        comp_str += f" | Eval: {t_eval_compile:.3f} s"
+    print(f"  XLA JIT Compilation    : {comp_str} (one-time setup)")
     print(f"  Steady Round Latency   : Median: {med_round_ms:6.2f} ms")
     print(
         f"  Steady GPU Step Latency: Median: {med_step_ms:6.2f} ms | p95: {p95_step_ms:6.2f} ms | Min: {min_step_ms:6.2f} ms"
@@ -360,6 +386,9 @@ def run_profiling(
     print(
         f"  Evaluation Latency     : Val ({len(val_split.x)} items): {t_val:.2f}s | Test ({len(test_split.x)} items): {t_test:.2f}s"
     )
+    steady_rps = 1000.0 / med_round_ms if med_round_ms > 0 else 0.0
+    steady_sps = steady_rps * samples_per_round
+    print(f"  Steady FL Throughput   : {steady_rps:6.2f} rounds/sec ({steady_sps:8.0f} samples/sec)")
     print(f"  Overall FL Throughput  : {rounds_per_sec:6.2f} rounds/sec ({samples_per_sec:8.0f} samples/sec)")
     print("=" * 80)
 

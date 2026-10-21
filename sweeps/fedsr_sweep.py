@@ -45,6 +45,7 @@ def make_objective(
     two_stage: bool = False,
     test_domain: str | None = None,
     val_source: str = "target",
+    pretrained: bool = False,
     **kwargs,
 ) -> Callable[[optuna.Trial], float]:
     """Create objective function for FedSR hyperparameter sweep."""
@@ -86,6 +87,7 @@ def make_objective(
             max_samples_eval=max_samples_eval,
             test_domain=test_domain,
             val_source=val_source,  # type: ignore
+            pretrained=pretrained,
             optimizer=optimizer,
             learning_rate=learning_rate,
             l2r_coeff=l2r_coeff,
@@ -184,6 +186,7 @@ def run_sweep(
     pruner: str = "nop",
     test_domain: str | None = None,
     val_source: str = "target",
+    pretrained: bool = False,
     **kwargs,
 ) -> optuna.Study:
     """Run FedSR Optuna sweep with optional Two-Stage Racing."""
@@ -236,6 +239,7 @@ def run_sweep(
         two_stage=is_two_stage,
         test_domain=test_domain,
         val_source=val_source,
+        pretrained=pretrained,
         **kwargs,
     )
     study.optimize(objective, n_trials=effective_trials)
@@ -268,6 +272,7 @@ def run_sweep(
                 "max_samples_eval": max_samples_eval,
                 "test_domain": test_domain,
                 "val_source": val_source,
+                "pretrained": pretrained,
                 "no_log": no_log,
                 "wandb_group": f"fedsr-stage2-{dataset}{group_suffix}",
                 "wandb_name": f"stage2_seed_{s}",
@@ -358,6 +363,12 @@ if __name__ == "__main__":
         choices=["target", "train"],
         help="Validation split source ('target' held out from test domain for sweeps/HPO, 'train' from training clients)",
     )
+    parser.add_argument(
+        "--pretrained",
+        action="store_true",
+        default=False,
+        help="Use ImageNet pretrained weights for backbones (ResNet-18 / EfficientNet-B0)",
+    )
     parser.add_argument("--no-log", action="store_true")
     args = parser.parse_args()
 
@@ -395,4 +406,5 @@ if __name__ == "__main__":
         pruner=args.pruner,
         test_domain=test_domain,
         val_source=args.val_source,
+        pretrained=args.pretrained,
     )
