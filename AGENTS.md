@@ -32,8 +32,8 @@ The original PyTorch implementation suffered from severe I/O and orchestration b
 
 | Algorithm | Identifier | Core Mechanism | Key Hyperparameters |
 |---|---|---|---|
-| **FedIG** | `fedig` | Closed-form $\chi^2$-KKT dual solver with bounded simplex projection $\Pi_{\Delta_K(\lambda_{\min})}$ and momentum reweighting | `mu`, `lambda_min`, `beta`, `use_projection` |
-| **FedAvg** | `fedavg` | Uniform average of client gradients (FedSGD) | `learning_rate`, `optimizer`, `weight_decay` |
+| **FedIG** | `fedig` | Closed-form $\chi^2$-KKT dual solver with bounded simplex projection $\Pi_{\Delta_K(\lambda_{\min})}$ and momentum reweighting | `mu`, `lambda_min`, `beta` (sweeps fix `use_projection=True`) |
+| **FedAvg** | `fedavg` | Uniform average of client gradients (FedSGD) | `learning_rate`, `optimizer`, `weight_decay` (swept for every method) |
 | **FedSR** | `fedsr` | Disentangled representations using L2-norm penalty and conditional mutual information (CMI) upper bound | `l2r_coeff`, `cmi_coeff`, `z_dim` |
 | **FedIIR** | `fediir` | Inter-client invariant risk penalization using second-order classifier gradient matching | `gamma` |
 | **V-REx** | `vrex` | Centralized risk extrapolation with environmental loss variance penalty ($\text{ddof}=1$) | `variance_weight` |

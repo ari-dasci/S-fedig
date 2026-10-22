@@ -38,19 +38,20 @@ class SearchSpace:
     """Method-specific hyperparameters sampled on top of the shared optimizer / learning-rate space."""
 
     suggest: Callable[[optuna.Trial, bool], dict[str, Any]]  # (trial, two_stage) -> params
-    dims: tuple[int, int]  # search dimensionality (two-stage, full) used to size the sampler / trial budget
+    # Search dimensionality (two-stage, full) including the shared optimizer / learning rate / weight decay,
+    # used to size the sampler and the two-stage trial budget (9 * d).
+    dims: tuple[int, int]
     defaults: dict[str, Any] = field(default_factory=dict)  # values fixed in the two-stage space
 
 
 def _fedig_space(trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
-    params = {
-        "mu": trial.suggest_float("mu", 1e-4, 1e-1, log=True),
-        "lambda_min": trial.suggest_float("lambda_min", -50.0, -1.0),
-        "beta": trial.suggest_categorical("beta", [0.0, 0.5, 0.9]),
+    # lambda_k spread around 1/K is (loss_k - mean) / (2 mu K): mu ~ 1e-3 extrapolates strongly, mu ~ 10 is
+    # close to FedAvg. lambda_min down to -50 is nearly unbounded; momentum smooths single-minibatch losses.
+    return {
+        "mu": trial.suggest_float("mu", 1e-3, 10.0, log=True),
+        "lambda_min": trial.suggest_float("lambda_min", -50.0, 0.0),
+        "beta": trial.suggest_categorical("beta", [0.0, 0.5, 0.9, 0.99]),
     }
-    if not two_stage:
-        params["use_projection"] = trial.suggest_categorical("use_projection", [True, False])
-    return params
 
 
 def _fedsr_space(trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
@@ -64,24 +65,26 @@ def _fedsr_space(trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
 
 
 SEARCH_SPACES: dict[str, SearchSpace] = {
-    "fedig": SearchSpace(_fedig_space, (4, 6), {"use_projection": False}),
-    "fedavg": SearchSpace(lambda t, _: {"weight_decay": t.suggest_float("weight_decay", 1e-6, 1e-2, log=True)}, (2, 3)),
-    "fedsr": SearchSpace(_fedsr_space, (3, 5), {"stats_momentum": 0.9}),
-    "fediir": SearchSpace(lambda t, _: {"gamma": t.suggest_float("gamma", 0.1, 10.0, log=True)}, (2, 3)),
+    "fedig": SearchSpace(_fedig_space, (5, 6), {"use_projection": True}),
+    "fedavg": SearchSpace(lambda t, _: {}, (2, 3)),
+    "fedsr": SearchSpace(_fedsr_space, (4, 6), {"stats_momentum": 0.9}),
+    "fediir": SearchSpace(lambda t, _: {"gamma": t.suggest_float("gamma", 0.1, 10.0, log=True)}, (3, 4)),
     "vrex": SearchSpace(
-        lambda t, _: {"variance_weight": t.suggest_float("variance_weight", 1e-2, 1e2, log=True)}, (2, 3)
+        lambda t, _: {"variance_weight": t.suggest_float("variance_weight", 1e-2, 1e2, log=True)}, (3, 4)
     ),
 }
 
 
 def suggest_params(method: str, trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
-    """Shared optimizer / learning-rate space plus the method-specific space."""
+    """Shared optimizer / learning-rate / weight-decay space plus the method-specific space."""
     params: dict[str, Any] = {}
     if two_stage:
         params["optimizer"] = "adam"
     else:
         params["optimizer"] = trial.suggest_categorical("optimizer", ["adam", "sgd"])
     params["learning_rate"] = trial.suggest_float("learning_rate", 1e-5, 1e-2, log=True)
+    # Tuned for every method so no baseline gets an extra regularizer (coupled L2, see build_optimizer).
+    params["weight_decay"] = trial.suggest_float("weight_decay", 1e-6, 1e-2, log=True)
     space = SEARCH_SPACES[method]
     return {**params, **space.defaults, **space.suggest(trial, two_stage)}
 
