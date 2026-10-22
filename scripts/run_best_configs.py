@@ -85,6 +85,20 @@ def main():
     parser.add_argument("--batch-size", type=int, default=64, help="Batch size")
     parser.add_argument("--eval-batch-size", type=int, default=256, help="Evaluation minibatch size")
     parser.add_argument("--eval-every", type=int, default=5, help="Evaluate every N rounds")
+    parser.add_argument("--rounds-per-step", type=int, default=None, help="Rounds fused per jitted call")
+    parser.add_argument("--pretrained", action="store_true", help="ImageNet-pretrained backbone")
+    parser.add_argument("--norm-type", type=str, default="batch_norm", choices=["batch_norm", "group_norm"])
+    parser.add_argument("--freeze-bn", action="store_true")
+    parser.add_argument(
+        "--augmentation", type=str, default="auto", choices=["auto", "none", "domainbed", "flamby_isic"]
+    )
+    parser.add_argument(
+        "--metric",
+        type=str,
+        default=None,
+        choices=["val_loss_ema", "val_loss", "val_acc", "val_wga"],
+        help="Model selection metric (default: per dataset, val_acc for PACS, val_loss_ema for Fed-ISIC2019)",
+    )
     parser.add_argument(
         "--precision",
         type=str,
@@ -185,6 +199,11 @@ def main():
                     "batch_size": batch_size,
                     "eval_batch_size": eval_batch_size,
                     "eval_every": args.eval_every,
+                    "rounds_per_step": args.rounds_per_step,
+                    "pretrained": args.pretrained,
+                    "norm_type": args.norm_type,
+                    "freeze_bn": args.freeze_bn,
+                    "augmentation": args.augmentation,
                     "precision": args.precision,
                     "data_workers": args.data_workers,
                     "data_threads": args.data_threads,
@@ -199,6 +218,8 @@ def main():
                     "wandb_name": f"{m}_{d}_seed_{s}",
                     "wandb_tags": ["best_config", m, d, f"seed_{s}"],
                 }
+                if args.metric is not None:
+                    cfg_kwargs["model_selection_metric"] = args.metric
                 # Apply method-specific tuned hyperparameters
                 cfg_kwargs.update(m_params)
                 cfg_kwargs["rounds"] = args.rounds

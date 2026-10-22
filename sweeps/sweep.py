@@ -181,6 +181,43 @@ def make_objective(
     return objective
 
 
+def study_name_of(method: str, base: ExperimentConfig) -> str:
+    return build_study_name(
+        "vrex-centralized" if method == "vrex" else method,
+        base.dataset,
+        base.num_clients or 0,
+        base.total_steps,
+        skew_mode=base.skew_mode,
+        batch_size=base.batch_size,
+        test_domain=base.test_domain,
+    )
+
+
+def export_best_configs(
+    methods: list[str], dataset: str, storage: str, output_config_file: str | None = None, **base_kwargs: Any
+) -> dict[str, dict[str, Any]]:
+    """Write each method's best Stage-1 trial to ``configs/best_<dataset>.json`` (single-stage sweeps).
+
+    Two-stage sweeps already write their seed-verified winners; this covers e.g. PACS.
+    """
+    path = output_config_file or f"configs/best_{dataset}.json"
+    exported = {}
+    for method in methods:
+        base = base_config(method, dataset, **base_kwargs)
+        name = study_name_of(method, base)
+        try:
+            study = optuna.load_study(study_name=name, storage=storage)
+            trial = study.best_trial
+        except (KeyError, ValueError) as e:
+            print(f"[{method}] no completed study '{name}' in {storage}: {e}")
+            continue
+        best = complete_params(method, dict(trial.params))
+        print(f"[{method}] {name}: trial {trial.number} {base.model_selection_metric}={trial.value:.4f} -> {best}")
+        update_best_config_file(path, method, best)
+        exported[method] = best
+    return exported
+
+
 def run_sweep(
     method: str,
     dataset: str = "irm_prob_colored_mnist",
@@ -200,15 +237,7 @@ def run_sweep(
     metric = base.model_selection_metric
     resolved_direction = direction or get_metric_direction(metric)
     steps = base.total_steps
-    study_name = build_study_name(
-        "vrex-centralized" if method == "vrex" else method,
-        dataset,
-        base.num_clients or 0,
-        steps,
-        skew_mode=base.skew_mode,
-        batch_size=base.batch_size,
-        test_domain=base.test_domain,
-    )
+    study_name = study_name_of(method, base)
     d = SEARCH_SPACES[method].dims[0 if is_two_stage else 1]
 
     sampler = get_tpe_sampler(d=d, seed=base.seed, n_startup_trials=10) if dataset in TPE_DATASETS else None
