@@ -292,6 +292,9 @@ def build_parser(multi: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--pretrained", action="store_true")
     parser.add_argument("--norm-type", type=str, default="batch_norm", choices=["batch_norm", "group_norm"])
     parser.add_argument("--freeze-bn", action="store_true")
+    parser.add_argument(
+        "--augmentation", type=str, default="auto", choices=["auto", "none", "domainbed", "flamby_isic"]
+    )
     parser.add_argument("--precision", type=str, default="bfloat16", choices=["bfloat16", "float32"])
     parser.add_argument("--data-workers", type=int, default=0)
     parser.add_argument("--data-threads", type=int, default=4)
@@ -329,6 +332,7 @@ def run_from_args(args: argparse.Namespace, method: str, dataset: str) -> optuna
         pretrained=args.pretrained,
         norm_type=args.norm_type,
         freeze_bn=args.freeze_bn,
+        augmentation=args.augmentation,
         precision=args.precision,
         data_workers=args.data_workers,
         data_threads=args.data_threads,

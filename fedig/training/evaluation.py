@@ -1,6 +1,7 @@
 """Device-resident evaluation with one host sync per split."""
 
 import functools
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -80,6 +81,7 @@ def _eval_kernel(
     compute_dtype: Any,
     mean: tuple[float, ...] | None,
     std: tuple[float, ...] | None,
+    eval_transform: Callable[[jax.Array], jax.Array] | None,
 ) -> Any:
     mean_arr = None if mean is None else jnp.asarray(mean, jnp.float32)
     std_arr = None if std is None else jnp.asarray(std, jnp.float32)
@@ -90,6 +92,8 @@ def _eval_kernel(
 
         def one_batch(batch):
             xb, yb, mb = batch
+            if eval_transform is not None:
+                xb = eval_transform(xb)
             logits = model(preprocess_model_input(xb, compute_dtype, mean_arr, std_arr))
             losses = compute_loss(logits, yb, num_classes, loss_type=loss_type, reduction="none")
             preds = jnp.argmax(logits, axis=-1).astype(jnp.int32)
@@ -117,12 +121,22 @@ def evaluate(
     compute_dtype: Any = jnp.float32,
     normalize_mean: Any = None,
     normalize_std: Any = None,
+    eval_transform: Callable[[jax.Array], jax.Array] | None = None,
 ) -> EvalResult:
-    """Evaluate on a prepared split: one dispatch per in-memory split, one host transfer in total."""
+    """Evaluate on a prepared split: one dispatch per in-memory split, one host transfer in total.
+
+    ``eval_transform`` (e.g. the ISIC center crop) runs on-device before preprocessing.
+    """
     if eval_set.n == 0:
         return EvalResult(0.0, 0.0, None, {})
     kernel = _eval_kernel(
-        eval_graphdef, num_classes, loss_type, compute_dtype, _as_tuple(normalize_mean), _as_tuple(normalize_std)
+        eval_graphdef,
+        num_classes,
+        loss_type,
+        compute_dtype,
+        _as_tuple(normalize_mean),
+        _as_tuple(normalize_std),
+        eval_transform,
     )
     parts = []
     if eval_set.host_x is not None:

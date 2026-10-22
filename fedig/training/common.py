@@ -9,6 +9,7 @@ import optax
 from flax import nnx
 
 from fedig.config import ExperimentConfig
+from fedig.data.augment import Augmentation, get_augmentation
 from fedig.methods.base import IMAGENET_MEAN, IMAGENET_STD, BaseFederatedMethod, TrainState
 from fedig.methods.fedavg import FedAvg
 from fedig.methods.fedig import FedIG
@@ -92,7 +93,7 @@ def build_method(
         return FedAvg(model, num_clients, **common)
     if config.method == "fedsr":
         return FedSR(
-            model,  # type: ignore[arg-type]
+            model,  # ty: ignore[invalid-argument-type]
             num_clients,
             z_dim=config.z_dim,
             l2r_coeff=config.l2r_coeff,
@@ -101,19 +102,28 @@ def build_method(
             **common,
         )
     if config.method == "fediir":
-        return FedIIR(model, num_clients, gamma=config.gamma, **common)  # type: ignore[arg-type]
+        return FedIIR(model, num_clients, gamma=config.gamma, **common)  # ty: ignore[invalid-argument-type]
     if config.method == "vrex":
         return CentralizedVReX(model, num_envs=num_clients, variance_weight=config.variance_weight, **common)
     raise ValueError(f"Unknown method: {config.method}")
 
 
+def augmentation_of(config: ExperimentConfig, image_input: bool = True) -> Augmentation | None:
+    """Resolved on-device augmentation pipeline (never applied to embedding inputs)."""
+    if not image_input:
+        return None
+    return get_augmentation(config.augmentation, config.image_shape[0])
+
+
 def make_train_step(
     method: BaseFederatedMethod,
+    augmentation: Augmentation | None = None,
 ) -> Callable[[TrainState, jax.Array, jax.Array, jax.Array], tuple[TrainState, dict[str, jax.Array]]]:
     """Jitted step running ``n`` rounds with ``lax.scan`` over inputs of shape ``(n, clients, batch, ...)``.
 
     The whole TrainState is donated so parameters / optimizer moments are updated in place in HBM.
-    Returned metrics are stacked per round with leading dimension ``n``.
+    Returned metrics are stacked per round with leading dimension ``n``. When ``augmentation`` is set,
+    each round's uint8 cohort is augmented on-device before the method step.
     """
 
     def multi_round(state: TrainState, xs: jax.Array, ys: jax.Array, rng: jax.Array):
@@ -121,6 +131,9 @@ def make_train_step(
 
         def body(carry: TrainState, inputs: tuple[jax.Array, jax.Array, jax.Array]):
             x, y, r = inputs
+            if augmentation is not None:
+                r, aug_rng = jax.random.split(r)
+                x = augmentation.train(aug_rng, x)
             return method.step_round(carry, x, y, r)
 
         return jax.lax.scan(body, state, (xs, ys, rngs))

@@ -36,6 +36,7 @@ def build_parser(methods: list[str] | None = None) -> argparse.ArgumentParser:
     p.add_argument("--pretrained", action="store_true", help="Use ImageNet pretrained weights")
     p.add_argument("--norm-type", type=str, default="batch_norm", choices=_choices("norm_type"))
     p.add_argument("--freeze-bn", action="store_true", help="Use BatchNorm running stats during training")
+    p.add_argument("--augmentation", type=str, default="auto", choices=_choices("augmentation"))
     p.add_argument("--remat", action="store_true", help="Rematerialize ResNet stages to save memory")
     p.add_argument("--optimizer", type=str, default="adam", choices=_choices("optimizer"))
     p.add_argument("--lr", type=float, default=1e-3)
@@ -86,6 +87,7 @@ def config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         norm_type=args.norm_type,
         freeze_bn=args.freeze_bn,
         remat=args.remat,
+        augmentation=args.augmentation,
         optimizer=args.optimizer,
         learning_rate=args.lr,
         weight_decay=args.weight_decay,

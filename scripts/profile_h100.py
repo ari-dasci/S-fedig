@@ -24,6 +24,7 @@ from fedig.data.loader import (  # noqa: E402
     get_device_memory_stats,
 )
 from fedig.training.common import (  # noqa: E402
+    augmentation_of,
     build_method,
     build_model,
     compute_dtype_of,
@@ -50,7 +51,8 @@ def run_profiling(config: ExperimentConfig, trace_dir: str | None = None, trace_
     model = build_model(config, sample_x, model_rng)
     num_clients = getattr(train_loader, "num_clients", config.num_clients)
     method = build_method(config, model, num_clients, image_input)
-    train_step = make_train_step(method)
+    augmentation = augmentation_of(config, image_input)
+    train_step = make_train_step(method, augmentation)
     state = method.init_state()
     samples_per_round = num_clients * config.batch_size
 
@@ -99,7 +101,11 @@ def run_profiling(config: ExperimentConfig, trace_dir: str | None = None, trace_
         upload_s = time.perf_counter() - t0
         args = (method.eval_graphdef, state.params, state.model_state, es, config.num_classes)
         kw = dict(
-            loss_type=config.loss_type, compute_dtype=compute_dtype_of(config), normalize_mean=mean, normalize_std=std
+            loss_type=config.loss_type,
+            compute_dtype=compute_dtype_of(config),
+            normalize_mean=mean,
+            normalize_std=std,
+            eval_transform=None if augmentation is None else augmentation.eval,
         )
         evaluate(*args, **kw)  # compile
         t0 = time.perf_counter()

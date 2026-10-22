@@ -11,7 +11,14 @@ from fedig.config import ExperimentConfig
 from fedig.data import get_federated_data
 from fedig.data.loader import H100PrefetchIterator, get_default_accelerator_device
 from fedig.logging import WandbLogger
-from fedig.training.common import build_method, build_model, compute_dtype_of, make_train_step, normalization_stats
+from fedig.training.common import (
+    augmentation_of,
+    build_method,
+    build_model,
+    compute_dtype_of,
+    make_train_step,
+    normalization_stats,
+)
 from fedig.training.evaluation import EvalResult, evaluate, prepare_eval_set
 
 INF = float("inf")
@@ -200,7 +207,8 @@ def run_training(
     image_input = sample_x.ndim == 4
     model = build_model(config, sample_x, model_rng)
     method = build_method(config, model, getattr(train_loader, "num_clients", config.num_clients or 0), image_input)
-    train_step = make_train_step(method)
+    augmentation = augmentation_of(config, image_input)
+    train_step = make_train_step(method, augmentation)
     state = method.init_state()
 
     mean, std = normalization_stats(config, image_input)
@@ -218,6 +226,7 @@ def run_training(
             compute_dtype=compute_dtype_of(config),
             normalize_mean=mean,
             normalize_std=std,
+            eval_transform=None if augmentation is None else augmentation.eval,
         )
 
     is_vrex = config.method == "vrex"

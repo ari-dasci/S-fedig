@@ -58,6 +58,8 @@ class ExperimentConfig:
     num_classes: int = 2
     image_shape: tuple[int, int, int] = (28, 28, 3)
     normalize_imagenet: bool = True
+    # On-device training augmentation; "auto" = domainbed for PACS, flamby_isic for Fed-ISIC2019, else none
+    augmentation: Literal["auto", "none", "domainbed", "flamby_isic"] = "auto"
 
     # Federated / Training Loop
     rounds: int = 100
@@ -148,6 +150,8 @@ class ExperimentConfig:
                 self.eval_batch_size = 64
         if self.dataset in ("irm_prob_colored_mnist", "prob_colored_mnist", "synthetic"):
             self.normalize_imagenet = False
+        if self.augmentation == "auto":
+            self.augmentation = {"pacs": "domainbed", "fed_isic2019": "flamby_isic"}.get(self.dataset, "none")
 
         if self.rounds_per_step is None:
             self.rounds_per_step = default_rounds_per_step(self.eval_every, self.total_steps)

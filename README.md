@@ -94,6 +94,10 @@ uv run python scripts/convert_pacs_to_arrayrecord.py --data-dir <pacs_dir> --tes
 
 Bundles converted with another protocol are detected from their metadata and ignored.
 
+**Training augmentation** runs on the accelerator inside the jitted step (`--augmentation auto|none|domainbed|flamby_isic`):
+PACS uses the DomainBed transforms and Fed-ISIC2019 the FLamby transforms (200px random crop for training,
+200px center crop for evaluation).
+
 **Round fusion.** `--rounds-per-step N` runs N communication rounds inside one jitted `lax.scan`
 (default: the largest divisor of `gcd(eval_every, rounds)` up to 32), so the accelerator is not
 idle between rounds. Profile on the GPU with:
