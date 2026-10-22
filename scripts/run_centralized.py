@@ -1,90 +1,11 @@
-"""Standalone CLI runner for centralized V-REx baseline."""
+"""Standalone CLI runner for the centralized V-REx baseline (see ``fedig.cli`` for options)."""
 
-import argparse
 import sys
 from pathlib import Path
 
-# Ensure fedig root is on sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from fedig.config import ExperimentConfig, get_dataset_metadata
-from fedig.logging import WandbLogger
-from fedig.training.centralized_runner import run_centralized_training
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Centralized V-REx Runner")
-    parser.add_argument("--model", type=str, default="simple_cnn", choices=["simple_cnn", "resnet18"])
-    parser.add_argument(
-        "--dataset",
-        type=str,
-        default="irm_prob_colored_mnist",
-        choices=[
-            "irm_prob_colored_mnist",
-            "prob_colored_mnist",
-            "pacs",
-            "vlcs",
-            "waterbirds",
-            "camelyon17",
-            "synthetic",
-        ],
-    )
-    parser.add_argument("--clients", type=int, default=2, help="Number of training environments")
-    parser.add_argument("--epochs", type=int, default=50)
-    parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--eval-every", type=int, default=5)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument(
-        "--data-dir",
-        type=str,
-        default=None,
-        help="Root directory for datasets (defaults to DATA_DIR env or ./data)",
-    )
-    parser.add_argument("--optimizer", type=str, default="adam", choices=["adam", "sgd"])
-    parser.add_argument("--lr", type=float, default=1e-3)
-    parser.add_argument("--variance-weight", type=float, default=1.0)
-    parser.add_argument("--no-log", action="store_true")
-    parser.add_argument("--wandb-project", type=str, default="fedig")
-    parser.add_argument("--wandb-group", type=str, default=None)
-    parser.add_argument("--wandb-name", type=str, default=None)
-
-    args = parser.parse_args()
-
-    image_shape, num_classes = get_dataset_metadata(args.dataset)
-
-    clients = 3 if (args.clients == 2 and args.dataset == "camelyon17") else args.clients
-
-    config = ExperimentConfig(
-        method="vrex",
-        model=args.model,
-        dataset=args.dataset,
-        num_clients=clients,
-        epochs=args.epochs,
-        batch_size=args.batch_size,
-        eval_every=args.eval_every,
-        seed=args.seed,
-        data_dir=args.data_dir,
-        optimizer=args.optimizer,
-        learning_rate=args.lr,
-        variance_weight=args.variance_weight,
-        image_shape=image_shape,
-        num_classes=num_classes,
-        no_log=args.no_log,
-        wandb_project=args.wandb_project,
-        wandb_group=args.wandb_group,
-        wandb_name=args.wandb_name,
-    )
-
-    logger = WandbLogger(config) if not args.no_log else None
-    try:
-        results = run_centralized_training(config, logger=logger)
-        print(
-            f"Centralized V-REx complete! Best val acc: {results['best_val_acc']:.4f}, test acc at best val: {results['test_acc']:.4f} at epoch {results['best_epoch']}"
-        )
-    finally:
-        if logger is not None:
-            logger.finish()
-
+from fedig.cli import main  # noqa: E402
 
 if __name__ == "__main__":
-    main()
+    main(methods=["vrex"])

@@ -1,22 +1,22 @@
-"""In-memory PACS Dataset loader for federated domain generalization."""
+"""PACS loader (DomainBed leave-one-domain-out protocol) for federated domain generalization."""
 
-import concurrent.futures
 import os
 from typing import Any
 
-import grain.python as grain
 import numpy as np
 from PIL import Image
 
-from fedig.data.base import DatasetSplit, FederatedBatch, VectorizedClientDataLoader, holdout_validation
-from fedig.data.fl_datasource import FLRoundDataSource, decode_image_record, make_image_decoder
-from fedig.data.loader import build_fl_dataloader
-from fedig.data.partitioners import PrecomputedCSRPartitioner
+from fedig.data.arrayrecord import find_arrayrecord_bundle, load_arrayrecord_federated
+from fedig.data.base import DatasetSplit, VectorizedClientDataLoader
 
 PACS_DOMAINS = ["art_painting", "cartoon", "photo", "sketch"]
 PACS_CLASSES = ["dog", "elephant", "giraffe", "guitar", "horse", "house", "person"]
-IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+
+# DomainBed evaluation protocol: leave one domain out, select on a holdout of the training domains,
+# test on the full held-out domain. Stored in ArrayRecord partition metadata so stale bundles are rejected.
+PACS_PROTOCOL = "domainbed_train_domain_val"
+PACS_VAL_FRACTION = 0.2
+PACS_SPLIT_SEED = 0
 
 _DEFAULT_PACS_PATHS = [
     "./data/PACS/PACS",
@@ -143,6 +143,22 @@ def _load_domain_images(
     return np.asarray(images, dtype=np.uint8), np.asarray(labels, dtype=np.int32)
 
 
+def domainbed_holdout(n: int, domain: str, val_fraction: float, split_seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """DomainBed training-domain validation split of one domain: returns (train_idx, val_idx).
+
+    The permutation depends only on (split_seed, domain), never on the held-out test domain or the
+    training seed, so a domain is split identically in every leave-one-domain-out experiment.
+    """
+    rng = np.random.default_rng([split_seed, PACS_DOMAINS.index(domain)])
+    perm = rng.permutation(n)
+    n_val = int(round(n * val_fraction)) if n > 1 else 0
+    return np.sort(perm[n_val:]), np.sort(perm[:n_val])
+
+
+def _empty_split(image_size: int) -> DatasetSplit:
+    return DatasetSplit(x=np.zeros((0, image_size, image_size, 3), np.uint8), y=np.zeros((0,), np.int32))
+
+
 def create_pacs_federated(
     test_domain: str = "cartoon",
     image_size: int = 224,
@@ -152,248 +168,82 @@ def create_pacs_federated(
     max_samples_per_domain: int | None = None,
     max_samples_eval: int | None = None,
     seed: int = 42,
-    val_fraction: float = 0.2,
-    val_source: str = "target",
+    val_fraction: float = PACS_VAL_FRACTION,
+    split_seed: int = PACS_SPLIT_SEED,
     worker_count: int = 0,
     num_threads: int = 0,
     prefetch_buffer_size: int = 2,
 ) -> tuple[Any, DatasetSplit, DatasetSplit]:
-    """Load PACS dataset where each training domain is one client.
+    """PACS in the DomainBed leave-one-domain-out protocol with training-domain validation.
 
-    Supports precomputed ArrayRecord format for zero-copy H100 feeding,
-    with automatic fallback to in-memory directory loading or synthetic testing.
+    * Each of the three training domains is one federated client and contributes a random
+      ``val_fraction`` holdout (fixed by ``split_seed``) to a pooled validation split used for model selection.
+    * The held-out ``test_domain`` is used in full for testing and never for selection.
 
-    Args:
-        test_domain: One of PACS_DOMAINS to hold out for testing (default: cartoon).
-        image_size: Spatial resolution for resizing (e.g. 64 for fast runs, 224 for full).
-        batch_size: Minibatch size per client.
-        num_clients: Optional limit on the number of clients (domains).
-        data_dir: Optional directory override.
-        max_samples_per_domain: Optional cap for fast development.
-        max_samples_eval: Optional cap for validation and test samples.
-        seed: Random seed.
-        val_fraction: Fraction held out for validation (from test domain if val_source='target',
-            or from training domains if val_source='train').
-        val_source: Source of validation split ('target' for held-out from test domain,
-            'train' for pooled from training domains).
-        worker_count: Number of worker processes for Grain.
-        num_threads: Number of background threads for Grain prefetching.
-        prefetch_buffer_size: Buffer size for Grain prefetching.
+    Uses a precomputed ArrayRecord bundle when one matching the protocol, test domain, image size and
+    split exists (see ``scripts/convert_pacs_to_arrayrecord.py``); otherwise loads domain folders in memory.
 
     Returns:
         (train_loader, val_split, test_split)
     """
+    test_domain = test_domain.lower()
+    if test_domain not in PACS_DOMAINS:
+        raise ValueError(f"test_domain '{test_domain}' is not valid. Choose from: {PACS_DOMAINS}")
     resolved_dir = resolve_pacs_dir(data_dir)
 
-    # 1. Check for precomputed ArrayRecord files (H100 high-performance out-of-core pipeline)
-    def _find_ar_file(dir_path: str, candidates: list[str]) -> str | None:
-        for n in candidates:
-            p = os.path.join(dir_path, n)
-            if os.path.isfile(p):
-                return p
-        return None
-
-    def _load_ar_split(ar_path: str, max_samples: int | None = None) -> DatasetSplit:
-        src = grain.ArrayRecordDataSource(ar_path)
-        n = len(src) if max_samples is None else min(len(src), max_samples)
-        if n == 0:
-            return DatasetSplit(
-                x=np.empty((0, image_size, image_size, 3), dtype=np.uint8),
-                y=np.empty((0,), dtype=np.int32),
-            )
-
-        imgs = np.empty((n, image_size, image_size, 3), dtype=np.uint8)
-        lbls = np.empty(n, dtype=np.int32)
-
-        def _read_range(r: tuple[int, int]) -> None:
-            start, end = r
-            for i in range(start, end):
-                rec = decode_image_record(src[i], shape=(image_size, image_size, 3))
-                imgs[i] = rec["x"]
-                lbls[i] = rec["y"]
-
-        chunk_size = 500
-        ranges = [(i, min(i + chunk_size, n)) for i in range(0, n, chunk_size)]
-        workers = min(16, os.cpu_count() or 4)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-            list(ex.map(_read_range, ranges))
-
-        return DatasetSplit(x=imgs, y=lbls)
-
-    search_dirs = [d for d in [data_dir, resolved_dir] if d is not None and os.path.isdir(d)]
-    train_ar, train_csr, val_ar, test_ar = None, None, None, None
-    for d in search_dirs:
-        t_candidates = [
-            f"pacs_{test_domain.lower()}_train.arrayrecord",
-            "pacs_train.arrayrecord",
-            "train.arrayrecord",
-        ]
-        c_candidates = [
-            f"pacs_{test_domain.lower()}_partition.npz",
-            "pacs_partition.npz",
-            "pacs_train_csr.npz",
-            "partition.npz",
-            "train_csr.npz",
-        ]
-        t_ar = _find_ar_file(d, t_candidates)
-        c_npz = _find_ar_file(d, c_candidates)
-
-        if t_ar and c_npz:
-            match_ok = True
-            try:
-                part_meta = np.load(c_npz, allow_pickle=True)
-                if "test_domain" in part_meta:
-                    saved_td = str(part_meta["test_domain"]).lower()
-                    if saved_td != test_domain.lower():
-                        match_ok = False
-                if "image_size" in part_meta:
-                    saved_sz = int(part_meta["image_size"])
-                    if saved_sz != image_size:
-                        match_ok = False
-                if "val_source" in part_meta:
-                    saved_vs = str(part_meta["val_source"]).lower()
-                    if saved_vs != val_source.lower():
-                        match_ok = False
-            except Exception:
-                pass
-
-            if not match_ok:
-                continue
-
-            train_ar, train_csr = t_ar, c_npz
-            v_candidates = [
-                f"pacs_{test_domain.lower()}_val.arrayrecord",
-                "pacs_val.arrayrecord",
-                "val.arrayrecord",
-            ]
-            t_candidates_split = [
-                f"pacs_{test_domain.lower()}_test.arrayrecord",
-                "pacs_test.arrayrecord",
-                "test.arrayrecord",
-            ]
-            val_ar = _find_ar_file(d, v_candidates)
-            test_ar = _find_ar_file(d, t_candidates_split)
-            break
-
-    if train_ar and train_csr:
-        csr_part = PrecomputedCSRPartitioner(train_csr)
-        fl_source = FLRoundDataSource(
-            array_record_paths=train_ar,
-            partitioner=csr_part,
-            decode_fn=make_image_decoder((image_size, image_size, 3), np.uint8),
-            clients_per_round=min(num_clients or csr_part.num_clients, csr_part.num_clients),
-            local_steps=1,
+    bundle = find_arrayrecord_bundle(
+        [data_dir, resolved_dir],
+        [f"pacs_{test_domain}", "pacs"],
+        required_meta={
+            "protocol": PACS_PROTOCOL,
+            "test_domain": test_domain,
+            "image_size": image_size,
+            "val_fraction": val_fraction,
+            "split_seed": split_seed,
+        },
+    )
+    if bundle is not None:
+        return load_arrayrecord_federated(
+            bundle,
+            (image_size, image_size, 3),
             batch_size=batch_size,
-            num_rounds=100_000,
+            num_clients=num_clients,
             seed=seed,
-            squeeze_steps=True,
-            reader_threads=num_threads or 8,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
+            max_samples_eval=max_samples_eval,
         )
-        ar_loader = build_fl_dataloader(
-            cohort_source=fl_source,
-            worker_count=worker_count if worker_count is not None else 4,
-            worker_buffer_size=prefetch_buffer_size,
-        )
-        ar_loader.num_clients = fl_source.clients_per_round
 
-        # Attach sample_batch for backward compatibility
-        _iter = iter(ar_loader)
-
-        def _sample_batch() -> FederatedBatch:
-            b = next(_iter)
-            if isinstance(b, dict):
-                return FederatedBatch(x=b["x"], y=b["y"])
-            return b
-
-        def _close() -> None:
-            if hasattr(_iter, "close"):
-                try:
-                    _iter.close()
-                except Exception:
-                    pass
-
-        ar_loader.sample_batch = _sample_batch
-        ar_loader.close = _close
-
-        v_split = (
-            _load_ar_split(val_ar, max_samples_eval)
-            if val_ar
-            else DatasetSplit(
-                x=np.empty((0, image_size, image_size, 3), dtype=np.uint8), y=np.empty((0,), dtype=np.int32)
-            )
-        )
-        t_split = (
-            _load_ar_split(test_ar, max_samples_eval)
-            if test_ar
-            else DatasetSplit(
-                x=np.empty((0, image_size, image_size, 3), dtype=np.uint8), y=np.empty((0,), dtype=np.int32)
-            )
-        )
-        return ar_loader, v_split, t_split
-
+    train_domains = [d for d in PACS_DOMAINS if d != test_domain][:num_clients]
     if resolved_dir is None:
-        # Fallback synthetic PACS dataset for testing
+        print("[fedig WARNING] PACS data not found; using a random synthetic stand-in (for tests only).")
         rng = np.random.default_rng(seed)
-        train_clients = []
-        n_clients = num_clients if num_clients is not None else 3
-        for i in range(n_clients):
-            n_samples = max_samples_per_domain or 200
-            x_syn = rng.normal(size=(n_samples, image_size, image_size, 3)).astype(np.float32)
-            y_syn = rng.integers(0, 7, size=(n_samples,)).astype(np.int32)
-            train_clients.append((x_syn, y_syn))
-        n_test = max_samples_per_domain or 100
-        x_te = rng.normal(size=(n_test, image_size, image_size, 3)).astype(np.float32)
-        y_te = rng.integers(0, 7, size=(n_test,)).astype(np.int32)
-        if val_source == "target" and val_fraction > 0 and n_test > 1:
-            n_val = int(round(n_test * val_fraction))
-            perm = rng.permutation(n_test)
-            val_split = DatasetSplit(x=x_te[perm[:n_val]], y=y_te[perm[:n_val]])
-            test_split = DatasetSplit(x=x_te[perm[n_val:]], y=y_te[perm[n_val:]])
-        else:
-            train_clients, val_split = holdout_validation(train_clients, val_fraction, seed)
-            test_split = DatasetSplit(x=x_te, y=y_te)
-        return (
-            VectorizedClientDataLoader(
-                train_clients,
-                batch_size=batch_size,
-                seed=seed,
-                worker_count=worker_count,
-                num_threads=num_threads,
-                prefetch_buffer_size=prefetch_buffer_size,
-            ),
-            val_split,
-            test_split,
-        )
+        n = max_samples_per_domain or 200
 
-    try:
-        subdirs_map = {d.lower(): d for d in os.listdir(resolved_dir) if os.path.isdir(os.path.join(resolved_dir, d))}
-    except OSError:
-        subdirs_map = {}
-
-    train_domains = [d for d in PACS_DOMAINS if d.lower() != test_domain.lower()]
-    if num_clients is not None:
-        train_domains = train_domains[:num_clients]
-    client_data = []
-    for d in train_domains:
-        actual_name = subdirs_map.get(d.lower(), d)
-        dpath = os.path.join(resolved_dir, actual_name)
-        x_d, y_d = _load_domain_images(dpath, image_size=image_size, max_samples=max_samples_per_domain)
-        client_data.append((x_d, y_d))
-
-    test_actual_name = subdirs_map.get(test_domain.lower(), test_domain)
-    test_path = os.path.join(resolved_dir, test_actual_name)
-    x_test, y_test = _load_domain_images(test_path, image_size=image_size, max_samples=max_samples_per_domain)
-
-    if val_source == "target" and val_fraction > 0 and len(x_test) > 1:
-        rng = np.random.default_rng(seed)
-        n_test = len(x_test)
-        n_val = int(round(n_test * val_fraction))
-        perm = rng.permutation(n_test)
-        val_split = DatasetSplit(x=x_test[perm[:n_val]], y=y_test[perm[:n_val]])
-        test_split = DatasetSplit(x=x_test[perm[n_val:]], y=y_test[perm[n_val:]])
+        def load(_: str, cap: int | None) -> tuple[np.ndarray, np.ndarray]:
+            k = min(n, cap) if cap is not None else n
+            return (
+                rng.integers(0, 256, size=(k, image_size, image_size, 3), dtype=np.uint8),
+                rng.integers(0, len(PACS_CLASSES), size=(k,)).astype(np.int32),
+            )
     else:
-        client_data, val_split = holdout_validation(client_data, val_fraction, seed)
-        test_split = DatasetSplit(x=x_test, y=y_test)
+        subdirs = {d.lower(): d for d in os.listdir(resolved_dir) if os.path.isdir(os.path.join(resolved_dir, d))}
+
+        def load(domain: str, cap: int | None) -> tuple[np.ndarray, np.ndarray]:
+            path = os.path.join(resolved_dir, subdirs.get(domain, domain))
+            return _load_domain_images(path, image_size=image_size, max_samples=cap)
+
+    client_data, val_x, val_y = [], [], []
+    for d in train_domains:
+        x_d, y_d = load(d, max_samples_per_domain)
+        tr_idx, va_idx = domainbed_holdout(len(x_d), d, val_fraction, split_seed)
+        client_data.append((x_d[tr_idx], y_d[tr_idx]))
+        val_x.append(x_d[va_idx])
+        val_y.append(y_d[va_idx])
+    x_test, y_test = load(test_domain, max_samples_eval)
+    val_split = DatasetSplit(x=np.concatenate(val_x)[:max_samples_eval], y=np.concatenate(val_y)[:max_samples_eval])
+    test_split = DatasetSplit(x=x_test, y=y_test) if len(x_test) else _empty_split(image_size)
 
     train_loader = VectorizedClientDataLoader(
         client_data,
@@ -407,8 +257,10 @@ def create_pacs_federated(
 
 
 __all__ = [
-    "IMAGENET_MEAN",
-    "IMAGENET_STD",
+    "PACS_PROTOCOL",
+    "PACS_SPLIT_SEED",
+    "PACS_VAL_FRACTION",
+    "domainbed_holdout",
     "PACS_CLASSES",
     "PACS_DOMAINS",
     "create_pacs_federated",

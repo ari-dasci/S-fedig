@@ -1,25 +1,29 @@
 """Configuration schemas for FedIG framework."""
 
+import math
 from dataclasses import dataclass, field
 from typing import Literal
+
+# Upper bound for the default number of rounds fused into one jitted ``lax.scan`` call (bounds HBM used by
+# the stacked uint8 input block and the prefetch queue).
+MAX_DEFAULT_ROUNDS_PER_STEP = 32
 
 
 def get_dataset_metadata(dataset: str) -> tuple[tuple[int, int, int], int]:
     """Return default (image_shape, num_classes) for a dataset."""
-    if dataset in ("irm_prob_colored_mnist", "prob_colored_mnist"):
-        return (28, 28, 3), 2
-    elif dataset == "pacs":
-        return (224, 224, 3), 7
-    elif dataset == "vlcs":
-        return (64, 64, 3), 5
-    elif dataset == "waterbirds":
-        return (64, 64, 3), 2
-    elif dataset == "camelyon17":
-        return (96, 96, 3), 2
-    elif dataset == "fed_isic2019":
-        return (224, 224, 3), 8
-    else:
-        return (28, 28, 3), 2
+    return {
+        "pacs": ((224, 224, 3), 7),
+        "vlcs": ((64, 64, 3), 5),
+        "waterbirds": ((64, 64, 3), 2),
+        "camelyon17": ((96, 96, 3), 2),
+        "fed_isic2019": ((224, 224, 3), 8),
+    }.get(dataset, ((28, 28, 3), 2))
+
+
+def default_rounds_per_step(eval_every: int, total_steps: int, cap: int = MAX_DEFAULT_ROUNDS_PER_STEP) -> int:
+    """Largest divisor of gcd(eval_every, total_steps) that is <= cap, so every eval round ends a fused block."""
+    g = math.gcd(max(eval_every, 1), max(total_steps, 1))
+    return max(d for d in range(1, min(g, cap) + 1) if g % d == 0)
 
 
 @dataclass
@@ -31,6 +35,9 @@ class ExperimentConfig:
     model: Literal["simple_cnn", "resnet18", "efficientnet_b0", "mlp"] = "simple_cnn"
     precision: Literal["float32", "bfloat16"] = "bfloat16"
     pretrained: bool = False
+    norm_type: Literal["batch_norm", "group_norm"] = "batch_norm"  # ResNet-18 normalization layers
+    freeze_bn: bool = False  # Use BatchNorm running statistics during training too (DomainBed-style)
+    remat: bool = False  # Rematerialize ResNet stages (trades ~30% compute for activation memory)
 
     # Dataset & Partitioning
     dataset: Literal[
@@ -43,10 +50,7 @@ class ExperimentConfig:
         "fed_isic2019",
         "synthetic",
     ] = "irm_prob_colored_mnist"
-    test_domain: str | None = (
-        None  # e.g. "cartoon" for PACS, "VOC2007" for VLCS, "2" for Camelyon17, "5" for fed_isic2019
-    )
-    val_source: Literal["target", "train"] = "target"
+    test_domain: str | None = None  # e.g. "cartoon" for PACS, "VOC2007" for VLCS, "2" for Camelyon17, "5" for ISIC
     loss_type: Literal["cross_entropy", "focal"] = "cross_entropy"
     num_clients: int | None = None
     batch_size: int = 64
@@ -55,6 +59,65 @@ class ExperimentConfig:
     image_shape: tuple[int, int, int] = (28, 28, 3)
     normalize_imagenet: bool = True
 
+    # Federated / Training Loop
+    rounds: int = 100
+    rounds_per_step: int | None = None  # Rounds fused per jitted call; default derived from eval_every / rounds
+    seed: int = 42
+    eval_every: int = 5
+    model_selection_metric: Literal["val_loss_ema", "val_loss", "val_acc", "val_wga"] = "val_acc"
+    val_loss_ema_alpha: float = 0.2
+
+    # Optimization
+    optimizer: Literal["adam", "sgd"] = "adam"
+    learning_rate: float = 1e-3
+    weight_decay: float = 0.0  # Coupled L2: adds 2 * weight_decay * params to the aggregated gradient
+
+    # Dataset specific parameters
+    data_dir: str | None = None
+    samples_per_client: int | None = None
+    val_fraction: float = 0.2  # held-out fraction of each training domain used for validation (model selection)
+    beta_alpha: float = 8.5
+    beta_beta: float = 2.0
+    skew_mode: Literal["unidirectional", "bidirectional", "extreme"] = "unidirectional"
+    data_workers: int = 0  # Number of multi-process workers for Grain (0 = in-process)
+    data_threads: int = 4  # Number of reader threads for Grain prefetching (background async I/O)
+    data_prefetch: int = 4  # Buffer size for Grain prefetching (and fused blocks queued on device)
+    max_samples_eval: int | None = None  # Cap evaluation set size for ultra-fast validation during sweeps
+    eval_test_always: bool = False  # If False, only evaluates test split on improvements and final round
+
+    # Logging (Weights & Biases only)
+    no_log: bool = False
+    wandb_project: str = "fedig"
+    wandb_group: str | None = None
+    wandb_name: str | None = None
+    wandb_tags: list[str] = field(default_factory=list)
+    wandb_mode: Literal["online", "offline", "disabled"] = "online"
+
+    # Method-specific parameters
+    # FedIG
+    mu: float = 0.05
+    lambda_min: float = -10.0
+    beta: float = 0.5  # momentum
+    use_projection: bool = True
+
+    # FedSR
+    z_dim: int = 128
+    l2r_coeff: float = 1e-2
+    cmi_coeff: float = 5e-4
+    stats_momentum: float = 0.9
+
+    # FedIIR
+    gamma: float = 1.0
+
+    # V-REx (Centralized)
+    variance_weight: float = 1.0
+    epochs: int = 100
+
+    @property
+    def total_steps(self) -> int:
+        """Number of training steps: epochs for centralized V-REx, communication rounds otherwise."""
+        return self.epochs if self.method == "vrex" else self.rounds
+
     def __post_init__(self) -> None:
         default_shape, default_classes = get_dataset_metadata(self.dataset)
         if self.num_classes == 2 and default_classes != 2:
@@ -62,12 +125,7 @@ class ExperimentConfig:
         if self.image_shape == (28, 28, 3) and default_shape != (28, 28, 3):
             self.image_shape = default_shape
         if self.num_clients is None:
-            if self.dataset == "fed_isic2019":
-                self.num_clients = 4
-            elif self.dataset in ("pacs", "camelyon17"):
-                self.num_clients = 3
-            else:
-                self.num_clients = 2
+            self.num_clients = {"fed_isic2019": 4, "pacs": 3, "camelyon17": 3}.get(self.dataset, 2)
         if self.dataset == "pacs":
             if self.test_domain is None:
                 self.test_domain = "cartoon"
@@ -91,55 +149,10 @@ class ExperimentConfig:
         if self.dataset in ("irm_prob_colored_mnist", "prob_colored_mnist", "synthetic"):
             self.normalize_imagenet = False
 
-    # Federated / Training Loop
-    rounds: int = 100
-    seed: int = 42
-    eval_every: int = 5
-    model_selection_metric: Literal["val_loss_ema", "val_loss", "val_acc", "val_wga"] = "val_acc"
-    val_loss_ema_alpha: float = 0.2
-
-    # Optimization
-    optimizer: Literal["adam", "sgd"] = "adam"
-    learning_rate: float = 1e-3
-    weight_decay: float = 0.0
-
-    # Dataset specific parameters
-    data_dir: str | None = None
-    samples_per_client: int | None = None
-    val_fraction: float = 0.2  # held-out fraction of training data for validation (model selection)
-    beta_alpha: float = 8.5
-    beta_beta: float = 2.0
-    skew_mode: Literal["unidirectional", "bidirectional", "extreme"] = "unidirectional"
-    data_workers: int = 0  # Number of multi-process workers for Grain (0 = in-process)
-    data_threads: int = 4  # Number of reader threads for Grain prefetching (background async I/O)
-    data_prefetch: int = 4  # Buffer size for Grain prefetching
-    max_samples_eval: int | None = None  # Cap evaluation set size for ultra-fast validation during sweeps
-    eval_test_always: bool = False  # If False, only evaluates test split on improvements and final round
-
-    # Logging (Weights & Biases only)
-    no_log: bool = False
-    wandb_project: str = "fedig"
-    wandb_group: str | None = None
-    wandb_name: str | None = None
-    wandb_tags: list[str] = field(default_factory=list)
-    wandb_mode: Literal["online", "offline", "disabled"] = "online"
-
-    # Method-specific parameters (populated per method)
-    # FedIG
-    mu: float = 0.05
-    lambda_min: float = -10.0
-    beta: float = 0.5  # momentum
-    use_projection: bool = True
-
-    # FedSR
-    z_dim: int = 128
-    l2r_coeff: float = 1e-2
-    cmi_coeff: float = 5e-4
-    stats_momentum: float = 0.9
-
-    # FedIIR
-    gamma: float = 1.0
-
-    # V-REx (Centralized)
-    variance_weight: float = 1.0
-    epochs: int = 100
+        if self.rounds_per_step is None:
+            self.rounds_per_step = default_rounds_per_step(self.eval_every, self.total_steps)
+        elif self.eval_every % self.rounds_per_step or self.total_steps % self.rounds_per_step:
+            raise ValueError(
+                f"rounds_per_step={self.rounds_per_step} must divide eval_every={self.eval_every} "
+                f"and the number of training steps ({self.total_steps})."
+            )

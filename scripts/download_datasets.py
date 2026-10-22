@@ -398,7 +398,6 @@ def download_pacs(
     to_arrayrecord: bool = False,
     image_size: int = 224,
     test_domain: str = "cartoon",
-    val_source: str = "target",
 ) -> str:
     """Download and extract PACS dataset into data_dir/PACS."""
     target_dir = os.path.join(data_dir, "PACS")
@@ -406,8 +405,8 @@ def download_pacs(
 
     domains = ["art_painting", "cartoon", "photo", "sketch"]
     has_domains = all(os.path.isdir(os.path.join(target_dir, d)) for d in domains)
-    has_ar = os.path.isfile(os.path.join(target_dir, "pacs_train.arrayrecord")) and os.path.isfile(
-        os.path.join(target_dir, "pacs_partition.npz")
+    has_ar = os.path.isfile(os.path.join(target_dir, f"pacs_{test_domain}_train.arrayrecord")) and os.path.isfile(
+        os.path.join(target_dir, f"pacs_{test_domain}_partition.npz")
     )
 
     if not force and not mock:
@@ -428,7 +427,6 @@ def download_pacs(
                 output_dir=target_dir,
                 image_size=image_size,
                 test_domain=test_domain,
-                val_source=val_source,
             )
         return target_dir
 
@@ -460,7 +458,6 @@ def download_pacs(
                 output_dir=target_dir,
                 image_size=image_size,
                 test_domain=test_domain,
-                val_source=val_source,
             )
         return target_dir
 
@@ -522,7 +519,6 @@ def download_pacs(
             output_dir=target_dir,
             image_size=image_size,
             test_domain=test_domain,
-            val_source=val_source,
         )
 
     # Pre-download ResNet-18 ImageNet weights while internet is available
@@ -792,7 +788,6 @@ def download_all(
     to_arrayrecord: bool = False,
     image_size: int = 64,
     test_domain: str = "cartoon",
-    val_source: str = "target",
     test_center: int = 5,
     val_center: int = 4,
 ) -> dict[str, str]:
@@ -809,7 +804,6 @@ def download_all(
         to_arrayrecord=to_arrayrecord,
         image_size=224 if image_size == 64 else image_size,
         test_domain=test_domain,
-        val_source=val_source,
     )
     results["vlcs"] = download_vlcs(data_dir, unpack=unpack, force=force, mock=mock)
     results["waterbirds"] = download_waterbirds(data_dir, unpack=unpack, force=force, mock=mock)
@@ -880,13 +874,6 @@ def main():
         help="Held-out domain for PACS (default: cartoon)",
     )
     parser.add_argument(
-        "--val-source",
-        type=str,
-        default="target",
-        choices=["target", "train"],
-        help="Source of validation split ('target' held-out from test domain, 'train' from training clients)",
-    )
-    parser.add_argument(
         "--test-center",
         type=int,
         default=5,
@@ -925,7 +912,6 @@ def main():
             to_arrayrecord=args.to_arrayrecord,
             image_size=args.image_size,
             test_domain=args.test_domain,
-            val_source=args.val_source,
             test_center=args.test_center,
             val_center=args.val_center,
         )
@@ -940,7 +926,6 @@ def main():
             to_arrayrecord=args.to_arrayrecord,
             image_size=args.image_size,
             test_domain=args.test_domain,
-            val_source=args.val_source,
         )
     elif args.dataset == "vlcs":
         download_vlcs(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)

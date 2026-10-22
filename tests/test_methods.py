@@ -1,203 +1,247 @@
-"""Unit tests for federated optimization methods and V-REx baseline."""
+"""Unit and equivalence tests for federated methods, the fused training step and evaluation."""
 
 import jax
 import jax.numpy as jnp
+import numpy as np
+import optax
+import pytest
 from flax import nnx
 
-from fedig.methods.base import ISIC2019_FLAMBY_ALPHA, compute_loss, weighted_focal_loss
+from fedig.config import ExperimentConfig
+from fedig.methods.base import ISIC2019_FLAMBY_ALPHA, compute_loss, preprocess_model_input, weighted_focal_loss
 from fedig.methods.fedavg import FedAvg
 from fedig.methods.fedig import FedIG
 from fedig.methods.fediir import FedIIR
 from fedig.methods.fedsr import FedSR
 from fedig.methods.vrex import CentralizedVReX
 from fedig.models import create_model
+from fedig.optim.simplex import apply_lambda_momentum, compute_kkt_lambdas
+from fedig.training.common import build_optimizer, make_train_step
+from fedig.training.evaluation import evaluate, prepare_eval_set
+
+RNG = jax.random.PRNGKey(0)
 
 
-def test_fedavg_step_round():
-    rngs = nnx.Rngs(0)
-    model = create_model("simple_cnn", num_classes=2, rngs=rngs)
-    method = FedAvg(model=model, num_clients=2, num_classes=2, learning_rate=0.01)
+def _cohort(num_clients=3, batch=4, size=12, dtype=jnp.float32, seed=0):
+    k1, k2 = jax.random.split(jax.random.PRNGKey(seed))
+    if dtype == jnp.uint8:
+        x = jax.random.randint(k1, (num_clients, batch, size, size, 3), 0, 256).astype(jnp.uint8)
+    else:
+        x = jax.random.normal(k1, (num_clients, batch, size, size, 3), dtype)
+    y = jax.random.randint(k2, (num_clients, batch), 0, 2)
+    return x, y
 
-    step_fn = jax.jit(method.step_round)
-    x = jnp.ones((2, 4, 28, 28, 3), dtype=jnp.float32)
-    y = jnp.array([[0, 1, 0, 1], [1, 0, 1, 0]], dtype=jnp.int32)
-    rng = jax.random.PRNGKey(1)
 
-    new_params, new_opt, state, metrics = step_fn(
-        method.params, method.opt_state, method.init_method_state(), x, y, rng
-    )
+def _cnn(seed=0, **kw):
+    return create_model("simple_cnn", num_classes=2, rngs=nnx.Rngs(seed), **kw)
 
+
+def _tree_allclose(a, b, rtol=1e-5, atol=1e-6):
+    return all(jax.tree.leaves(jax.tree.map(lambda u, v: bool(jnp.allclose(u, v, rtol=rtol, atol=atol)), a, b)))
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: FedAvg(_cnn(), 3, num_classes=2),
+        lambda: FedIG(_cnn(), 3, num_classes=2, lambda_min=-1.0),
+        lambda: FedIIR(_cnn(), 3, num_classes=2),
+        lambda: FedSR(create_model("simple_cnn", is_fedsr=True, z_dim=16, rngs=nnx.Rngs(0)), 3, z_dim=16),
+        lambda: CentralizedVReX(_cnn(), num_envs=3, num_classes=2),
+    ],
+)
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.uint8])
+def test_step_round_all_methods(build, dtype):
+    method = build()
+    x, y = _cohort(dtype=dtype)
+    state, metrics = jax.jit(method.step_round, donate_argnums=(0,))(method.init_state(), x, y, RNG)
     assert "loss_mean" in metrics
-    assert not jnp.isnan(metrics["loss_mean"])
+    assert all(bool(jnp.isfinite(v)) for v in metrics.values())
+    assert jax.tree.structure(state) == jax.tree.structure(method.init_state())
 
 
-def test_fedig_step_round_projected_and_unconstrained():
-    rngs = nnx.Rngs(0)
-    model = create_model("simple_cnn", num_classes=2, rngs=rngs)
+def test_fedig_lambdas_on_simplex():
+    method = FedIG(_cnn(), 3, num_classes=2, mu=0.05, lambda_min=-1.0, beta=0.5, use_projection=True)
+    state, _ = jax.jit(method.step_round)(method.init_state(), *_cohort(), RNG)
+    assert jnp.allclose(jnp.sum(state.method_state.lambdas), 1.0, atol=1e-5)
+    assert jnp.all(state.method_state.lambdas >= -1.0 - 1e-6)
 
-    # 1. Projected mode
-    fedig_proj = FedIG(
-        model=model,
-        num_clients=3,
+
+def test_client_vjp_matches_per_client_gradients():
+    """One VJP with cotangent w equals sum_k w_k * grad loss_k computed client by client."""
+    method = FedAvg(_cnn(), 3, num_classes=2, compute_dtype=jnp.float32)
+    state = method.init_state()
+    x, y = _cohort()
+    w = jnp.array([0.7, -0.2, 0.5])
+
+    losses, _, weighted_grad = method.client_vjp(method.client_loss, state.params, state.model_state, x, y)
+    vjp_grad = weighted_grad(w)
+
+    def loss_k(p, xk, yk):
+        return method.client_loss(p, state.model_state, xk, yk)[0]
+
+    per_client = jax.vmap(jax.grad(loss_k), in_axes=(None, 0, 0))(state.params, x, y)
+    reference = jax.tree.map(lambda g: jnp.tensordot(w, g, axes=(0, 0)), per_client)
+    assert _tree_allclose(vjp_grad, reference)
+    assert jnp.allclose(losses, jax.vmap(loss_k, in_axes=(None, 0, 0))(state.params, x, y))
+
+
+def test_fedig_step_matches_reference_update():
+    """FedIG via VJP == old algorithm (per-client grads, KKT + momentum lambdas, tensordot, optimizer)."""
+    method = FedIG(
+        _cnn(),
+        3,
         num_classes=2,
         mu=0.05,
-        lambda_min=-1.0,
+        lambda_min=-2.0,
         beta=0.5,
-        use_projection=True,
+        compute_dtype=jnp.float32,
+        optimizer=optax.sgd(0.1),
     )
-    step_proj = jax.jit(fedig_proj.step_round)
-    x = jnp.ones((3, 4, 28, 28, 3), dtype=jnp.float32)
-    y = jnp.array([[0, 1, 0, 1], [1, 0, 1, 0], [0, 0, 1, 1]], dtype=jnp.int32)
-    rng = jax.random.PRNGKey(2)
+    state = method.init_state()
+    x, y = _cohort()
 
-    _, _, new_state, metrics = step_proj(
-        fedig_proj.params, fedig_proj.opt_state, fedig_proj.init_method_state(), x, y, rng
+    def loss_k(p, xk, yk):
+        return method.client_loss(p, state.model_state, xk, yk)[0]
+
+    losses, grads = jax.vmap(jax.value_and_grad(loss_k), in_axes=(None, 0, 0))(state.params, x, y)
+    lambdas = apply_lambda_momentum(
+        state.method_state.lambdas, compute_kkt_lambdas(losses, 0.05, -2.0, True), 0.5, -2.0, True
     )
-    assert jnp.allclose(jnp.sum(new_state.lambdas), 1.0, atol=1e-5)
-    assert jnp.all(new_state.lambdas >= -1.0 - 1e-6)
-    assert not jnp.isnan(metrics["loss_mean"])
+    agg = jax.tree.map(lambda g: jnp.tensordot(lambdas, g, axes=(0, 0)), grads)
+    expected = jax.tree.map(lambda p, g: p - 0.1 * g, state.params, agg)
 
-    # 2. Unconstrained mode
-    fedig_unconstr = FedIG(
-        model=model,
-        num_clients=3,
-        num_classes=2,
-        mu=0.05,
-        lambda_min=-50.0,
-        beta=0.5,
-        use_projection=False,
-    )
-    step_unconstr = jax.jit(fedig_unconstr.step_round)
-    _, _, new_state_u, metrics_u = step_unconstr(
-        fedig_unconstr.params, fedig_unconstr.opt_state, fedig_unconstr.init_method_state(), x, y, rng
-    )
-    assert jnp.allclose(jnp.sum(new_state_u.lambdas), 1.0, atol=1e-5)
+    new_state, _ = method.step_round(state, x, y, RNG)
+    assert jnp.allclose(new_state.method_state.lambdas, lambdas, atol=1e-6)
+    assert _tree_allclose(new_state.params, expected)
 
 
-def test_fedsr_step_round():
-    rngs = nnx.Rngs(0)
-    model = create_model("simple_cnn", num_classes=2, is_fedsr=True, z_dim=32, rngs=rngs)
-    method = FedSR(
-        model=model,  # type: ignore
-        num_clients=2,
-        num_classes=2,
-        z_dim=32,
-        l2r_coeff=1e-2,
-        cmi_coeff=1e-3,
-    )
+def test_fediir_fused_matches_two_phase_reference():
+    """Single-pass FedIIR == original two-phase algorithm (3 backbone passes, consensus gradient as constant)."""
+    method = FedIIR(_cnn(), 3, num_classes=2, gamma=2.0, compute_dtype=jnp.float32, optimizer=optax.sgd(0.1))
+    state = method.init_state()
+    x, y = _cohort()
+    graphdef, ms = method.graphdef, state.model_state
 
-    step_fn = jax.jit(method.step_round)
-    x = jnp.ones((2, 4, 28, 28, 3), dtype=jnp.float32)
-    y = jnp.array([[0, 1, 0, 1], [1, 0, 1, 0]], dtype=jnp.int32)
-    rng = jax.random.PRNGKey(3)
+    def risk(p, xk, yk):
+        m = nnx.merge(graphdef, p, ms)
+        return compute_loss(m(xk), yk, 2)
 
-    _, _, new_state, metrics = step_fn(method.params, method.opt_state, method.init_method_state(), x, y, rng)
-    assert "loss_mean" in metrics
-    assert "loss_cmi" in metrics
-    assert not jnp.isnan(metrics["loss_mean"])
-    # Running statistics should be updated
-    assert new_state.class_mus.shape == (2, 2, 32)
+    def clf_grad(p, xk, yk):
+        def loss_clf(clf_p):
+            full = nnx.State({"backbone": p["backbone"], "classifier": clf_p})
+            return risk(full, xk, yk)
 
+        return jax.grad(loss_clf)(p["classifier"])
 
-def test_fediir_step_round():
-    rngs = nnx.Rngs(0)
-    model = create_model("simple_cnn", num_classes=2, rngs=rngs)
-    method = FedIIR(model=model, num_clients=2, num_classes=2, gamma=1.0)
+    g_bar = jax.tree.map(lambda g: g.mean(0), jax.vmap(clf_grad, in_axes=(None, 0, 0))(state.params, x, y))
 
-    step_fn = jax.jit(method.step_round)
-    x = jnp.ones((2, 4, 28, 28, 3), dtype=jnp.float32)
-    y = jnp.array([[0, 1, 0, 1], [1, 0, 1, 0]], dtype=jnp.int32)
-    rng = jax.random.PRNGKey(4)
+    def objective(p, xk, yk):
+        local = clf_grad(p, xk, yk)
+        pen = sum(jnp.sum(jnp.square(a - b)) for a, b in zip(jax.tree.leaves(local), jax.tree.leaves(g_bar)))
+        return risk(p, xk, yk) + 0.5 * 2.0 * pen
 
-    _, _, new_state, metrics = step_fn(method.params, method.opt_state, method.init_method_state(), x, y, rng)
-    assert "penalty_mean" in metrics
-    assert not jnp.isnan(metrics["loss_mean"])
-    assert not jnp.isnan(metrics["penalty_mean"])
+    grads = jax.vmap(jax.grad(objective), in_axes=(None, 0, 0))(state.params, x, y)
+    expected = jax.tree.map(lambda p, g: p - 0.1 * g.mean(0), state.params, grads)
+
+    new_state, _ = method.step_round(state, x, y, RNG)
+    assert _tree_allclose(new_state.params, expected, rtol=1e-4, atol=1e-6)
 
 
-def test_centralized_vrex_step():
-    rngs = nnx.Rngs(0)
-    model = create_model("simple_cnn", num_classes=2, rngs=rngs)
-    vrex = CentralizedVReX(model=model, num_classes=2, num_envs=2, variance_weight=1.0)
+def test_fused_rounds_match_sequential_rounds():
+    """k rounds in one lax.scan call == k single-round calls (FedIG is deterministic given the data)."""
+    k = 3
+    xs, ys = zip(*[_cohort(seed=s) for s in range(k)])
+    xs, ys = jnp.stack(xs), jnp.stack(ys)
 
-    step_fn = jax.jit(vrex.train_step)
-    x_envs = jnp.ones((2, 4, 28, 28, 3), dtype=jnp.float32)
-    y_envs = jnp.array([[0, 1, 0, 1], [1, 0, 1, 0]], dtype=jnp.int32)
+    def build():
+        return FedIG(_cnn(), 3, num_classes=2, compute_dtype=jnp.float32)
 
-    _, _, metrics = step_fn(vrex.params, vrex.opt_state, x_envs, y_envs)
-    assert "loss_vrex" in metrics
-    assert "loss_variance" in metrics
-    assert not jnp.isnan(metrics["loss_vrex"])
+    fused = build()
+    state, metrics = make_train_step(fused)(fused.init_state(), xs, ys, RNG)
+    assert metrics["loss_mean"].shape == (k,)
+
+    seq = build()
+    s = seq.init_state()
+    step = jax.jit(seq.step_round)
+    for i in range(k):
+        s, _ = step(s, xs[i], ys[i], RNG)
+    assert _tree_allclose(state.params, s.params, rtol=1e-4)
+    assert jnp.allclose(state.method_state.lambdas, s.method_state.lambdas, atol=1e-6)
 
 
-def test_all_methods_uint8_and_bfloat16_h100():
-    """Verify all 5 methods handle compact uint8 images with bfloat16 and buffer donation."""
-    rng = jax.random.PRNGKey(42)
-    x_uint8 = jnp.full((2, 4, 28, 28, 3), 128, dtype=jnp.uint8)
-    y = jnp.array([[0, 1, 0, 1], [1, 0, 1, 0]], dtype=jnp.int32)
+def test_weight_decay_optimizer_equals_manual_l2():
+    """build_optimizer's coupled decay == the old manual ``grad + 2 * wd * params`` before Adam."""
+    cfg = ExperimentConfig(optimizer="adam", learning_rate=1e-2, weight_decay=0.1)
+    params = {"w": jnp.array([1.0, -2.0, 3.0])}
+    grad = {"w": jnp.array([0.5, 0.5, -0.5])}
+    opt = build_optimizer(cfg)
+    upd, _ = opt.update(grad, opt.init(params), params)
+    ref_opt = optax.adam(1e-2)
+    ref_upd, _ = ref_opt.update({"w": grad["w"] + 0.2 * params["w"]}, ref_opt.init(params), params)
+    assert jnp.allclose(upd["w"], ref_upd["w"])
 
-    # 1. FedAvg
-    m_fedavg = create_model("simple_cnn", num_classes=2, dtype=jnp.bfloat16, rngs=nnx.Rngs(1))
-    fedavg = FedAvg(m_fedavg, num_clients=2, num_classes=2, compute_dtype=jnp.bfloat16)
-    step_fedavg = jax.jit(fedavg.step_round, donate_argnums=(0, 1))
-    p1, o1, _, met1 = step_fedavg(fedavg.params, fedavg.opt_state, None, x_uint8, y, rng)
-    assert not jnp.isnan(met1["loss_mean"])
 
-    # 2. FedIG
-    m_fedig = create_model("simple_cnn", num_classes=2, dtype=jnp.bfloat16, rngs=nnx.Rngs(2))
-    fedig = FedIG(m_fedig, num_clients=2, num_classes=2, compute_dtype=jnp.bfloat16)
-    step_fedig = jax.jit(fedig.step_round, donate_argnums=(0, 1))
-    p2, o2, _, met2 = step_fedig(fedig.params, fedig.opt_state, fedig.init_method_state(), x_uint8, y, rng)
-    assert not jnp.isnan(met2["loss_mean"])
+def test_batchnorm_stats_averaged_over_clients_and_eval_uses_running_stats():
+    model = create_model("resnet18", num_classes=2, image_size=16, rngs=nnx.Rngs(0))
+    method = FedAvg(model, 2, num_classes=2, compute_dtype=jnp.float32)
+    state = method.init_state()
+    x, y = _cohort(num_clients=2, size=16)
 
-    # 3. FedSR
-    m_fedsr = create_model("simple_cnn", num_classes=2, is_fedsr=True, z_dim=32, dtype=jnp.bfloat16, rngs=nnx.Rngs(3))
-    fedsr = FedSR(m_fedsr, num_clients=2, num_classes=2, z_dim=32, compute_dtype=jnp.bfloat16)
-    step_fedsr = jax.jit(fedsr.step_round, donate_argnums=(0, 1))
-    p3, o3, _, met3 = step_fedsr(fedsr.params, fedsr.opt_state, fedsr.init_method_state(), x_uint8, y, rng)
-    assert not jnp.isnan(met3["loss_mean"])
+    _, client_states, _ = method.client_vjp(method.client_loss, state.params, state.model_state, x, y)
+    new_state, _ = method.step_round(state, x, y, RNG)
+    mean_k = jax.tree.map(lambda v: v.mean(0), client_states)
+    assert _tree_allclose(new_state.model_state, mean_k)
+    stem_mean = new_state.model_state["backbone"]["norm1"]["mean"][...]
+    assert not jnp.allclose(stem_mean, 0.0)
 
-    # 4. FedIIR
-    m_fediir = create_model("simple_cnn", num_classes=2, dtype=jnp.bfloat16, rngs=nnx.Rngs(4))
-    fediir = FedIIR(m_fediir, num_clients=2, num_classes=2, compute_dtype=jnp.bfloat16)
-    step_fediir = jax.jit(fediir.step_round, donate_argnums=(0, 1))
-    p4, o4, _, met4 = step_fediir(fediir.params, fediir.opt_state, fediir.init_method_state(), x_uint8, y, rng)
-    assert not jnp.isnan(met4["loss_mean"])
+    # Eval graph: per-sample predictions do not depend on the rest of the batch (running statistics).
+    eval_model = nnx.merge(method.eval_graphdef, new_state.params, new_state.model_state)
+    full = eval_model(x[0])
+    single = eval_model(x[0][:1])
+    assert jnp.allclose(full[:1], single, atol=1e-4)
 
-    # 5. VReX
-    m_vrex = create_model("simple_cnn", num_classes=2, dtype=jnp.bfloat16, rngs=nnx.Rngs(5))
-    vrex = CentralizedVReX(m_vrex, num_classes=2, num_envs=2, compute_dtype=jnp.bfloat16)
-    step_vrex = jax.jit(vrex.train_step, donate_argnums=(0, 1))
-    p5, o5, met5 = step_vrex(vrex.params, vrex.opt_state, x_uint8, y)
-    assert not jnp.isnan(met5["loss_vrex"])
+
+def test_freeze_bn_keeps_running_stats():
+    model = create_model("resnet18", num_classes=2, image_size=16, rngs=nnx.Rngs(0))
+    method = FedAvg(model, 2, num_classes=2, freeze_bn=True)
+    state = method.init_state()
+    new_state, _ = method.step_round(state, *_cohort(num_clients=2, size=16), RNG)
+    assert _tree_allclose(new_state.model_state, state.model_state)
+
+
+@pytest.mark.parametrize("n", [10, 16, 3])
+def test_device_evaluation_matches_reference(n):
+    method = FedAvg(_cnn(), 2, num_classes=2, compute_dtype=jnp.float32)
+    state = method.init_state()
+    rng = np.random.default_rng(0)
+    x = rng.integers(0, 256, size=(n, 12, 12, 3), dtype=np.uint8)
+    y = rng.integers(0, 2, size=(n,)).astype(np.int32)
+    groups = np.arange(n) % 2
+
+    es = prepare_eval_set(x, y, groups, batch_size=4)
+    assert es.full_x is None or es.full_x.dtype == jnp.uint8
+    res = evaluate(method.eval_graphdef, state.params, state.model_state, es, 2, compute_dtype=jnp.float32)
+
+    model = nnx.merge(method.eval_graphdef, state.params, state.model_state)
+    logits = model(preprocess_model_input(jnp.asarray(x), jnp.float32))
+    preds = np.asarray(jnp.argmax(logits, -1))
+    assert np.isclose(res.loss, float(compute_loss(logits, jnp.asarray(y), 2)), atol=1e-5)
+    assert np.isclose(res.acc, np.mean(preds == y))
+    assert res.wga == min(np.mean((preds == y)[groups == g]) for g in (0, 1))
 
 
 def test_focal_loss_and_methods():
-    """Verify FLamby weighted focal loss computation and integration with FedAvg and FedIG."""
     logits = jnp.zeros((4, 8), dtype=jnp.float32)
     y = jnp.array([0, 1, 5, 7], dtype=jnp.int32)
-
     loss_focal = weighted_focal_loss(logits, y, alpha=ISIC2019_FLAMBY_ALPHA, gamma=2.0)
     assert loss_focal.shape == ()
     assert loss_focal > 0.0
+    assert not jnp.isnan(compute_loss(logits, y, num_classes=8, loss_type="focal"))
 
-    # compute_loss with loss_type="focal"
-    loss_val = compute_loss(logits, y, num_classes=8, loss_type="focal")
-    assert not jnp.isnan(loss_val)
-
-    # Test FedAvg with focal loss
-    rng = jax.random.PRNGKey(42)
-    m_fedavg = create_model("simple_cnn", num_classes=8, rngs=nnx.Rngs(1))
-    fedavg = FedAvg(m_fedavg, num_clients=2, num_classes=8, loss_type="focal")
-    step_fedavg = jax.jit(fedavg.step_round)
+    m = create_model("simple_cnn", num_classes=8, rngs=nnx.Rngs(2))
+    fedig = FedIG(m, 2, num_classes=8, loss_type="focal")
     x = jnp.ones((2, 4, 28, 28, 3), dtype=jnp.float32)
     y_cohort = jnp.array([[0, 1, 2, 3], [4, 5, 6, 7]], dtype=jnp.int32)
-    _, _, _, met_avg = step_fedavg(fedavg.params, fedavg.opt_state, None, x, y_cohort, rng)
-    assert not jnp.isnan(met_avg["loss_mean"])
-
-    # Test FedIG with focal loss
-    m_fedig = create_model("simple_cnn", num_classes=8, rngs=nnx.Rngs(2))
-    fedig = FedIG(m_fedig, num_clients=2, num_classes=8, loss_type="focal")
-    step_fedig = jax.jit(fedig.step_round)
-    _, _, _, met_ig = step_fedig(fedig.params, fedig.opt_state, fedig.init_method_state(), x, y_cohort, rng)
-    assert not jnp.isnan(met_ig["loss_mean"])
+    _, met = jax.jit(fedig.step_round)(fedig.init_state(), x, y_cohort, RNG)
+    assert not jnp.isnan(met["loss_mean"])

@@ -2,9 +2,7 @@
 
 import os
 
-import jax.numpy as jnp
 import numpy as np
-import pytest
 
 from fedig.config import ExperimentConfig
 from fedig.data import (
@@ -51,9 +49,9 @@ def test_colorize_images_vectorized():
 def test_irm_prob_colored_mnist_loader():
     train_loader, _val, test_split = create_irm_prob_colored_mnist(batch_size=16, samples_per_client=100, seed=42)
     assert train_loader.num_clients == 2
-    batch = train_loader.sample_batch()
-    assert batch.x.shape == (2, 16, 28, 28, 3)
-    assert batch.y.shape == (2, 16)
+    batch = next(iter(train_loader))
+    assert batch["x"].shape == (2, 16, 28, 28, 3)
+    assert batch["y"].shape == (2, 16)
     assert len(test_split.x) > 0
 
 
@@ -62,23 +60,23 @@ def test_prob_colored_mnist_loader():
         num_clients=4, samples_per_client=50, batch_size=8, seed=42
     )
     assert train_loader.num_clients == 4
-    batch = train_loader.sample_batch()
-    assert batch.x.shape == (4, 8, 28, 28, 3)
-    assert batch.y.shape == (4, 8)
+    batch = next(iter(train_loader))
+    assert batch["x"].shape == (4, 8, 28, 28, 3)
+    assert batch["y"].shape == (4, 8)
 
 
 def test_pacs_and_vlcs_loaders():
     # PACS
     pacs_loader, _val, pacs_test = create_pacs_federated(test_domain="sketch", image_size=32, batch_size=4)
     assert pacs_loader.num_clients == 3
-    batch = pacs_loader.sample_batch()
-    assert batch.x.shape == (3, 4, 32, 32, 3)
+    batch = next(iter(pacs_loader))
+    assert batch["x"].shape == (3, 4, 32, 32, 3)
 
     # VLCS
     vlcs_loader, _val, vlcs_test = create_vlcs_federated(test_domain="VOC2007", image_size=32, batch_size=4)
     assert vlcs_loader.num_clients == 3
-    batch_v = vlcs_loader.sample_batch()
-    assert batch_v.x.shape == (3, 4, 32, 32, 3)
+    batch_v = next(iter(vlcs_loader))
+    assert batch_v["x"].shape == (3, 4, 32, 32, 3)
 
 
 def test_waterbirds_loader():
@@ -87,16 +85,16 @@ def test_waterbirds_loader():
         num_clients=4, image_size=32, batch_size=4, max_samples=100, use_embeddings=False
     )
     assert wb_loader.num_clients == 4
-    batch = wb_loader.sample_batch()
-    assert batch.x.shape == (4, 4, 32, 32, 3)
+    batch = next(iter(wb_loader))
+    assert batch["x"].shape == (4, 4, 32, 32, 3)
 
     # Test pre-extracted embeddings loading
     wb_loader_emb, _val_emb, wb_test_emb = create_waterbirds_federated(
         num_clients=4, batch_size=4, max_samples=100, use_embeddings=True
     )
     assert wb_loader_emb.num_clients == 4
-    batch_emb = wb_loader_emb.sample_batch()
-    assert batch_emb.x.shape == (4, 4, 2048)
+    batch_emb = next(iter(wb_loader_emb))
+    assert batch_emb["x"].shape == (4, 4, 2048)
 
 
 def test_camelyon17_loader():
@@ -105,9 +103,9 @@ def test_camelyon17_loader():
         image_size=32, batch_size=4, max_samples_per_client=20
     )
     assert cam_loader.num_clients == 3
-    batch = cam_loader.sample_batch()
-    assert batch.x.shape == (3, 4, 32, 32, 3)
-    assert batch.y.shape == (3, 4)
+    batch = next(iter(cam_loader))
+    assert batch["x"].shape == (3, 4, 32, 32, 3)
+    assert batch["y"].shape == (3, 4)
     assert len(val_split.x) > 0
     assert len(test_split.x) > 0
 
@@ -118,9 +116,9 @@ def test_fed_isic2019_loader():
         image_size=32, batch_size=4, max_samples_per_client=20
     )
     assert isic_loader.num_clients == 4
-    batch = isic_loader.sample_batch()
-    assert batch.x.shape == (4, 4, 32, 32, 3)
-    assert batch.y.shape == (4, 4)
+    batch = next(iter(isic_loader))
+    assert batch["x"].shape == (4, 4, 32, 32, 3)
+    assert batch["y"].shape == (4, 4)
     assert len(val_split.x) > 0
     assert len(test_split.x) > 0
 
@@ -190,54 +188,54 @@ def test_mock_datasets_loaded_by_loaders(tmp_path):
         batch_size=8, samples_per_client=10, data_dir=mock_dir, seed=42
     )
     assert irm_loader.num_clients == 2
-    batch = irm_loader.sample_batch()
-    assert batch.x.shape == (2, 8, 28, 28, 3)
+    batch = next(iter(irm_loader))
+    assert batch["x"].shape == (2, 8, 28, 28, 3)
 
     # Test Prob Colored MNIST with data_dir
     prob_loader, _val, prob_split = create_prob_colored_mnist(
         num_clients=3, samples_per_client=10, batch_size=4, data_dir=mock_dir, seed=42
     )
     assert prob_loader.num_clients == 3
-    batch = prob_loader.sample_batch()
-    assert batch.x.shape == (3, 4, 28, 28, 3)
+    batch = next(iter(prob_loader))
+    assert batch["x"].shape == (3, 4, 28, 28, 3)
 
     # Test PACS with data_dir (loads real generated JPEG mock images from disk)
     pacs_loader, _val, pacs_split = create_pacs_federated(
         test_domain="sketch", image_size=16, batch_size=2, data_dir=mock_dir, seed=42
     )
     assert pacs_loader.num_clients == 3
-    batch = pacs_loader.sample_batch()
-    assert batch.x.shape == (3, 2, 16, 16, 3)
+    batch = next(iter(pacs_loader))
+    assert batch["x"].shape == (3, 2, 16, 16, 3)
 
     # Test VLCS with data_dir
     vlcs_loader, _val, vlcs_split = create_vlcs_federated(
         test_domain="VOC2007", image_size=16, batch_size=2, data_dir=mock_dir, seed=42
     )
     assert vlcs_loader.num_clients == 3
-    batch = vlcs_loader.sample_batch()
-    assert batch.x.shape == (3, 2, 16, 16, 3)
+    batch = next(iter(vlcs_loader))
+    assert batch["x"].shape == (3, 2, 16, 16, 3)
 
     # Test Waterbirds with data_dir
     wb_loader, _val, wb_split = create_waterbirds_federated(
         num_clients=2, image_size=16, batch_size=2, data_dir=mock_dir, seed=42
     )
     assert wb_loader.num_clients == 2
-    batch = wb_loader.sample_batch()
-    assert batch.x.shape == (2, 2, 16, 16, 3)
+    batch = next(iter(wb_loader))
+    assert batch["x"].shape == (2, 2, 16, 16, 3)
 
     # Test Camelyon17 with data_dir
     cam_loader, _val, cam_split = create_camelyon17_federated(image_size=16, batch_size=2, data_dir=mock_dir, seed=42)
     assert cam_loader.num_clients == 3
-    batch = cam_loader.sample_batch()
-    assert batch.x.shape == (3, 2, 16, 16, 3)
+    batch = next(iter(cam_loader))
+    assert batch["x"].shape == (3, 2, 16, 16, 3)
 
     # Test Fed-ISIC2019 with data_dir
     isic_loader, _val_isic, isic_split = create_fed_isic2019_federated(
         image_size=16, batch_size=2, data_dir=mock_dir, seed=42
     )
     assert isic_loader.num_clients == 4
-    batch_isic = isic_loader.sample_batch()
-    assert batch_isic.x.shape == (4, 2, 16, 16, 3)
+    batch_isic = next(iter(isic_loader))
+    assert batch_isic["x"].shape == (4, 2, 16, 16, 3)
 
 
 def test_get_federated_data_propagates_data_dir(tmp_path):
@@ -258,9 +256,9 @@ def test_get_federated_data_propagates_data_dir(tmp_path):
             samples_per_client=10,
         )
         loader, _val, test_split = get_federated_data(cfg)
-        batch = loader.sample_batch()
-        assert batch.x.shape[0] == 2
-        assert batch.x.shape[1] == 2
+        batch = next(iter(loader))
+        assert batch["x"].shape[0] == 2
+        assert batch["x"].shape[1] == 2
 
 
 def test_path_resolvers_tilde_expansion(tmp_path, monkeypatch):
@@ -403,8 +401,8 @@ def test_download_datasets_cli_simulation(tmp_path, monkeypatch):
         ],
     )
     main()
-    assert os.path.isfile(os.path.join(out_dir, "PACS", "pacs_train.arrayrecord"))
-    assert os.path.isfile(os.path.join(out_dir, "PACS", "pacs_partition.npz"))
+    assert os.path.isfile(os.path.join(out_dir, "PACS", "pacs_cartoon_train.arrayrecord"))
+    assert os.path.isfile(os.path.join(out_dir, "PACS", "pacs_cartoon_partition.npz"))
 
     # Simulate CLI for camelyon17
     monkeypatch.setattr(
@@ -458,10 +456,10 @@ def test_convert_pacs_to_arrayrecord_cli(tmp_path, monkeypatch):
         ],
     )
     main()
-    assert (pacs_dir / "pacs_train.arrayrecord").is_file()
-    assert (pacs_dir / "pacs_partition.npz").is_file()
-    assert (pacs_dir / "pacs_val.arrayrecord").is_file()
-    assert (pacs_dir / "pacs_test.arrayrecord").is_file()
+    assert (pacs_dir / "pacs_sketch_train.arrayrecord").is_file()
+    assert (pacs_dir / "pacs_sketch_partition.npz").is_file()
+    assert (pacs_dir / "pacs_sketch_val.arrayrecord").is_file()
+    assert (pacs_dir / "pacs_sketch_test.arrayrecord").is_file()
 
 
 def test_convert_fed_isic2019_to_arrayrecord_cli(tmp_path, monkeypatch):
@@ -505,33 +503,26 @@ def test_vectorized_client_data_loader_replacement_and_edge_cases():
     c0 = (np.ones((5, 10), dtype=np.float32), np.zeros((5,), dtype=np.int32))
     c1 = (np.ones((5, 10), dtype=np.float32) * 2, np.ones((5,), dtype=np.int32))
     loader = VectorizedClientDataLoader([c0, c1], batch_size=16, seed=42)
-    batch = loader.sample_batch()
-    assert batch.x.shape == (2, 16, 10)
-    assert batch.y.shape == (2, 16)
+    batch = next(iter(loader))
+    assert batch["x"].shape == (2, 16, 10)
+    assert batch["y"].shape == (2, 16)
 
     # Case 2: N < num_clients * batch_size but N >= batch_size (e.g. N=10, K=2, B=8 -> 10 < 16)
     # Each client draws 8 from 10 independently without replacement
     c0 = (np.ones((10, 10), dtype=np.float32), np.zeros((10,), dtype=np.int32))
     c1 = (np.ones((10, 10), dtype=np.float32) * 2, np.ones((10,), dtype=np.int32))
     loader = VectorizedClientDataLoader([c0, c1], batch_size=8, seed=42)
-    batch = loader.sample_batch()
-    assert batch.x.shape == (2, 8, 10)
-    assert batch.y.shape == (2, 8)
+    batch = next(iter(loader))
+    assert batch["x"].shape == (2, 8, 10)
+    assert batch["y"].shape == (2, 8)
 
     # Case 3: Irregular client sizes
     c0 = (np.ones((5, 10), dtype=np.float32), np.zeros((5,), dtype=np.int32))
     c1 = (np.ones((15, 10), dtype=np.float32) * 2, np.ones((15,), dtype=np.int32))
     loader_irreg = VectorizedClientDataLoader([c0, c1], batch_size=8, seed=42)
-    assert not loader_irreg.is_uniform_length
-    batch_irreg = loader_irreg.sample_batch()
-    assert batch_irreg.x.shape == (2, 8, 10)
-    assert batch_irreg.y.shape == (2, 8)
-
-    # Case 4: Zero clients boundary
-    loader_zero = VectorizedClientDataLoader([], batch_size=8, seed=42)
-    batch_zero = loader_zero.sample_batch()
-    assert batch_zero.x.shape[0] == 0
-    assert batch_zero.y.shape[0] == 0
+    batch_irreg = next(iter(loader_irreg))
+    assert batch_irreg["x"].shape == (2, 8, 10)
+    assert batch_irreg["y"].shape == (2, 8)
 
 
 def test_waterbirds_skew_modes():
@@ -557,43 +548,9 @@ def test_waterbirds_skew_modes():
         )
         loader, val_split, test_split = get_federated_data(cfg)
         assert loader.num_clients == 4
-        batch = loader.sample_batch()
-        assert batch.x.shape[0] == 4
-        assert batch.x.shape[1] == 8
-
-
-def test_grain_data_sources_direct():
-    """Verify Grain FederatedClientDataSource and ClientSliceDataSource interfaces directly."""
-    from fedig.data.base import ClientSliceDataSource, FederatedClientDataSource
-
-    # 1. ClientSliceDataSource
-    x = np.ones((10, 4), dtype=np.float32)
-    y = np.arange(10, dtype=np.int32)
-    slice_src = ClientSliceDataSource(x, y)
-    assert len(slice_src) == 10
-    assert "ClientSliceDataSource" in repr(slice_src)
-    item = slice_src[3]
-    assert item["x"].shape == (4,)
-    assert item["y"] == 3
-
-    # 2. FederatedClientDataSource - uniform lengths
-    c0 = (np.ones((10, 4), dtype=np.float32), np.zeros(10, dtype=np.int32))
-    c1 = (np.ones((10, 4), dtype=np.float32) * 2, np.ones(10, dtype=np.int32))
-    fed_src = FederatedClientDataSource([c0, c1], batch_size=4, seed=42)
-    assert fed_src.is_uniform_length
-    assert fed_src.num_clients == 2
-    assert "FederatedClientDataSource" in repr(fed_src)
-    batch = fed_src[0]
-    assert batch["x"].shape == (2, 4, 4)
-    assert batch["y"].shape == (2, 4)
-
-    # 3. FederatedClientDataSource - irregular lengths
-    c2 = (np.ones((7, 4), dtype=np.float32) * 3, np.ones(7, dtype=np.int32) * 2)
-    fed_irreg = FederatedClientDataSource([c0, c2], batch_size=4, seed=42)
-    assert not fed_irreg.is_uniform_length
-    batch_irreg = fed_irreg[0]
-    assert batch_irreg["x"].shape == (2, 4, 4)
-    assert batch_irreg["y"].shape == (2, 4)
+        batch = next(iter(loader))
+        assert batch["x"].shape[0] == 4
+        assert batch["x"].shape[1] == 8
 
 
 def test_grain_threading_prefetch_and_iterator():
@@ -611,25 +568,19 @@ def test_grain_threading_prefetch_and_iterator():
         prefetch_buffer_size=4,
     )
 
-    assert loader.grain_source is not None
-    assert loader.grain_dataset is not None
-    assert loader.grain_iter_dataset is not None
-
     # Test sample_batch
-    batch1 = loader.sample_batch()
-    assert batch1.x.shape == (2, 4, 8)
-    assert batch1.y.shape == (2, 4)
+    batch1 = next(iter(loader))
+    assert batch1["x"].shape == (2, 4, 8)
+    assert batch1["y"].shape == (2, 4)
 
     # Test Python iterator interface
     count = 0
     for batch in loader:
-        assert batch.x.shape == (2, 4, 8)
-        assert batch.y.shape == (2, 4)
+        assert batch["x"].shape == (2, 4, 8)
+        assert batch["y"].shape == (2, 4)
         count += 1
         if count >= 5:
             break
-
-    loader.close()
 
 
 def test_grain_multiprocessing_workers():
@@ -639,71 +590,13 @@ def test_grain_multiprocessing_workers():
     c0 = (np.random.randn(30, 4).astype(np.float32), np.zeros(30, dtype=np.int32))
     c1 = (np.random.randn(30, 4).astype(np.float32), np.ones(30, dtype=np.int32))
 
-    with VectorizedClientDataLoader(
-        [c0, c1],
-        batch_size=8,
-        seed=100,
-        worker_count=2,
-        prefetch_buffer_size=2,
-    ) as loader:
-        b1 = loader.sample_batch()
-        b2 = loader.sample_batch()
-        assert b1.x.shape == (2, 8, 4)
-        assert b1.y.shape == (2, 8)
-        assert b2.x.shape == (2, 8, 4)
-        assert b2.y.shape == (2, 8)
-
-
-def test_grain_operations_transform():
-    """Verify passing transformations to VectorizedClientDataLoader via operations argument."""
-    from fedig.data.base import VectorizedClientDataLoader
-
-    def double_features(element):
-        element["x"] = element["x"] * 2.0
-        return element
-
-    c0 = (np.ones((10, 4), dtype=np.float32), np.zeros(10, dtype=np.int32))
-    c1 = (np.ones((10, 4), dtype=np.float32) * 2, np.ones(10, dtype=np.int32))
-
-    loader = VectorizedClientDataLoader(
-        [c0, c1],
-        batch_size=4,
-        seed=42,
-        operations=[double_features],
-    )
-
-    batch = loader.sample_batch()
-    assert np.allclose(batch.x[0], 2.0)
-    assert np.allclose(batch.x[1], 4.0)
-    loader.close()
-
-
-def test_grain_per_client_dataset_access():
-    """Verify get_client_source and get_client_dataset on VectorizedClientDataLoader."""
-    from fedig.data.base import VectorizedClientDataLoader
-
-    c0 = (np.ones((15, 6), dtype=np.float32), np.zeros(15, dtype=np.int32))
-    c1 = (np.ones((25, 6), dtype=np.float32) * 5, np.ones(25, dtype=np.int32))
-
-    loader = VectorizedClientDataLoader([c0, c1], batch_size=4, seed=42)
-
-    src0 = loader.get_client_source(0)
-    assert len(src0) == 15
-    src1 = loader.get_client_source(1)
-    assert len(src1) == 25
-
-    ds0 = loader.get_client_dataset(0, shuffle=True, repeat=False)
-    assert len(ds0) == 15
-    item0 = ds0[0]
-    assert item0["x"].shape == (6,)
-
-    classic_loader = loader.as_grain_dataloader()
-    it = iter(classic_loader)
-    first_b = next(it)
-    assert first_b["x"].shape == (2, 4, 6)
-    assert first_b["y"].shape == (2, 4)
-
-    loader.close()
+    loader = VectorizedClientDataLoader([c0, c1], batch_size=8, seed=100, worker_count=2, prefetch_buffer_size=2)
+    it = iter(loader)
+    b1, b2 = next(it), next(it)
+    assert b1["x"].shape == (2, 8, 4)
+    assert b1["y"].shape == (2, 8)
+    assert b2["x"].shape == (2, 8, 4)
+    assert not np.array_equal(b1["x"], b2["x"])
 
 
 def test_grain_config_propagation():
@@ -718,71 +611,14 @@ def test_grain_config_propagation():
         data_prefetch=3,
     )
     loader, val_split, test_split = get_federated_data(cfg)
-    assert loader.num_threads == 2
-    assert loader.prefetch_buffer_size == 3
-    batch = loader.sample_batch()
-    assert batch.x.shape == (2, 4, 16, 16, 3)
-    loader.close()
-
-
-def test_grain_edge_cases_and_error_handling():
-    """Verify bounds checking, negative index wrapping, and zero-client handling."""
-    from fedig.data.base import FederatedClientDataSource, VectorizedClientDataLoader
-
-    # 1. Empty DataSource
-    empty_src = FederatedClientDataSource([], batch_size=4, seed=42)
-    assert len(empty_src) == 0
-    with pytest.raises(IndexError):
-        _ = empty_src[0]
-
-    # 2. Out of bounds and negative indexing on non-empty DataSource
-    c0 = (np.ones((10, 4), dtype=np.float32), np.zeros(10, dtype=np.int32))
-    fed_src = FederatedClientDataSource([c0], batch_size=2, seed=42)
-    # Negative indexing within bounds should wrap
-    last_item = fed_src[-1]
-    assert last_item["x"].shape == (1, 2, 4)
-    # Out of bounds should raise IndexError
-    with pytest.raises(IndexError):
-        _ = fed_src[10_000_000]
-    with pytest.raises(IndexError):
-        _ = fed_src[-10_000_001]
-
-    # 3. Empty VectorizedClientDataLoader iteration stops immediately
-    loader_zero = VectorizedClientDataLoader([], batch_size=4, seed=42)
-    with pytest.raises(StopIteration):
-        next(loader_zero)
-    # Empty loader cannot construct Grain DataLoader
-    with pytest.raises(ValueError):
-        loader_zero.as_grain_dataloader()
-
-    # 4. Negative client indexing on VectorizedClientDataLoader
-    c1 = (np.ones((10, 4), dtype=np.float32) * 2, np.ones(10, dtype=np.int32))
-    loader = VectorizedClientDataLoader([c0, c1], batch_size=2, seed=42)
-    src_last = loader.get_client_source(-1)
-    assert np.allclose(src_last.x, 2.0)
-    with pytest.raises(IndexError):
-        loader.get_client_source(5)
-    with pytest.raises(IndexError):
-        loader.get_client_source(-5)
-
-    # 5. Operations propagated to as_grain_dataloader
-    def add_ten(element):
-        element["y"] = element["y"] + 10
-        return element
-
-    op_loader = VectorizedClientDataLoader([c0], batch_size=2, seed=42, operations=[add_ten])
-    dl = op_loader.as_grain_dataloader()
-    batch = next(iter(dl))
-    assert np.all(batch["y"] == 10)
-    op_loader.close()
-    loader.close()
+    batch = next(iter(loader))
+    assert batch["x"].shape == (2, 4, 16, 16, 3)
 
 
 def test_camelyon17_streaming_parquet_details():
-    """Verify detailed behavior of Camelyon17 streaming loader, LazyParquetArray, and LazyJaxParquetArray."""
+    """Verify detailed behavior of the Camelyon17 streaming loader and LazyParquetArray (uint8)."""
     from fedig.data.camelyon17 import (
         Camelyon17ParquetSource,
-        LazyJaxParquetArray,
         LazyParquetDatasetSplit,
     )
 
@@ -792,7 +628,7 @@ def test_camelyon17_streaming_parquet_details():
     assert cam_loader.num_clients == 3
     # Check that each client source is a Camelyon17ParquetSource
     for k in range(3):
-        src = cam_loader.get_client_source(k)
+        src = cam_loader.source.client_sources[k]
         assert isinstance(src, Camelyon17ParquetSource)
         assert len(src) == 10
         item = src[0]
@@ -800,9 +636,9 @@ def test_camelyon17_streaming_parquet_details():
         assert isinstance(item["y"], (int, np.integer))
 
     # Check batch sampling
-    batch = cam_loader.sample_batch()
-    assert batch.x.shape == (3, 4, 32, 32, 3)
-    assert batch.y.shape == (3, 4)
+    batch = next(iter(cam_loader))
+    assert batch["x"].shape == (3, 4, 32, 32, 3)
+    assert batch["y"].shape == (3, 4)
 
     # Check val_split and test_split
     assert isinstance(val_split, LazyParquetDatasetSplit)
@@ -811,7 +647,7 @@ def test_camelyon17_streaming_parquet_details():
     assert len(test_split.x) == 15
     assert val_split.x.shape == (15, 32, 32, 3)
     assert val_split.x.ndim == 4
-    assert val_split.x.dtype == np.float32
+    assert val_split.x.dtype == np.uint8
 
     # Test lazy indexing and slicing
     single_img = val_split.x[0]
@@ -820,16 +656,7 @@ def test_camelyon17_streaming_parquet_details():
     slice_img = val_split.x[0:3]
     assert slice_img.shape == (3, 32, 32, 3)
     assert isinstance(slice_img, np.ndarray)
-
-    # Test to_jax
-    val_x_jax, val_y_jax = val_split.to_jax()
-    assert isinstance(val_x_jax, LazyJaxParquetArray)
-    assert val_x_jax.shape == (15, 32, 32, 3)
-    assert val_x_jax.ndim == 4
-    jax_slice = val_x_jax[0:2]
-    assert jax_slice.shape == (2, 32, 32, 3)
-
-    cam_loader.close()
+    assert slice_img.dtype == np.uint8
 
 
 def test_camelyon17_parquet_subpartitioning_and_holdout():
@@ -839,10 +666,9 @@ def test_camelyon17_parquet_subpartitioning_and_holdout():
         image_size=32, batch_size=2, num_clients=6, max_samples_per_client=20, seed=42
     )
     assert loader_6.num_clients == 6
-    b6 = loader_6.sample_batch()
-    assert b6.x.shape == (6, 2, 32, 32, 3)
-    assert b6.y.shape == (6, 2)
-    loader_6.close()
+    b6 = next(iter(loader_6))
+    assert b6["x"].shape == (6, 2, 32, 32, 3)
+    assert b6["y"].shape == (6, 2)
 
     # Test holdout validation
     loader_holdout, val_holdout, test_holdout = create_camelyon17_federated(
@@ -850,12 +676,11 @@ def test_camelyon17_parquet_subpartitioning_and_holdout():
     )
     assert loader_holdout.num_clients == 3
     # Check that training clients are smaller due to holdout
-    assert len(loader_holdout.get_client_source(0)) == 15
+    assert len(loader_holdout.source.client_sources[0]) == 15
     # Check that val split has combined holdout samples
     assert len(val_holdout.x) > 0
-    bh = loader_holdout.sample_batch()
-    assert bh.x.shape == (3, 2, 32, 32, 3)
-    loader_holdout.close()
+    bh = next(iter(loader_holdout))
+    assert bh["x"].shape == (3, 2, 32, 32, 3)
 
 
 def test_camelyon17_mock_parquet_shards(tmp_path):
@@ -903,12 +728,11 @@ def test_camelyon17_mock_parquet_shards(tmp_path):
         seed=42,
     )
     assert loader.num_clients == 3
-    batch = loader.sample_batch()
-    assert batch.x.shape == (3, 2, 16, 16, 3)
-    assert batch.y.shape == (3, 2)
+    batch = next(iter(loader))
+    assert batch["x"].shape == (3, 2, 16, 16, 3)
+    assert batch["y"].shape == (3, 2)
     assert len(val_split.x) == 3
     assert len(test_split.x) == 3
-    loader.close()
 
 
 def test_camelyon17_end_to_end_round(tmp_path):
@@ -919,7 +743,7 @@ def test_camelyon17_end_to_end_round(tmp_path):
     import pyarrow.parquet as pq
     from PIL import Image
 
-    from fedig.training.federated_runner import run_federated_training
+    from fedig.training.runner import run_federated_training
 
     parquet_dir = tmp_path / "cam17_smoke" / "data"
     parquet_dir.mkdir(parents=True)
@@ -999,9 +823,8 @@ def test_camelyon17_parquet_domain_selection(tmp_path):
     assert loader.num_clients == 3
     assert len(test_split.x) == 5
     assert len(val_split.x) == 5
-    b = loader.sample_batch()
-    assert b.x.shape == (3, 2, 16, 16, 3)
-    loader.close()
+    b = next(iter(loader))
+    assert b["x"].shape == (3, 2, 16, 16, 3)
 
 
 def test_camelyon17_parquet_schema_variations(tmp_path):
@@ -1041,20 +864,17 @@ def test_camelyon17_parquet_schema_variations(tmp_path):
     assert len(test_split.x) == 4
     # Slides should default cleanly to zeros
     assert np.all(val_split.groups == 0)
-    b = loader.sample_batch()
-    assert b.x.shape == (3, 2, 16, 16, 3)
-    loader.close()
+    b = next(iter(loader))
+    assert b["x"].shape == (3, 2, 16, 16, 3)
 
 
 def test_camelyon17_lazy_array_slicing_and_size(tmp_path):
-    """Verify tuple slicing, .size property, and array conversion on LazyParquetArray and LazyJaxParquetArray."""
+    """Verify tuple slicing, .size property, and array conversion on LazyParquetArray."""
     import io
 
     import pyarrow as pa
     import pyarrow.parquet as pq
     from PIL import Image
-
-    from fedig.data.camelyon17 import LazyJaxParquetArray
 
     parquet_dir = tmp_path / "slice_test" / "data"
     parquet_dir.mkdir(parents=True)
@@ -1093,16 +913,9 @@ def test_camelyon17_lazy_array_slicing_and_size(tmp_path):
     arr_np = np.asarray(lazy_x)
     assert arr_np.shape == (6, 16, 16, 3)
 
-    jax_lazy = LazyJaxParquetArray(lazy_x)
-    assert jax_lazy.size == lazy_x.size
-    arr_jax = jnp.asarray(jax_lazy)
-    assert arr_jax.shape == (6, 16, 16, 3)
-
     # Single int with tuple indexing
     single = lazy_x[0, 0:4, 0:4, :]
     assert single.shape == (4, 4, 3)
-
-    loader.close()
 
 
 def test_camelyon17_subpartitioning_lossless(tmp_path):
@@ -1141,9 +954,8 @@ def test_camelyon17_subpartitioning_lossless(tmp_path):
         seed=42,
     )
     assert loader.num_clients == 5
-    total_samples = sum(len(loader.get_client_source(k)) for k in range(5))
+    total_samples = sum(len(loader.source.client_sources[k]) for k in range(5))
     assert total_samples == 30  # All 30 samples preserved, zero data dropped!
-    loader.close()
 
 
 def test_client_partitioners():
@@ -1169,132 +981,3 @@ def test_client_partitioners():
     assert idx_part.num_clients == 3
     assert np.array_equal(idx_part.get_client_indices(0), np.array([0, 1, 2]))
     assert DomainPartitioner is IndexListPartitioner
-
-
-def test_fl_cohort_data_source():
-    """Verify FLCohortDataSource produces (C, B, ...) and (C, K, B, ...) shapes."""
-    from fedig.data.base import ClientSliceDataSource, FLCohortDataSource, IIDPartitioner
-
-    N = 120
-    x = np.random.randn(N, 16, 16, 3).astype(np.float32)
-    y = np.random.randint(0, 2, size=(N,)).astype(np.int32)
-    base_src = ClientSliceDataSource(x, y)
-    partitioner = IIDPartitioner(total_samples=N, num_clients=4, seed=42)
-
-    # local_steps=1, squeeze_steps=True -> (C, B, H, W, C)
-    cohort_src = FLCohortDataSource(
-        base_source=base_src,
-        partitioner=partitioner,
-        clients_per_round=3,
-        batch_size=8,
-        num_rounds=10,
-        local_steps=1,
-        seed=123,
-    )
-    assert len(cohort_src) == 10
-    round_0 = cohort_src[0]
-    assert round_0["x"].shape == (3, 8, 16, 16, 3)
-    assert round_0["y"].shape == (3, 8)
-    assert len(round_0["client_ids"]) == 3
-    assert round_0["round_idx"] == 0
-
-    # Reproducibility test
-    round_0_again = cohort_src[0]
-    assert np.array_equal(round_0["client_ids"], round_0_again["client_ids"])
-    assert np.array_equal(round_0["x"], round_0_again["x"])
-
-    # local_steps=4, squeeze_steps=False -> (C, K, B, H, W, C)
-    cohort_horizon = FLCohortDataSource(
-        base_source=base_src,
-        partitioner=partitioner,
-        clients_per_round=2,
-        batch_size=4,
-        num_rounds=5,
-        local_steps=4,
-        squeeze_steps=False,
-        seed=123,
-    )
-    round_h = cohort_horizon[1]
-    assert round_h["x"].shape == (2, 4, 4, 16, 16, 3)
-    assert round_h["y"].shape == (2, 4, 4)
-
-
-def test_h100_in_memory_fl_source():
-    """Verify H100InMemoryFLSource vectorized fancy indexing and speed."""
-    from fedig.data.base import H100InMemoryFLSource, IIDPartitioner
-
-    N = 200
-    images = np.random.randint(0, 256, size=(N, 8, 8, 3), dtype=np.uint8)
-    labels = np.random.randint(0, 5, size=(N,), dtype=np.int32)
-    partitioner = IIDPartitioner(total_samples=N, num_clients=5, seed=42)
-
-    h100_src = H100InMemoryFLSource(
-        features={"image": images, "label": labels},
-        partitioner=partitioner,
-        clients_per_round=3,
-        batch_size=16,
-        num_rounds=20,
-        local_steps=1,
-        seed=42,
-    )
-    assert len(h100_src) == 20
-    batch = h100_src[0]
-    assert batch["image"].shape == (3, 16, 8, 8, 3)
-    assert batch["image"].dtype == np.uint8
-    assert batch["label"].shape == (3, 16)
-    assert len(batch["client_ids"]) == 3
-
-
-def test_vectorized_normalize():
-    """Verify VectorizedNormalize operates on full multi-client arrays."""
-    from fedig.data.base import VectorizedNormalize
-
-    norm = VectorizedNormalize(key="image")
-    batch = {
-        "image": np.full((3, 8, 4, 4, 3), fill_value=255, dtype=np.uint8),
-        "label": np.zeros((3, 8), dtype=np.int32),
-    }
-    out = norm.map(batch)
-    assert out["image"].shape == (3, 8, 4, 4, 3)
-    assert out["image"].dtype == np.float32
-    assert np.allclose(out["image"], 1.0)
-
-
-def test_prefetch_to_device_and_dataloader():
-    """Verify prefetch_to_device stages batches and create_fl_dataloader builds Grain pipeline."""
-    from fedig.data.base import (
-        ClientSliceDataSource,
-        FederatedBatch,
-        IIDPartitioner,
-        create_fl_dataloader,
-        prefetch_to_device,
-    )
-
-    N = 64
-    x = np.random.randn(N, 8, 8, 3).astype(np.float32)
-    y = np.random.randint(0, 2, size=(N,)).astype(np.int32)
-    base_src = ClientSliceDataSource(x, y)
-    partitioner = IIDPartitioner(total_samples=N, num_clients=2, seed=42)
-
-    # 1. Test create_fl_dataloader with device_prefetch=False
-    loader = create_fl_dataloader(
-        base_source=base_src,
-        partitioner=partitioner,
-        clients_per_round=2,
-        batch_size=4,
-        num_rounds=3,
-        local_steps=1,
-        num_workers=0,
-        read_threads=0,
-        device_prefetch=False,
-    )
-    batches = list(loader)
-    assert len(batches) == 3
-    assert batches[0]["x"].shape == (2, 4, 8, 8, 3)
-
-    # 2. Test prefetch_to_device wrapping DataLoader
-    prefetched_iter = prefetch_to_device(batches, size=2)
-    first_b = next(prefetched_iter)
-    assert isinstance(first_b, FederatedBatch)
-    assert first_b.x.shape == (2, 4, 8, 8, 3)
-    assert first_b.y.shape == (2, 4)

@@ -13,15 +13,16 @@ The original PyTorch implementation suffered from severe I/O and orchestration b
 - Redundant hyperparameters and host-side floating-point conversions bottlenecked accelerator usage.
 
 ### Key Architectural Tenets:
-1. **Flax NNX Split/Merge**: All models use Flax NNX. In training loops, `graphdef, params = nnx.split(model, nnx.Param)` separates static graph structure from mutable parameters. Inside JIT/vmap kernels, `nnx.merge(graphdef, params)` is used to execute forward passes.
-2. **Pure JAX Vectorization**: Parallelism across federated clients is achieved via `jax.vmap(client_step, in_axes=(None, 0, 0))`. Never loop sequentially over clients in Python during a communication round.
-3. **Buffer Donation (`donate_argnums=(0, 1)`)**: In both [`federated_runner.py`](file:///home/mariogmarq/Documentos/fedig/fedig/training/federated_runner.py) and [`centralized_runner.py`](file:///home/mariogmarq/Documentos/fedig/fedig/training/centralized_runner.py), step updates reuse HBM3 buffers in place without reallocation churn.
+1. **Flax NNX Split/Merge + `TrainState`**: `graphdef, params, model_state = nnx.split(model, nnx.Param, ...)` separates the static graph, parameters and non-parameter state (BatchNorm running stats). Methods carry `TrainState(params, model_state, opt_state, method_state)` and implement a pure `step_round(state, x, y, rng) -> (state, metrics)`. Training uses the train-mode graphdef; evaluation uses `method.eval_graphdef` (BatchNorm running averages). Pass `model_state` to `vmap` as an argument (`in_axes=None`), never via closure, or BatchNorm cannot update it.
+2. **Pure JAX Vectorization, one VJP per round**: Clients are vectorized with `vmap`; `BaseFederatedMethod.client_vjp` returns per-client losses plus `weighted_grad(w) = sum_k w_k grad loss_k` from a single backward pass, so per-client gradient copies are never materialized and the weights may depend on the losses (FedIG lambdas, V-REx chain rule). BatchNorm stats are averaged uniformly across clients by `server_update`. Never loop over clients in Python.
+3. **Round Fusion + Buffer Donation**: [`make_train_step`](fedig/training/common.py) jits a `lax.scan` over `rounds_per_step` rounds with `donate_argnums=(0,)` (whole `TrainState` updated in place). `rounds_per_step` must divide `eval_every` and the number of rounds; metrics come back once per block. All runs go through [`run_training`](fedig/training/runner.py).
 4. **Out-of-Core & Zero-Copy Data Loading Philosophy (Google Grain)**:
    - **Inverted Grain Indexing (1 Element = 1 FL Round)**: Never instantiate one `grain.DataLoader` per client. Instead, [`FLRoundDataSource`](file:///home/mariogmarq/Documentos/fedig/fedig/data/fl_datasource.py) implements `__getitem__(round_idx)` to assemble the full cohort tensor of shape `(clients_per_round, batch_size, ...)` for that round. Grain's background workers generate future rounds in parallel.
    - **Index Coalescing & Monotonic NVMe Seeks**: When assembling rounds, sample indices across clients are flattened and monotonically sorted via `np.unique(flat_indices, return_inverse=True)` before disk access, turning scattered random seeks into sequential reads and deduplicating record loads.
    - **Physically Contiguous ArrayRecord Format**: High-volume datasets are stored in Google `ArrayRecord` files accompanied by CSR partition offsets ([`PrecomputedCSRPartitioner`](file:///home/mariogmarq/Documentos/fedig/fedig/data/partitioners.py)). Multiple Grain workers access the exact same memory-mapped index arrays without IPC pickling copies.
-   - **Compact `uint8` Ingestion & On-Device Preprocessing**: Raw image batches remain in compact `uint8` through host workers, POSIX shared memory (`shm`), and PCIe transfers, reducing PCIe bandwidth and host RAM by 4x. Casting to `bfloat16` and ImageNet normalization are performed on Tensor Cores inside the `@jax.jit` step function via `preprocess_model_input`.
-   - **Asynchronous H100 Double-Buffering**: [`H100PrefetchIterator`](file:///home/mariogmarq/Documentos/fedig/fedig/data/loader.py) wraps loaders with a background device queue, asynchronously pushing batch $t+1$ to GPU HBM via non-blocking `jax.device_put` while the GPU executes round $t$, achieving 99.7% compute-I/O overlap (<0.6 ms stall).
+   - **Compact `uint8` Ingestion & On-Device Preprocessing**: Images stay raw `uint8` everywhere on the host (dataset loaders, in-memory client sources, ArrayRecord, shared memory) and across PCIe, including fused round blocks and the device-resident eval sets. Never normalize or cast to float on the host. `preprocess_model_input` divides integer inputs by 255 and applies ImageNet normalization inside jit; float inputs are assumed to be already-scaled features (embeddings, synthetic data).
+   - **Asynchronous Device Prefetch**: [`H100PrefetchIterator`](fedig/data/loader.py) stacks `rounds_per_step` host rounds into one `(n, C, B, ...)` uint8 block and issues a single `jax.device_put` from a background thread while the accelerator runs the previous block.
+   - **Evaluation**: [`prepare_eval_set`](fedig/training/evaluation.py) uploads each split once (full batches as a reshaped view, only the remainder padded); `evaluate` runs one `lax.map` dispatch per split and one host transfer.
 5. **Device Agnosticism**: All JAX functions and array operations work seamlessly across CPU (local development/tests) and GPU (remote H100 cluster). Never write hardware-specific assumptions into model or method logic.
 
 ---
@@ -31,10 +32,15 @@ The original PyTorch implementation suffered from severe I/O and orchestration b
 | Algorithm | Identifier | Core Mechanism | Key Hyperparameters |
 |---|---|---|---|
 | **FedIG** | `fedig` | Closed-form $\chi^2$-KKT dual solver with bounded simplex projection $\Pi_{\Delta_K(\lambda_{\min})}$ and momentum reweighting | `mu`, `lambda_min`, `beta`, `use_projection` |
-| **FedAvg** | `fedavg` | Standard federated averaging of client parameter updates | `learning_rate`, `optimizer` |
+| **FedAvg** | `fedavg` | Uniform average of client gradients (FedSGD) | `learning_rate`, `optimizer`, `weight_decay` |
 | **FedSR** | `fedsr` | Disentangled representations using L2-norm penalty and conditional mutual information (CMI) upper bound | `l2r_coeff`, `cmi_coeff`, `z_dim` |
 | **FedIIR** | `fediir` | Inter-client invariant risk penalization using second-order classifier gradient matching | `gamma` |
 | **V-REx** | `vrex` | Centralized risk extrapolation with environmental loss variance penalty ($\text{ddof}=1$) | `variance_weight` |
+
+Weight decay is applied by `build_optimizer` for every method as coupled L2 (`2 * weight_decay * params` added to the aggregated gradient before the optimizer).
+
+### Models
+- **ResNet-18** uses BatchNorm by default (`norm_type="group_norm"` available); `freeze_bn` keeps running statistics during training (DomainBed style). Pretrained loading maps conv kernels and BN affine + running stats. The ImageNet 7x7/s2 + maxpool stem is used when pretrained or `image_size >= 128`; smaller inputs use a 3x3/s1 stem. `remat` is opt-in.
 
 ---
 
@@ -55,7 +61,8 @@ All datasets support automatic discovery, disk caching, and configurable paths v
   - *High-Performance ArrayRecord Mode*: Automatically discovered if `camelyon17_train.arrayrecord` and `camelyon17_partition.npz` exist. Evaluates 15,000+ images/sec on H100.
   - *Parquet Streaming Mode*: Fallback on-the-fly streaming from Hugging Face Parquet shards using [`Camelyon17ParquetSource`](file:///home/mariogmarq/Documentos/fedig/fedig/data/camelyon17.py) with persistent thread pools and lazy arrays ([`LazyParquetArray`](file:///home/mariogmarq/Documentos/fedig/fedig/data/camelyon17.py)).
 - **PACS**: 4 domains (`art_painting`, `cartoon`, `photo`, `sketch`), 7 classes. Downloaded directly from Hugging Face `flwrlabs/pacs`.
-  - *High-Performance ArrayRecord Mode*: Automatically discovered if `pacs_train.arrayrecord` and `pacs_partition.npz` exist. Out-of-core zero-copy streaming via Grain and asynchronous `H100PrefetchIterator`.
+  - *Evaluation protocol (DomainBed)*: leave one domain out; each training domain is one client and contributes a 20% holdout (`domainbed_holdout`, fixed by `split_seed`, independent of the training seed and of the test domain) to a pooled validation split used for model selection; the held-out domain is the full test set.
+  - *High-Performance ArrayRecord Mode*: `pacs_<test>_{train,val,test}.arrayrecord` + `pacs_<test>_partition.npz` written by `scripts/convert_pacs_to_arrayrecord.py --test-domain all`. The partition metadata records `protocol`, `test_domain`, `image_size`, `val_fraction` and `split_seed`; bundles that do not match are skipped by `find_arrayrecord_bundle`.
   - *Image Directory Fallback*: Automatically reads legacy extracted folder structure `<domain>/<class>/*.jpg`.
 - **FED-ISIC2019**: 6 clinical centers (`0`, `1`, `2`, `3` for training clients; `4` for OOD validation; `5` for OOD test), 8 classes (`MEL`, `NV`, `BCC`, `AK`, `BKL`, `DF`, `VASC`, `SCC`). Downloaded from Hugging Face `flwrlabs/fed-isic2019`.
   - *Architecture & Loss*: ResNet-18 backbone (default, with optional ImageNet pretraining; EfficientNet-B0 also supported), paired with FLamby's 8-class weighted focal loss ($\gamma=2.0$).
@@ -65,6 +72,7 @@ All datasets support automatic discovery, disk caching, and configurable paths v
 - **IRM Probabilistic Colored MNIST**: Binary digit classification with inverted environment coloring and 0.25 label noise.
 
 ### Dataset Utilities & Scripts:
+- **Sweeps**: `sweeps/sweep.py` holds one `SearchSpace` per method in `SEARCH_SPACES`; `sweeps/<method>_sweep.py` are thin wrappers kept for existing job scripts.
 - **Dataset Download**: `scripts/download_datasets.py` or `./scripts/download_datasets.sh` (supports `--mock` flag for offline tests and `--to-arrayrecord` to automatically repack).
 - **Repack to Contiguous ArrayRecord**:
   ```bash
@@ -74,7 +82,7 @@ All datasets support automatic discovery, disk caching, and configurable paths v
   ```
 - **H100 Hardware & Pipeline Profiler**:
   ```bash
-  uv run python scripts/profile_h100.py --method fedig --dataset camelyon17 --rounds 30 --precision bfloat16
+  uv run python scripts/profile_h100.py --method fedig --dataset camelyon17 --rounds 64 --rounds-per-step 16
   ```
 
 ---

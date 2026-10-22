@@ -22,6 +22,7 @@ class MLPBackbone(nnx.Module):
     ):
         self.in_features = in_features
         self.hidden_dim = hidden_dim
+        self.emb_dim = hidden_dim
         self.fc1 = nnx.Linear(in_features, hidden_dim, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
         self.norm = nnx.LayerNorm(hidden_dim, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
 

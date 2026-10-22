@@ -9,8 +9,6 @@ from fedig.data.base import DatasetSplit, VectorizedClientDataLoader, holdout_va
 
 VLCS_DOMAINS = ["Caltech101", "LabelMe", "SUN09", "VOC2007"]
 VLCS_CLASSES = ["bird", "car", "chair", "dog", "person"]
-IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 _DEFAULT_VLCS_PATHS = [
     "./data/VLCS",
@@ -111,9 +109,7 @@ def _load_domain_images(
             try:
                 with Image.open(fpath) as img:
                     img_rgb = img.convert("RGB").resize((image_size, image_size))
-                    arr = np.asarray(img_rgb, dtype=np.float32) / 255.0
-                    arr = (arr - IMAGENET_MEAN) / IMAGENET_STD
-                    images.append(arr)
+                    images.append(np.asarray(img_rgb, dtype=np.uint8))
                     labels.append(class_idx)
             except Exception:
                 continue
@@ -123,8 +119,8 @@ def _load_domain_images(
             break
 
     if len(images) == 0:
-        return np.zeros((0, image_size, image_size, 3), dtype=np.float32), np.zeros((0,), dtype=np.int32)
-    return np.asarray(images, dtype=np.float32), np.asarray(labels, dtype=np.int32)
+        return np.zeros((0, image_size, image_size, 3), dtype=np.uint8), np.zeros((0,), dtype=np.int32)
+    return np.asarray(images, dtype=np.uint8), np.asarray(labels, dtype=np.int32)
 
 
 def create_vlcs_federated(
@@ -221,8 +217,6 @@ def create_vlcs_federated(
 
 
 __all__ = [
-    "IMAGENET_MEAN",
-    "IMAGENET_STD",
     "VLCS_CLASSES",
     "VLCS_DOMAINS",
     "create_vlcs_federated",

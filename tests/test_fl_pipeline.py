@@ -2,13 +2,9 @@
 
 import os
 import tempfile
-from typing import Any
 
-import grain.python as grain
-import jax
 import jax.numpy as jnp
 import numpy as np
-import optax
 from array_record.python import array_record_module
 
 from fedig.data.fl_datasource import (
@@ -20,14 +16,12 @@ from fedig.data.loader import (
     H100PrefetchIterator,
     build_fl_dataloader,
 )
-from fedig.data.offline_sorter import repack_array_record_by_client
 from fedig.data.partitioners import (
     DirichletPartitioner,
     IIDPartitioner,
     IndexListPartitioner,
     PrecomputedCSRPartitioner,
 )
-from fedig.training.fl_trainer_h100 import create_h100_train_step
 
 
 def test_iid_partitioner():
@@ -154,129 +148,27 @@ def test_fl_round_datasource_and_dataloader():
         assert batch_sq["x"].shape == (3, 8, 16, 16, 3)
         assert batch_sq["y"].shape == (3, 8)
 
-        # 3. Test build_fl_dataloader & H100PrefetchIterator
+        # 3. Test build_fl_dataloader & H100PrefetchIterator (one round per block)
         loader = build_fl_dataloader(ds, worker_count=0, worker_buffer_size=1)
         prefetch = H100PrefetchIterator(loader, buffer_size=2)
         rounds_seen = 0
         for b in prefetch:
             rounds_seen += 1
-            assert b["x"].shape == (4, 2, 4, 16, 16, 3)
+            assert b["x"].shape == (1, 4, 2, 4, 16, 16, 3)
+            assert b["x"].dtype == jnp.uint8
         assert rounds_seen == 5
+
+        # 4. Fused blocks of 2 rounds stay uint8; the incomplete trailing block is dropped
+        prefetch = H100PrefetchIterator(build_fl_dataloader(ds, worker_count=0), buffer_size=2, rounds_per_step=2)
+        blocks = list(prefetch)
+        assert len(blocks) == 2
+        assert blocks[0]["x"].shape == (2, 4, 2, 4, 16, 16, 3)
+        assert blocks[0]["x"].dtype == jnp.uint8
+        assert np.array_equal(np.asarray(blocks[0]["x"][1]), ds[1]["x"])
 
     finally:
         if os.path.exists(ar_path):
             os.remove(ar_path)
-
-
-def test_h100_train_step_vmap_and_scan():
-    # Simple linear model for testing step function
-    def forward_fn(params: dict[str, Any], x: jnp.ndarray) -> jnp.ndarray:
-        w = params["w"]
-        b = params["b"]
-        # x is (B, 16, 16, 3) -> flatten to (B, 768)
-        x_flat = jnp.reshape(x, (x.shape[0], -1))
-        return jnp.matmul(x_flat, w) + b
-
-    rng = jax.random.PRNGKey(0)
-    k1, k2 = jax.random.split(rng)
-    params = {"w": jax.random.normal(k1, (768, 3)) * 0.01, "b": jnp.zeros((3,))}
-
-    client_opt = optax.sgd(learning_rate=0.05)
-    server_opt = optax.adam(learning_rate=0.01)
-    server_opt_state = server_opt.init(params)
-
-    # 1. Test step with full vmap across C=4 clients, local_steps K=3
-    train_step_vmap = create_h100_train_step(
-        forward_fn=forward_fn,
-        client_optimizer=client_opt,
-        server_optimizer=server_opt,
-        local_steps=3,
-        vmap_chunk_size=None,
-        compute_dtype=jnp.float32,
-        augment=False,
-    )
-
-    batch = {
-        "x": jnp.ones((4, 3, 8, 16, 16, 3), dtype=jnp.uint8) * 128,
-        "y": jnp.zeros((4, 3, 8), dtype=jnp.int32),
-        "client_weights": jnp.array([0.25, 0.25, 0.25, 0.25], dtype=jnp.float32),
-    }
-
-    new_params, new_opt_state, metrics = train_step_vmap(params, server_opt_state, batch, k2)
-    assert "loss" in metrics
-    assert "accuracy" in metrics
-    assert not jnp.isnan(metrics["loss"])
-    assert metrics["loss"] > 0
-
-    # 2. Test step with micro-batched vmap chunks (vmap_chunk_size=2)
-    # Note: params were donated in step 1, so initialize fresh params for step 2
-    params_c = {"w": jax.random.normal(k1, (768, 3)) * 0.01, "b": jnp.zeros((3,))}
-    server_opt_state_c = server_opt.init(params_c)
-
-    train_step_chunked = create_h100_train_step(
-        forward_fn=forward_fn,
-        client_optimizer=client_opt,
-        server_optimizer=server_opt,
-        local_steps=3,
-        vmap_chunk_size=2,
-        compute_dtype=jnp.float32,
-        augment=False,
-    )
-
-    new_params_c, new_opt_state_c, metrics_c = train_step_chunked(params_c, server_opt_state_c, batch, k2)
-    assert jnp.allclose(metrics["loss"], metrics_c["loss"], atol=1e-5)
-
-
-def test_offline_sorter():
-    with tempfile.NamedTemporaryFile(suffix=".arrayrecord", delete=False) as f_src:
-        src_path = f_src.name
-    with tempfile.NamedTemporaryFile(suffix=".arrayrecord", delete=False) as f_dst:
-        dst_path = f_dst.name
-    with tempfile.NamedTemporaryFile(suffix=".npz", delete=False) as f_csr:
-        csr_path = f_csr.name
-
-    try:
-        # Write 20 records
-        writer = array_record_module.ArrayRecordWriter(src_path, "group_size:1")
-        for i in range(20):
-            writer.write(f"rec_{i}".encode("utf-8"))
-        writer.close()
-
-        # Partition: client 0 gets odd indices, client 1 gets even indices
-        c0 = np.arange(1, 20, 2)
-        c1 = np.arange(0, 20, 2)
-        part = IndexListPartitioner([c0, c1])
-
-        total_written, offsets = repack_array_record_by_client(
-            source_paths=src_path,
-            output_path=dst_path,
-            partitioner=part,
-            save_csr_npz_path=csr_path,
-        )
-
-        assert total_written == 20
-        assert np.array_equal(offsets, np.array([0, 10, 20]))
-
-        # Read back repacked records
-        repacked_reader = grain.ArrayRecordDataSource(dst_path)
-        client0_repacked = [repacked_reader[i] for i in range(0, 10)]
-        client1_repacked = [repacked_reader[i] for i in range(10, 20)]
-
-        expected_c0 = [f"rec_{i}".encode("utf-8") for i in c0]
-        expected_c1 = [f"rec_{i}".encode("utf-8") for i in c1]
-
-        assert client0_repacked == expected_c0
-        assert client1_repacked == expected_c1
-
-        # Check saved CSR
-        csr_part = PrecomputedCSRPartitioner(csr_path)
-        assert np.array_equal(csr_part.get_client_indices(0), np.arange(0, 10))
-        assert np.array_equal(csr_part.get_client_indices(1), np.arange(10, 20))
-
-    finally:
-        for p in (src_path, dst_path, csr_path):
-            if os.path.exists(p):
-                os.remove(p)
 
 
 def test_camelyon17_arrayrecord_discovery_and_loading(tmp_path):
@@ -328,60 +220,53 @@ def test_camelyon17_arrayrecord_discovery_and_loading(tmp_path):
 
 
 def test_pacs_arrayrecord_conversion_and_loading(tmp_path):
-    """Verify that convert_pacs creates valid ArrayRecord files and create_pacs_federated loads them."""
-    from fedig.data.pacs import create_pacs_federated
+    """convert_pacs writes a DomainBed bundle that create_pacs_federated loads; stale bundles are rejected."""
+    from fedig.data.pacs import PACS_PROTOCOL, create_pacs_federated
     from scripts.convert_pacs_to_arrayrecord import convert_pacs
     from scripts.download_datasets import create_mock_pacs
 
     pacs_raw_dir = tmp_path / "pacs_raw"
     pacs_raw_dir.mkdir()
     create_mock_pacs(str(pacs_raw_dir))
-
     ar_out_dir = tmp_path / "pacs_ar"
     ar_out_dir.mkdir()
 
-    convert_pacs(
-        data_dir=str(pacs_raw_dir),
-        output_dir=str(ar_out_dir),
-        image_size=32,
-        test_domain="sketch",
-        val_fraction=0.2,
-        seed=42,
-    )
-
-    assert (ar_out_dir / "pacs_train.arrayrecord").is_file()
-    assert (ar_out_dir / "pacs_partition.npz").is_file()
-    assert (ar_out_dir / "pacs_val.arrayrecord").is_file()
-    assert (ar_out_dir / "pacs_test.arrayrecord").is_file()
+    convert_pacs(data_dir=str(pacs_raw_dir), output_dir=str(ar_out_dir), image_size=32, test_domain="sketch")
+    for suffix in ("train.arrayrecord", "partition.npz", "val.arrayrecord", "test.arrayrecord"):
+        assert (ar_out_dir / f"pacs_sketch_{suffix}").is_file()
+    meta = np.load(ar_out_dir / "pacs_sketch_partition.npz")
+    assert str(meta["protocol"]) == PACS_PROTOCOL
+    assert list(meta["train_domains"]) == ["art_painting", "cartoon", "photo"]
 
     loader, val_split, test_split = create_pacs_federated(
-        test_domain="sketch",
-        image_size=32,
-        batch_size=4,
-        data_dir=str(ar_out_dir),
-        seed=42,
-        worker_count=0,
+        test_domain="sketch", image_size=32, batch_size=4, data_dir=str(ar_out_dir), seed=42, worker_count=0
     )
-
-    assert loader is not None
     assert loader.num_clients == 3
-
-    # Test grain iterator
     batch = next(iter(loader))
     assert batch["x"].shape == (3, 4, 32, 32, 3)
     assert batch["x"].dtype == np.uint8
     assert batch["y"].shape == (3, 4)
+    assert val_split.x.dtype == np.uint8 and test_split.x.dtype == np.uint8
 
-    # Test sample_batch method
-    fb = loader.sample_batch()
-    assert fb.x.shape == (3, 4, 32, 32, 3)
-    assert fb.x.dtype == np.uint8
+    # DomainBed protocol: the whole held-out domain is the test set; train + val partition the training domains.
+    _, _, folder_test = create_pacs_federated(test_domain="sketch", image_size=32, data_dir=str(pacs_raw_dir))
+    assert len(test_split.y) == len(folder_test.y) > 0
+    n_train = int(meta["offsets"][-1])
+    _, folder_val, _ = create_pacs_federated(test_domain="sketch", image_size=32, data_dir=str(pacs_raw_dir))
+    assert len(val_split.y) == len(folder_val.y) > 0
+    assert n_train + len(val_split.y) == sum(
+        len(create_pacs_federated(test_domain=d, image_size=32, data_dir=str(pacs_raw_dir))[2].y)
+        for d in ("art_painting", "cartoon", "photo")
+    )
 
-    assert len(val_split.x) > 0
-    assert len(test_split.x) > 0
-    assert val_split.x.shape[1:] == (32, 32, 3)
-    assert test_split.x.shape[1:] == (32, 32, 3)
-    loader.close()
+    # A bundle produced with another protocol (e.g. the old test-domain validation) is never used.
+    stale = dict(meta)
+    stale["protocol"] = "test_domain_val"
+    np.savez(ar_out_dir / "pacs_sketch_partition.npz", **stale)
+    from fedig.data.arrayrecord import find_arrayrecord_bundle
+
+    required = {"protocol": PACS_PROTOCOL}
+    assert find_arrayrecord_bundle([str(ar_out_dir)], ["pacs_sketch"], required) is None
 
 
 def test_download_pacs_to_arrayrecord_mock(tmp_path):
@@ -391,8 +276,8 @@ def test_download_pacs_to_arrayrecord_mock(tmp_path):
 
     pacs_dir = download_pacs(str(tmp_path), mock=True, to_arrayrecord=True, image_size=32)
     assert os.path.isdir(pacs_dir)
-    assert os.path.isfile(os.path.join(pacs_dir, "pacs_train.arrayrecord"))
-    assert os.path.isfile(os.path.join(pacs_dir, "pacs_partition.npz"))
+    assert os.path.isfile(os.path.join(pacs_dir, "pacs_cartoon_train.arrayrecord"))
+    assert os.path.isfile(os.path.join(pacs_dir, "pacs_cartoon_partition.npz"))
 
     loader, val_split, test_split = create_pacs_federated(
         data_dir=pacs_dir,
@@ -401,9 +286,8 @@ def test_download_pacs_to_arrayrecord_mock(tmp_path):
         worker_count=0,
     )
     assert loader.num_clients == 3
-    b = loader.sample_batch()
-    assert b.x.shape == (3, 2, 32, 32, 3)
-    loader.close()
+    b = next(iter(loader))
+    assert b["x"].shape == (3, 2, 32, 32, 3)
 
 
 def test_fed_isic2019_arrayrecord_conversion_and_loading(tmp_path):
@@ -452,13 +336,7 @@ def test_fed_isic2019_arrayrecord_conversion_and_loading(tmp_path):
     assert batch["x"].dtype == np.uint8
     assert batch["y"].shape == (4, 2)
 
-    # Test sample_batch method
-    fb = loader.sample_batch()
-    assert fb.x.shape == (4, 2, 32, 32, 3)
-    assert fb.x.dtype == np.uint8
-
     assert len(val_split.x) > 0
     assert len(test_split.x) > 0
     assert val_split.x.shape[1:] == (32, 32, 3)
     assert test_split.x.shape[1:] == (32, 32, 3)
-    loader.close()

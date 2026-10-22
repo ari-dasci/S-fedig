@@ -113,7 +113,7 @@ def test_eval_callback_and_trial_pruning():
 
     import pytest
 
-    from fedig.training.federated_runner import run_federated_training
+    from fedig.training.runner import run_federated_training
 
     with pytest.raises(optuna.TrialPruned):
         run_federated_training(config, eval_callback=eval_callback)

@@ -5,7 +5,7 @@ from typing import Any
 import jax.numpy as jnp
 from flax import nnx
 
-from fedig.models.efficientnet import EfficientNetB0Backbone
+from fedig.models.efficientnet import EfficientNetB0Backbone, load_pretrained_efficientnet_weights
 from fedig.models.fedsr_model import FedSRModel
 from fedig.models.mlp import MLPBackbone
 from fedig.models.resnet import ResNet18Backbone, load_pretrained_resnet18_weights
@@ -18,82 +18,44 @@ def create_model(
     in_channels: int = 3,
     is_fedsr: bool = False,
     z_dim: int = 128,
-    dtype: jnp.dtype | str = jnp.float32,
-    param_dtype: jnp.dtype | str = jnp.float32,
+    dtype: jnp.dtype = jnp.float32,
+    param_dtype: jnp.dtype = jnp.float32,
     pretrained: bool = False,
+    image_size: int | None = None,
+    norm_type: str = "batch_norm",
+    remat: bool = False,
     *,
     rngs: nnx.Rngs,
-    **kwargs: Any,
 ) -> StandardClassifier | FedSRModel:
-    """Instantiate a complete classification model (Standard or FedSR)."""
-    if isinstance(dtype, str):
-        dtype = jnp.bfloat16 if dtype == "bfloat16" else jnp.float32
-    if isinstance(param_dtype, str):
-        param_dtype = jnp.bfloat16 if param_dtype == "bfloat16" else jnp.float32
+    """Instantiate a complete classification model (Standard or FedSR).
 
+    ``norm_type`` and ``remat`` apply to ResNet-18; EfficientNet-B0 keeps GroupNorm.
+    For ``mlp``, ``in_channels`` is the input feature dimensionality.
+    """
+    dt: dict[str, Any] = dict(dtype=dtype, param_dtype=param_dtype, rngs=rngs)
     if model_name == "simple_cnn":
-        backbone = SimpleCNNBackbone(
-            in_channels=in_channels,
-            hidden_dim=32,
-            emb_dim=64,
-            dtype=dtype,
-            param_dtype=param_dtype,
-            rngs=rngs,
-        )
-        emb_dim = 64
+        backbone = SimpleCNNBackbone(in_channels=in_channels, hidden_dim=32, emb_dim=64, **dt)
     elif model_name == "resnet18":
         backbone = ResNet18Backbone(
             in_channels=in_channels,
+            norm_type=norm_type,
             pretrained=pretrained,
-            dtype=dtype,
-            param_dtype=param_dtype,
-            rngs=rngs,
+            image_size=image_size,
+            remat=remat,
+            **dt,
         )
-        emb_dim = 512
     elif model_name in ("efficientnet_b0", "efficientnet"):
-        backbone = EfficientNetB0Backbone(
-            in_channels=in_channels,
-            pretrained=pretrained,
-            dtype=dtype,
-            param_dtype=param_dtype,
-            rngs=rngs,
-        )
-        emb_dim = 1280
-    elif model_name in ("mlp", "resnet50_mlp"):
-        # For pre-extracted embeddings, in_channels represents feature dimensionality (default 2048)
-        feat_dim = in_channels if in_channels > 3 else 2048
-        backbone = MLPBackbone(
-            in_features=feat_dim,
-            hidden_dim=512,
-            dtype=dtype,
-            param_dtype=param_dtype,
-            rngs=rngs,
-        )
-        emb_dim = 512
+        backbone = EfficientNetB0Backbone(in_channels=in_channels, pretrained=pretrained, **dt)
+    elif model_name == "mlp":
+        backbone = MLPBackbone(in_features=in_channels, hidden_dim=512, **dt)
     else:
         raise ValueError(
             f"Unknown model architecture: '{model_name}'. Choose 'simple_cnn', 'resnet18', 'efficientnet_b0', or 'mlp'."
         )
 
     if is_fedsr:
-        return FedSRModel(
-            backbone=backbone,
-            emb_dim=emb_dim,
-            z_dim=z_dim,
-            num_classes=num_classes,
-            dtype=dtype,
-            param_dtype=param_dtype,
-            rngs=rngs,
-        )
-    else:
-        return StandardClassifier(
-            backbone=backbone,
-            emb_dim=emb_dim,
-            num_classes=num_classes,
-            dtype=dtype,
-            param_dtype=param_dtype,
-            rngs=rngs,
-        )
+        return FedSRModel(backbone=backbone, emb_dim=backbone.emb_dim, z_dim=z_dim, num_classes=num_classes, **dt)
+    return StandardClassifier(backbone=backbone, emb_dim=backbone.emb_dim, num_classes=num_classes, **dt)
 
 
 __all__ = [

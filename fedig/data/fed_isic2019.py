@@ -1,24 +1,13 @@
 """FLamby Fed-ISIC-2019 Dataset loader with ArrayRecord zero-copy streaming."""
 
-import concurrent.futures
 import os
 from typing import Any
 
-import grain.python as grain
 import numpy as np
 from PIL import Image
 
-from fedig.data.base import DatasetSplit, FederatedBatch, VectorizedClientDataLoader
-from fedig.data.fl_datasource import (
-    FLRoundDataSource,
-    decode_image_record,
-    make_image_decoder,
-)
-from fedig.data.loader import build_fl_dataloader
-from fedig.data.partitioners import PrecomputedCSRPartitioner
-
-IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+from fedig.data.arrayrecord import find_arrayrecord_bundle, load_arrayrecord_federated
+from fedig.data.base import DatasetSplit, VectorizedClientDataLoader
 
 FED_ISIC2019_CLASSES = [
     "MEL",
@@ -177,149 +166,24 @@ def create_fed_isic2019_federated(
 
     resolved_dir = resolve_fed_isic2019_dir(data_dir)
 
-    # 1. Check for precomputed ArrayRecord files (H100 high-performance pipeline)
-    def _find_ar_file(dir_path: str, candidates: list[str]) -> str | None:
-        for n in candidates:
-            p = os.path.join(dir_path, n)
-            if os.path.isfile(p):
-                return p
-        return None
-
-    def _load_ar_split(ar_path: str, max_samples: int | None = None) -> DatasetSplit:
-        src = grain.ArrayRecordDataSource(ar_path)
-        n = len(src) if max_samples is None else min(len(src), max_samples)
-        if n == 0:
-            return DatasetSplit(
-                x=np.empty((0, image_size, image_size, 3), dtype=np.uint8),
-                y=np.empty((0,), dtype=np.int32),
-            )
-
-        imgs = np.empty((n, image_size, image_size, 3), dtype=np.uint8)
-        lbls = np.empty(n, dtype=np.int32)
-
-        def _read_range(r: tuple[int, int]) -> None:
-            start, end = r
-            for i in range(start, end):
-                rec = decode_image_record(src[i], shape=(image_size, image_size, 3))
-                imgs[i] = rec["x"]
-                lbls[i] = rec["y"]
-
-        chunk_size = 500
-        ranges = [(i, min(i + chunk_size, n)) for i in range(0, n, chunk_size)]
-        workers = min(16, os.cpu_count() or 4)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-            list(ex.map(_read_range, ranges))
-
-        return DatasetSplit(x=imgs, y=lbls)
-
-    search_dirs = [d for d in [data_dir, resolved_dir] if d is not None and os.path.isdir(d)]
-    train_ar, train_csr, val_ar, test_ar = None, None, None, None
-    for d in search_dirs:
-        t_candidates = [
-            f"fed_isic2019_center{test_center}_train.arrayrecord",
-            "fed_isic2019_train.arrayrecord",
-            "train.arrayrecord",
-        ]
-        c_candidates = [
-            f"fed_isic2019_center{test_center}_partition.npz",
-            "fed_isic2019_partition.npz",
-            "partition.npz",
-        ]
-        t_ar = _find_ar_file(d, t_candidates)
-        c_npz = _find_ar_file(d, c_candidates)
-
-        if t_ar and c_npz:
-            match_ok = True
-            try:
-                part_meta = np.load(c_npz, allow_pickle=True)
-                if "test_center" in part_meta:
-                    saved_tc = int(part_meta["test_center"])
-                    if saved_tc != test_center:
-                        match_ok = False
-                if "val_center" in part_meta:
-                    saved_vc = int(part_meta["val_center"])
-                    if saved_vc != val_center:
-                        match_ok = False
-                if "image_size" in part_meta:
-                    saved_sz = int(part_meta["image_size"])
-                    if saved_sz != image_size:
-                        match_ok = False
-            except Exception:
-                pass
-
-            if not match_ok:
-                continue
-
-            train_ar, train_csr = t_ar, c_npz
-            v_candidates = [
-                f"fed_isic2019_center{test_center}_val.arrayrecord",
-                "fed_isic2019_val.arrayrecord",
-                "val.arrayrecord",
-            ]
-            te_candidates = [
-                f"fed_isic2019_center{test_center}_test.arrayrecord",
-                "fed_isic2019_test.arrayrecord",
-                "test.arrayrecord",
-            ]
-            val_ar = _find_ar_file(d, v_candidates)
-            test_ar = _find_ar_file(d, te_candidates)
-            break
-
-    if train_ar and train_csr:
-        csr_part = PrecomputedCSRPartitioner(train_csr)
-        fl_source = FLRoundDataSource(
-            array_record_paths=train_ar,
-            partitioner=csr_part,
-            decode_fn=make_image_decoder((image_size, image_size, 3), np.uint8),
-            clients_per_round=min(num_clients or csr_part.num_clients, csr_part.num_clients),
-            local_steps=1,
+    # 1. Precomputed ArrayRecord bundle for this held-out center (high-throughput out-of-core pipeline)
+    bundle = find_arrayrecord_bundle(
+        [data_dir, resolved_dir],
+        [f"fed_isic2019_center{test_center}", "fed_isic2019"],
+        required_meta={"test_center": test_center, "val_center": val_center, "image_size": image_size},
+    )
+    if bundle is not None:
+        return load_arrayrecord_federated(
+            bundle,
+            (image_size, image_size, 3),
             batch_size=batch_size,
-            num_rounds=100_000,
+            num_clients=num_clients,
             seed=seed,
-            squeeze_steps=True,
-            reader_threads=num_threads or 8,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
+            max_samples_eval=max_samples_eval,
         )
-        ar_loader = build_fl_dataloader(
-            cohort_source=fl_source,
-            worker_count=worker_count if worker_count is not None else 4,
-            worker_buffer_size=prefetch_buffer_size,
-        )
-        ar_loader.num_clients = fl_source.clients_per_round
-
-        # Attach sample_batch and close for compatibility
-        _iter = iter(ar_loader)
-
-        def _sample_batch() -> FederatedBatch:
-            b = next(_iter)
-            if isinstance(b, dict):
-                return FederatedBatch(x=b["x"], y=b["y"])
-            return b
-
-        def _close() -> None:
-            if hasattr(_iter, "close"):
-                try:
-                    _iter.close()
-                except Exception:
-                    pass
-
-        ar_loader.sample_batch = _sample_batch
-        ar_loader.close = _close
-
-        v_split = (
-            _load_ar_split(val_ar, max_samples_eval)
-            if val_ar
-            else DatasetSplit(
-                x=np.empty((0, image_size, image_size, 3), dtype=np.uint8), y=np.empty((0,), dtype=np.int32)
-            )
-        )
-        t_split = (
-            _load_ar_split(test_ar, max_samples_eval)
-            if test_ar
-            else DatasetSplit(
-                x=np.empty((0, image_size, image_size, 3), dtype=np.uint8), y=np.empty((0,), dtype=np.int32)
-            )
-        )
-        return ar_loader, v_split, t_split
 
     # 2. In-memory folder loading fallback
     client_data = []
@@ -400,8 +264,6 @@ def create_fed_isic2019_federated(
 __all__ = [
     "FED_ISIC2019_CENTERS",
     "FED_ISIC2019_CLASSES",
-    "IMAGENET_MEAN",
-    "IMAGENET_STD",
     "create_fed_isic2019_federated",
     "resolve_fed_isic2019_dir",
 ]

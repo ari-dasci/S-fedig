@@ -1,32 +1,31 @@
 """Dataset loading and dispatching for FedIG."""
 
+from typing import Any
+
 import numpy as np
 
 from fedig.config import ExperimentConfig
+from fedig.data.arrayrecord import (
+    ArrayRecordBundle,
+    RoundLoader,
+    find_arrayrecord_bundle,
+    load_arrayrecord_federated,
+    load_arrayrecord_split,
+)
 from fedig.data.base import (
     ClientPartitioner,
-    ClientSliceDataSource,
     DatasetSplit,
     DirichletPartitioner,
     DomainPartitioner,
-    FederatedBatch,
     FederatedClientDataSource,
-    FLCohortDataSource,
-    FLRoundDataSource,
-    H100InMemoryFLSource,
-    H100PrefetchIterator,
     IIDPartitioner,
     IndexListPartitioner,
     PrecomputedCSRPartitioner,
     VectorizedClientDataLoader,
-    VectorizedNormalize,
-    build_fl_dataloader,
-    create_fl_dataloader,
-    prefetch_to_device,
+    holdout_validation,
 )
 from fedig.data.camelyon17 import (
     Camelyon17ParquetSource,
-    LazyJaxParquetArray,
     LazyParquetArray,
     LazyParquetDatasetSplit,
     create_camelyon17_federated,
@@ -38,6 +37,8 @@ from fedig.data.colored_mnist import (
     resolve_mnist_dir,
 )
 from fedig.data.fed_isic2019 import create_fed_isic2019_federated, resolve_fed_isic2019_dir
+from fedig.data.fl_datasource import FLRoundDataSource, encode_image_record, make_image_decoder
+from fedig.data.loader import H100PrefetchIterator, build_fl_dataloader, get_default_accelerator_device
 from fedig.data.pacs import create_pacs_federated, resolve_pacs_dir
 from fedig.data.vlcs import create_vlcs_federated, resolve_vlcs_dir
 from fedig.data.waterbirds import create_waterbirds_federated, resolve_waterbirds_dir
@@ -45,7 +46,7 @@ from fedig.data.waterbirds import create_waterbirds_federated, resolve_waterbird
 
 def get_federated_data(
     config: ExperimentConfig,
-) -> tuple[VectorizedClientDataLoader, DatasetSplit, DatasetSplit]:
+) -> tuple[Any, DatasetSplit, DatasetSplit]:
     """Instantiate the federated train loader, validation split and test split.
 
     Validation is for hyperparameter/round selection; test is only for final reporting.
@@ -85,7 +86,6 @@ def get_federated_data(
     elif dataset == "pacs":
         test_domain = config.test_domain or "cartoon"
         img_size = config.image_shape[0]
-        val_source = getattr(config, "val_source", "target")
         return create_pacs_federated(
             test_domain=test_domain,
             image_size=img_size,
@@ -93,10 +93,9 @@ def get_federated_data(
             num_clients=config.num_clients,
             data_dir=config.data_dir,
             max_samples_per_domain=config.samples_per_client,
-            max_samples_eval=getattr(config, "max_samples_eval", None),
+            max_samples_eval=config.max_samples_eval,
             seed=seed,
             val_fraction=config.val_fraction,
-            val_source=val_source,
             worker_count=worker_count,
             num_threads=num_threads,
             prefetch_buffer_size=prefetch_buffer_size,
@@ -141,7 +140,7 @@ def get_federated_data(
             num_clients=config.num_clients,
             data_dir=config.data_dir,
             max_samples_per_client=config.samples_per_client,
-            max_samples_eval=getattr(config, "max_samples_eval", None),
+            max_samples_eval=config.max_samples_eval,
             seed=seed,
             val_fraction=config.val_fraction,
             worker_count=worker_count,
@@ -160,7 +159,7 @@ def get_federated_data(
             num_clients=config.num_clients,
             data_dir=config.data_dir,
             max_samples_per_center=config.samples_per_client,
-            max_samples_eval=getattr(config, "max_samples_eval", None),
+            max_samples_eval=config.max_samples_eval,
             seed=seed,
             worker_count=worker_count,
             num_threads=num_threads,
@@ -200,37 +199,38 @@ def get_federated_data(
 
 
 __all__ = [
+    "ArrayRecordBundle",
     "Camelyon17ParquetSource",
     "ClientPartitioner",
-    "ClientSliceDataSource",
     "DatasetSplit",
     "DirichletPartitioner",
     "DomainPartitioner",
-    "FLCohortDataSource",
     "FLRoundDataSource",
-    "FederatedBatch",
     "FederatedClientDataSource",
-    "H100InMemoryFLSource",
     "H100PrefetchIterator",
     "IIDPartitioner",
     "IndexListPartitioner",
-    "LazyJaxParquetArray",
     "LazyParquetArray",
     "LazyParquetDatasetSplit",
     "PrecomputedCSRPartitioner",
+    "RoundLoader",
     "VectorizedClientDataLoader",
-    "VectorizedNormalize",
     "build_fl_dataloader",
     "create_camelyon17_federated",
     "create_fed_isic2019_federated",
-    "create_fl_dataloader",
     "create_irm_prob_colored_mnist",
     "create_pacs_federated",
     "create_prob_colored_mnist",
     "create_vlcs_federated",
     "create_waterbirds_federated",
+    "encode_image_record",
+    "find_arrayrecord_bundle",
+    "get_default_accelerator_device",
     "get_federated_data",
-    "prefetch_to_device",
+    "holdout_validation",
+    "load_arrayrecord_federated",
+    "load_arrayrecord_split",
+    "make_image_decoder",
     "resolve_camelyon17_dir",
     "resolve_fed_isic2019_dir",
     "resolve_mnist_dir",

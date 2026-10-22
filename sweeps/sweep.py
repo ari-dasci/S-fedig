@@ -1,0 +1,346 @@
+"""Optuna hyperparameter sweeps for every method, with optional Two-Stage Racing.
+
+Usage:
+    uv run python -m sweeps.sweep --method fedig --dataset pacs --rounds 200 --n-trials 30
+"""
+
+import argparse
+import dataclasses
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+import optuna
+
+from fedig.config import ExperimentConfig
+from fedig.logging import WandbLogger
+from fedig.training.runner import run_training
+from sweeps.common import (
+    DEFAULT_STORAGE,
+    build_study_name,
+    create_study_with_retry,
+    extract_objective_value,
+    get_camelyon_pruner,
+    get_camelyon_sampler,
+    get_metric_direction,
+    get_tpe_sampler,
+    run_stage2_verification,
+    update_best_config_file,
+)
+
+TWO_STAGE_DATASETS = ("camelyon17", "fed_isic2019")
+TPE_DATASETS = ("fed_isic2019", "pacs")
+
+
+@dataclass(frozen=True)
+class SearchSpace:
+    """Method-specific hyperparameters sampled on top of the shared optimizer / learning-rate space."""
+
+    suggest: Callable[[optuna.Trial, bool], dict[str, Any]]  # (trial, two_stage) -> params
+    dims: tuple[int, int]  # search dimensionality (two-stage, full) used to size the sampler / trial budget
+    defaults: dict[str, Any] = field(default_factory=dict)  # values fixed in the two-stage space
+
+
+def _fedig_space(trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
+    params = {
+        "mu": trial.suggest_float("mu", 1e-4, 1e-1, log=True),
+        "lambda_min": trial.suggest_float("lambda_min", -50.0, -1.0),
+        "beta": trial.suggest_categorical("beta", [0.0, 0.5, 0.9]),
+    }
+    if not two_stage:
+        params["use_projection"] = trial.suggest_categorical("use_projection", [True, False])
+    return params
+
+
+def _fedsr_space(trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
+    params = {
+        "l2r_coeff": trial.suggest_float("l2r_coeff", 1e-4, 1e-1, log=True),
+        "cmi_coeff": trial.suggest_float("cmi_coeff", 1e-5, 1e-2, log=True),
+    }
+    if not two_stage:
+        params["stats_momentum"] = trial.suggest_categorical("stats_momentum", [0.8, 0.9, 0.95])
+    return params
+
+
+SEARCH_SPACES: dict[str, SearchSpace] = {
+    "fedig": SearchSpace(_fedig_space, (4, 6), {"use_projection": False}),
+    "fedavg": SearchSpace(lambda t, _: {"weight_decay": t.suggest_float("weight_decay", 1e-6, 1e-2, log=True)}, (2, 3)),
+    "fedsr": SearchSpace(_fedsr_space, (3, 5), {"stats_momentum": 0.9}),
+    "fediir": SearchSpace(lambda t, _: {"gamma": t.suggest_float("gamma", 0.1, 10.0, log=True)}, (2, 3)),
+    "vrex": SearchSpace(
+        lambda t, _: {"variance_weight": t.suggest_float("variance_weight", 1e-2, 1e2, log=True)}, (2, 3)
+    ),
+}
+
+
+def suggest_params(method: str, trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
+    """Shared optimizer / learning-rate space plus the method-specific space."""
+    params: dict[str, Any] = {}
+    if two_stage:
+        params["optimizer"] = "adam"
+    else:
+        params["optimizer"] = trial.suggest_categorical("optimizer", ["adam", "sgd"])
+    params["learning_rate"] = trial.suggest_float("learning_rate", 1e-5, 1e-2, log=True)
+    space = SEARCH_SPACES[method]
+    return {**params, **space.defaults, **space.suggest(trial, two_stage)}
+
+
+def complete_params(method: str, params: dict[str, Any]) -> dict[str, Any]:
+    """Fill values that are fixed (not sampled) in the two-stage space."""
+    return {"optimizer": "adam", **SEARCH_SPACES[method].defaults, **params}
+
+
+def base_config(
+    method: str,
+    dataset: str,
+    model: str = "simple_cnn",
+    clients: int | None = None,
+    rounds: int = 50,
+    seed: int = 42,
+    no_log: bool = False,
+    metric: str = "val_loss_ema",
+    epochs: int | None = None,
+    **config_kwargs: Any,
+) -> ExperimentConfig:
+    """Resolve dataset defaults once; trials apply their parameters with ``dataclasses.replace``."""
+    steps = {"epochs": epochs or rounds} if method == "vrex" else {"rounds": rounds}
+    return ExperimentConfig(
+        method=method,  # type: ignore[arg-type]
+        dataset=dataset,  # type: ignore[arg-type]
+        model=model,  # type: ignore[arg-type]
+        num_clients=clients,
+        seed=seed,
+        no_log=no_log,
+        model_selection_metric=metric,  # type: ignore[arg-type]
+        **steps,
+        **config_kwargs,
+    )
+
+
+def _group_suffix(cfg: ExperimentConfig) -> str:
+    suffix = f"-{cfg.skew_mode}" if cfg.skew_mode != "unidirectional" else ""
+    return suffix + (f"-{cfg.test_domain}" if cfg.test_domain else "")
+
+
+def make_objective(
+    method: str,
+    dataset: str = "irm_prob_colored_mnist",
+    two_stage: bool = False,
+    **base_kwargs: Any,
+) -> Callable[[optuna.Trial], float]:
+    """Optuna objective training one configuration per trial and returning the validation metric."""
+    base = base_config(method, dataset, **base_kwargs)
+    metric = base.model_selection_metric
+
+    def objective(trial: optuna.Trial) -> float:
+        params = suggest_params(method, trial, two_stage)
+        config = dataclasses.replace(
+            base,
+            **params,
+            wandb_group=f"{method}-sweep-{dataset}{_group_suffix(base)}",
+            wandb_name=f"trial_{trial.number}_lr_{params['learning_rate']:.2e}",
+            wandb_tags=["sweep", method, dataset, f"trial_{trial.number}"],
+        )
+
+        def eval_callback(step: int, metrics: dict[str, Any]) -> None:
+            val_metric = metrics.get(metric, metrics.get("val_loss_ema", metrics.get("val_loss", float("inf"))))
+            if not np.isfinite(val_metric) or val_metric > 1e4:
+                raise optuna.TrialPruned()
+            trial.report(val_metric, step=step)
+            if trial.should_prune():
+                raise optuna.TrialPruned()
+
+        logger = None if base.no_log else WandbLogger(config)
+        state = "FAIL"
+        try:
+            results = run_training(config, logger=logger, eval_callback=eval_callback)
+            value = extract_objective_value(results, metric=metric)
+            trial.set_user_attr("best_round", results["best_round"])
+            trial.set_user_attr("best_val_loss_ema", results.get("best_val_loss_ema"))
+            trial.set_user_attr("final_loss", results["final_test_loss"])
+            trial.set_user_attr("test_acc_at_best_val", results["test_acc"])
+            for key in ("test_wga", "best_val_wga", "best_val_acc"):
+                if results.get(key) is not None:
+                    trial.set_user_attr("test_wga_at_best_val" if key == "test_wga" else key, results[key])
+            state = "COMPLETE"
+            if logger is not None:
+                logger.log_summary({"trial/value": value})
+            return value
+        except optuna.TrialPruned:
+            state = "PRUNED"
+            raise
+        finally:
+            if logger is not None:
+                logger.log_summary({"trial/number": trial.number, "trial/state": state, **trial.params})
+                logger.finish()
+
+    return objective
+
+
+def run_sweep(
+    method: str,
+    dataset: str = "irm_prob_colored_mnist",
+    n_trials: int | None = None,
+    storage: str | None = DEFAULT_STORAGE,
+    direction: str | None = None,
+    two_stage: bool | None = None,
+    stage2_seeds: int = 3,
+    stage2_top_k: int = 5,
+    output_config_file: str | None = None,
+    pruner: str = "nop",
+    **base_kwargs: Any,
+) -> optuna.Study:
+    """Run a Stage-1 Optuna sweep, then (two-stage mode) verify the top configs across seeds."""
+    is_two_stage = dataset in TWO_STAGE_DATASETS if two_stage is None else two_stage
+    base = base_config(method, dataset, **base_kwargs)
+    metric = base.model_selection_metric
+    resolved_direction = direction or get_metric_direction(metric)
+    steps = base.total_steps
+    study_name = build_study_name(
+        "vrex-centralized" if method == "vrex" else method,
+        dataset,
+        base.num_clients or 0,
+        steps,
+        skew_mode=base.skew_mode,
+        batch_size=base.batch_size,
+        test_domain=base.test_domain,
+    )
+    d = SEARCH_SPACES[method].dims[0 if is_two_stage else 1]
+
+    sampler = get_tpe_sampler(d=d, seed=base.seed, n_startup_trials=10) if dataset in TPE_DATASETS else None
+    if is_two_stage:
+        active_pruner = get_camelyon_pruner(rounds=steps, pruner_type=pruner)
+        sampler = sampler or get_camelyon_sampler(d=d, seed=base.seed)
+        effective_trials = n_trials if n_trials is not None else 9 * d
+    else:
+        active_pruner = optuna.pruners.HyperbandPruner(min_resource=min(6, steps), max_resource=steps)
+        effective_trials = n_trials if n_trials is not None else 20
+
+    study = create_study_with_retry(
+        study_name=study_name,
+        storage=storage,
+        pruner=active_pruner,
+        sampler=sampler,
+        direction=resolved_direction,
+    )
+    study.optimize(make_objective(method, dataset, two_stage=is_two_stage, **base_kwargs), n_trials=effective_trials)
+    print(f"{method} Stage 1 finished! Best trial metric: {study.best_trial.value:.4f}")
+    print(f"Best parameters (Stage 1): {study.best_trial.params}")
+
+    if is_two_stage:
+
+        def make_cfg(params: dict[str, Any], s: int) -> ExperimentConfig:
+            return dataclasses.replace(
+                base,
+                **complete_params(method, params),
+                seed=s,
+                wandb_group=f"{method}-stage2-{dataset}{_group_suffix(base)}",
+                wandb_name=f"stage2_seed_{s}",
+                wandb_tags=["sweep_stage2", method, dataset, f"seed_{s}"],
+            )
+
+        stage2 = run_stage2_verification(
+            study=study,
+            make_config_fn=make_cfg,
+            train_fn=lambda cfg: run_training(cfg, logger=None),
+            base_seed=base.seed,
+            top_k=stage2_top_k,
+            n_seeds=stage2_seeds,
+            metric=metric,
+            direction=resolved_direction,
+        )
+        best = complete_params(method, dict(stage2["best_params"]))
+        if method == "vrex":
+            best["epochs"] = steps
+        update_best_config_file(output_config_file or f"configs/best_{dataset}.json", method, best)
+
+    return study
+
+
+def build_parser(multi: bool = False) -> argparse.ArgumentParser:
+    """Sweep CLI; ``multi=True`` takes comma-separated ``--methods`` / ``--datasets`` instead."""
+    parser = argparse.ArgumentParser(description="Optuna hyperparameter sweep")
+    if multi:
+        parser.add_argument("--methods", type=str, default=",".join(SEARCH_SPACES))
+        parser.add_argument("--datasets", type=str, required=True)
+    else:
+        parser.add_argument("--method", type=str, required=True, choices=sorted(SEARCH_SPACES))
+        parser.add_argument("--dataset", type=str, default="irm_prob_colored_mnist")
+    parser.add_argument("--model", type=str, default=None, help="Default: per dataset (resnet18 for PACS/VLCS/ISIC)")
+    parser.add_argument("--clients", type=int, default=None, help="Default: dataset-specific (e.g. 3 for PACS)")
+    parser.add_argument("--rounds", type=int, default=50, help="Communication rounds (epochs for vrex)")
+    parser.add_argument("--epochs", type=int, default=None, help="Alias of --rounds for vrex")
+    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--eval-batch-size", type=int, default=256)
+    parser.add_argument("--eval-every", type=int, default=2)
+    parser.add_argument("--rounds-per-step", type=int, default=None)
+    parser.add_argument("--n-trials", type=int, default=None)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--data-dir", type=str, default=None)
+    parser.add_argument("--skew-mode", type=str, default="unidirectional")
+    parser.add_argument("--storage", type=str, default=DEFAULT_STORAGE)
+    parser.add_argument("--metric", type=str, default="val_loss_ema")
+    parser.add_argument("--direction", type=str, default=None, choices=["minimize", "maximize"])
+    parser.add_argument("--two-stage", dest="two_stage", action="store_true", default=None)
+    parser.add_argument("--no-two-stage", dest="two_stage", action="store_false", default=None)
+    parser.add_argument("--stage2-seeds", type=int, default=3)
+    parser.add_argument("--stage2-top-k", type=int, default=5)
+    parser.add_argument("--output-config-file", type=str, default=None)
+    parser.add_argument("--pruner", type=str, default="nop", choices=["nop", "median", "hyperband"])
+    parser.add_argument("--test-domain", type=str, default=None)
+    parser.add_argument("--pretrained", action="store_true")
+    parser.add_argument("--norm-type", type=str, default="batch_norm", choices=["batch_norm", "group_norm"])
+    parser.add_argument("--freeze-bn", action="store_true")
+    parser.add_argument("--precision", type=str, default="bfloat16", choices=["bfloat16", "float32"])
+    parser.add_argument("--data-workers", type=int, default=0)
+    parser.add_argument("--data-threads", type=int, default=4)
+    parser.add_argument("--data-prefetch", type=int, default=4)
+    parser.add_argument("--max-samples-eval", type=int, default=None)
+    parser.add_argument("--no-log", action="store_true")
+    return parser
+
+
+def run_from_args(args: argparse.Namespace, method: str, dataset: str) -> optuna.Study:
+    return run_sweep(
+        method=method,
+        dataset=dataset,
+        n_trials=args.n_trials,
+        storage=args.storage,
+        direction=args.direction,
+        two_stage=args.two_stage,
+        stage2_seeds=args.stage2_seeds,
+        stage2_top_k=args.stage2_top_k,
+        output_config_file=args.output_config_file,
+        pruner=args.pruner,
+        model=args.model or "simple_cnn",
+        clients=args.clients,
+        rounds=args.epochs or args.rounds,
+        seed=args.seed,
+        no_log=args.no_log,
+        metric=args.metric,
+        batch_size=args.batch_size,
+        eval_batch_size=args.eval_batch_size,
+        eval_every=args.eval_every,
+        rounds_per_step=args.rounds_per_step,
+        data_dir=args.data_dir,
+        skew_mode=args.skew_mode,
+        test_domain=args.test_domain,
+        pretrained=args.pretrained,
+        norm_type=args.norm_type,
+        freeze_bn=args.freeze_bn,
+        precision=args.precision,
+        data_workers=args.data_workers,
+        data_threads=args.data_threads,
+        data_prefetch=args.data_prefetch,
+        max_samples_eval=args.max_samples_eval,
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    run_from_args(args, args.method, args.dataset)
+
+
+if __name__ == "__main__":
+    main()

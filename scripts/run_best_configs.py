@@ -11,8 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fedig.config import ExperimentConfig
 from fedig.logging import WandbLogger
-from fedig.training.centralized_runner import run_centralized_training
-from fedig.training.federated_runner import run_federated_training
+from fedig.training.runner import run_training
 
 # Default tuned hyperparameters matching the paper findings
 DEFAULT_BEST_CONFIGS = {
@@ -115,13 +114,6 @@ def main():
         default=None,
         help="Held-out domain for testing (default: 'cartoon' for PACS)",
     )
-    parser.add_argument(
-        "--val-source",
-        type=str,
-        default="target",
-        choices=["target", "train"],
-        help="Validation split source ('target' held out from test domain, 'train' from training clients)",
-    )
     parser.add_argument("--data-dir", type=str, default=None, help="Root dataset storage directory")
     parser.add_argument("--wandb-project", type=str, default="fedig-best-configs", help="W&B project name")
     parser.add_argument("--no-log", action="store_true", help="Disable W&B logging")
@@ -189,7 +181,6 @@ def main():
                     "dataset": d,
                     "num_clients": n_clients,
                     "test_domain": test_domain,
-                    "val_source": args.val_source,
                     "rounds": args.rounds,
                     "batch_size": batch_size,
                     "eval_batch_size": eval_batch_size,
@@ -217,10 +208,7 @@ def main():
 
                 logger = WandbLogger(config) if not config.no_log else None
                 try:
-                    if m == "vrex":
-                        results = run_centralized_training(config, logger=logger)
-                    else:
-                        results = run_federated_training(config, logger=logger)
+                    results = run_training(config, logger=logger)
 
                     best_acc = results["test_acc"]
                     test_wga = results.get("test_wga")

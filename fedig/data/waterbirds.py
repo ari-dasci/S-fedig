@@ -8,9 +8,6 @@ from PIL import Image
 
 from fedig.data.base import DatasetSplit, VectorizedClientDataLoader
 
-IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-
 _DEFAULT_WATERBIRDS_PATHS = [
     "./data/waterbird_complete95_forest2water2",
     "./data/waterbirds/waterbird_complete95_forest2water2",
@@ -139,9 +136,7 @@ def _load_split(base_dir: str, rows: list[dict], image_size: int) -> DatasetSpli
             continue
         try:
             with Image.open(img_p) as img:
-                arr = np.asarray(img.convert("RGB").resize((image_size, image_size)), dtype=np.float32) / 255.0
-                arr = (arr - IMAGENET_MEAN) / IMAGENET_STD
-                images.append(arr)
+                images.append(np.asarray(img.convert("RGB").resize((image_size, image_size)), dtype=np.uint8))
                 y_val = int(r["y"])
                 place_val = int(r.get("place", 0))
                 labels.append(y_val)
@@ -150,12 +145,12 @@ def _load_split(base_dir: str, rows: list[dict], image_size: int) -> DatasetSpli
             continue
     if len(images) == 0:
         return DatasetSplit(
-            x=np.zeros((0, image_size, image_size, 3), dtype=np.float32),
+            x=np.zeros((0, image_size, image_size, 3), dtype=np.uint8),
             y=np.zeros((0,), dtype=np.int32),
             groups=np.zeros((0,), dtype=np.int32),
         )
     return DatasetSplit(
-        x=np.asarray(images, dtype=np.float32),
+        x=np.asarray(images, dtype=np.uint8),
         y=np.asarray(labels, dtype=np.int32),
         groups=np.asarray(groups, dtype=np.int32),
     )
@@ -388,9 +383,7 @@ def create_waterbirds_federated(
             continue
         try:
             with Image.open(img_p) as img:
-                arr = np.asarray(img.convert("RGB").resize((image_size, image_size)), dtype=np.float32) / 255.0
-                arr = (arr - IMAGENET_MEAN) / IMAGENET_STD
-                train_images.append(arr)
+                train_images.append(np.asarray(img.convert("RGB").resize((image_size, image_size)), dtype=np.uint8))
                 y_val = int(r["y"])
                 place_val = int(r["place"])
                 train_labels.append(y_val)
@@ -401,7 +394,7 @@ def create_waterbirds_federated(
     if len(train_images) == 0:
         return _synthetic_fallback()
 
-    train_images = np.asarray(train_images, dtype=np.float32)
+    train_images = np.asarray(train_images, dtype=np.uint8)
     train_labels = np.asarray(train_labels, dtype=np.int32)
     train_groups = np.asarray(train_groups, dtype=np.int32)
 
@@ -441,8 +434,6 @@ def create_waterbirds_federated(
 
 
 __all__ = [
-    "IMAGENET_MEAN",
-    "IMAGENET_STD",
     "create_waterbirds_federated",
     "partition_waterbirds_indices",
     "resolve_waterbirds_dir",

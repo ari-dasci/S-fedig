@@ -1,35 +1,40 @@
 """Methods package for federated domain generalization algorithms and baselines."""
 
 from fedig.methods.base import (
+    IMAGENET_MEAN,
+    IMAGENET_STD,
     ISIC2019_FLAMBY_ALPHA,
     BaseFederatedMethod,
+    TrainState,
     compute_accuracy,
     compute_loss,
     cross_entropy_loss,
-    evaluate_model,
+    preprocess_model_input,
     weighted_focal_loss,
 )
 from fedig.methods.fedavg import FedAvg
 from fedig.methods.fedig import FedIG, FedIGState
-from fedig.methods.fediir import FedIIR, FedIIRState
+from fedig.methods.fediir import FedIIR
 from fedig.methods.fedsr import FedSR, FedSRState
-from fedig.methods.vrex import CentralizedVReX, compute_vrex_loss
+from fedig.methods.vrex import CentralizedVReX, vrex_objective
 
 __all__ = [
+    "IMAGENET_MEAN",
+    "IMAGENET_STD",
+    "ISIC2019_FLAMBY_ALPHA",
     "BaseFederatedMethod",
     "CentralizedVReX",
     "FedAvg",
     "FedIG",
     "FedIGState",
     "FedIIR",
-    "FedIIRState",
     "FedSR",
     "FedSRState",
+    "TrainState",
     "compute_accuracy",
     "compute_loss",
-    "compute_vrex_loss",
     "cross_entropy_loss",
-    "evaluate_model",
+    "preprocess_model_input",
+    "vrex_objective",
     "weighted_focal_loss",
-    "ISIC2019_FLAMBY_ALPHA",
 ]

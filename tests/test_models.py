@@ -146,3 +146,32 @@ def test_resnet18_pretrained_loading():
     assert logits.shape == (2, 7)
     assert emb.shape == (2, 512)
     assert not jnp.allclose(emb, 0.0)
+
+
+def test_resnet18_stem_selected_by_resolution():
+    """Large inputs use the 7x7/s2 + maxpool stem (4x smaller layer1 maps); small inputs keep full resolution."""
+    small = ResNet18Backbone(image_size=32, rngs=nnx.Rngs(0))
+    large = ResNet18Backbone(image_size=224, rngs=nnx.Rngs(0))
+    assert small.stem_type == "3x3"
+    assert large.stem_type == "7x7"
+    assert ResNet18Backbone(image_size=32, pretrained=False, stem_type="7x7", rngs=nnx.Rngs(0)).stem_type == "7x7"
+    x = jnp.ones((1, 224, 224, 3))
+    stem_out = nnx.max_pool(large.conv1(x), (3, 3), strides=(2, 2), padding=((1, 1), (1, 1)))
+    assert stem_out.shape == (1, 56, 56, 64)
+    assert large(x).shape == (1, 512)
+
+
+def test_resnet18_batchnorm_and_group_norm_options():
+    bn = ResNet18Backbone(image_size=32, rngs=nnx.Rngs(0))
+    gn = ResNet18Backbone(image_size=32, norm_type="group_norm", rngs=nnx.Rngs(0))
+    assert isinstance(bn.norm1, nnx.BatchNorm)
+    assert isinstance(gn.norm1, nnx.GroupNorm)
+    assert len(jax.tree.leaves(nnx.state(bn, nnx.BatchStat))) > 0
+    assert len(jax.tree.leaves(nnx.state(gn, nnx.BatchStat))) == 0
+
+
+def test_resnet18_pretrained_loads_batchnorm_running_stats():
+    backbone = ResNet18Backbone(pretrained=True, rngs=nnx.Rngs(0))
+    assert backbone.stem_type == "7x7"
+    assert not jnp.allclose(backbone.norm1.mean[...], 0.0)
+    assert not jnp.allclose(backbone.norm1.var[...], 1.0)

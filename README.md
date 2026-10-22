@@ -67,14 +67,15 @@ export DATA_DIR=~/datasets
 
 ### 1. Standalone Training
 
-Run federated training using `main.py` or `scripts/run_federated.py`:
+Run training using `main.py` (all methods) or `scripts/run_federated.py` / `scripts/run_centralized.py`
+(all share the options in `fedig/cli.py`; run with `--help`):
 
 ```bash
 # Run FedIG on IRM Colored MNIST with Simple CNN
 uv run python main.py --method fedig --dataset irm_prob_colored_mnist --model simple_cnn --rounds 100
 
-# Run FedIG on PACS (held-out domain: sketch) with ResNet-18
-uv run python main.py --method fedig --dataset pacs --model resnet18 --clients 3 --rounds 200
+# Run FedIG on PACS (held-out domain: sketch) with an ImageNet-pretrained BatchNorm ResNet-18
+uv run python main.py --method fedig --dataset pacs --test-domain sketch --pretrained --rounds 200
 
 # Run FedAvg baseline
 uv run python main.py --method fedavg --dataset pacs --model resnet18 --clients 3 --rounds 200
@@ -83,13 +84,31 @@ uv run python main.py --method fedavg --dataset pacs --model resnet18 --clients 
 uv run python scripts/run_centralized.py --dataset pacs --model resnet18 --epochs 200
 ```
 
+**PACS protocol (DomainBed).** Leave one domain out; each of the 3 training domains is a client and
+holds out 20% (fixed `split_seed`) for a pooled validation split used for model selection; the held-out
+domain is the test set in full. Pack it once per test domain for the ArrayRecord fast path:
+
+```bash
+uv run python scripts/convert_pacs_to_arrayrecord.py --data-dir <pacs_dir> --test-domain all
+```
+
+Bundles converted with another protocol are detected from their metadata and ignored.
+
+**Round fusion.** `--rounds-per-step N` runs N communication rounds inside one jitted `lax.scan`
+(default: the largest divisor of `gcd(eval_every, rounds)` up to 32), so the accelerator is not
+idle between rounds. Profile on the GPU with:
+
+```bash
+uv run python scripts/profile_h100.py --method fedig --dataset pacs --rounds 64 --rounds-per-step 16
+```
+
 ### 2. Optuna Hyperparameter Sweeps
 
 Run Bayesian optimization sweeps using Optuna:
 
 ```bash
-# Sweep FedIG hyperparameters on PACS
-uv run python scripts/run_sweep.py --method fedig --dataset pacs --model resnet18 --n-trials 25 --rounds 100
+# Sweep FedIG hyperparameters on PACS (same as: uv run python -m sweeps.sweep --method fedig ...)
+uv run python scripts/run_sweep.py --method fedig --dataset pacs --n-trials 25 --rounds 100
 
 # Launch sweeps across all algorithms and datasets
 uv run python scripts/run_all_sweeps.py --methods fedig,fedavg,fedsr,fediir,vrex --datasets pacs,vlcs,waterbirds,irm_prob_colored_mnist --n-trials 20
@@ -113,7 +132,8 @@ Run the complete pytest test suite:
 uv run pytest
 ```
 
-All 35 unit tests (covering simplex projection, models, methods, data pipelines, download CLI, and CPU smoke tests) pass out-of-the-box on CPU.
+The suite (simplex projection, models, method equivalence tests, data pipelines, download CLI and CPU
+smoke tests) runs on CPU.
 
 ---
 
@@ -122,32 +142,34 @@ All 35 unit tests (covering simplex projection, models, methods, data pipelines,
 ```
 fedig/
 ├── fedig/
-│   ├── config.py                 # Dataclass schemas for configurations
+│   ├── cli.py                    # Shared command-line options -> ExperimentConfig
+│   ├── config.py                 # ExperimentConfig dataclass and dataset defaults
 │   ├── logging.py                # Weights & Biases logging wrapper
-│   ├── optim/
-│   │   ├── simplex.py            # Bounded simplex projection and KKT solver
-│   │   └── schedulers.py         # Learning rate schedules
+│   ├── optim/simplex.py          # Bounded simplex projection and KKT solver
 │   ├── models/
-│   │   ├── simple_cnn.py         # Fast 3-conv CNN backbone
-│   │   ├── resnet.py             # ResNet-18 with GroupNorm / LayerNorm
-│   │   └── fedsr_model.py        # Disentangled representation model
+│   │   ├── simple_cnn.py         # Small CNN backbone + StandardClassifier head
+│   │   ├── resnet.py             # ResNet-18 (BatchNorm default, GroupNorm optional)
+│   │   ├── efficientnet.py       # EfficientNet-B0 (GroupNorm)
+│   │   ├── mlp.py                # MLP for pre-extracted embeddings
+│   │   └── fedsr_model.py        # Probabilistic representation model for FedSR
 │   ├── methods/
-│   │   ├── base.py               # Abstract federated method base class
+│   │   ├── base.py               # TrainState, losses, preprocessing, client VJP helper
 │   │   ├── fedig.py              # FedIG (adversarial reweighting via chi2-KKT)
 │   │   ├── fedavg.py             # Federated Averaging
-│   │   ├── fedsr.py              # FedSR (representation disentanglement)
-│   │   ├── fediir.py             # FedIIR (inter-client invariance)
+│   │   ├── fedsr.py              # FedSR (representation regularization)
+│   │   ├── fediir.py             # FedIIR (inter-client gradient alignment)
 │   │   └── vrex.py               # Centralized V-REx baseline
 │   ├── data/
-│   │   ├── base.py               # VectorizedClientDataLoader & batch dataclasses
-│   │   ├── colored_mnist.py      # IRM Probabilistic Colored MNIST
-│   │   ├── pacs.py               # PACS dataset loader
-│   │   ├── vlcs.py               # VLCS dataset loader
-│   │   └── waterbirds.py         # Waterbirds dataset loader
+│   │   ├── base.py               # In-memory client source/loader, DatasetSplit
+│   │   ├── arrayrecord.py        # ArrayRecord bundle discovery and loading
+│   │   ├── fl_datasource.py      # Round-indexed Grain source + record codec
+│   │   ├── loader.py             # Grain DataLoader + device prefetcher (fused blocks)
+│   │   └── <dataset>.py          # colored_mnist, pacs, vlcs, waterbirds, camelyon17, fed_isic2019
 │   └── training/
-│       ├── federated_runner.py   # Outer communication loop for FL
-│       └── centralized_runner.py # Centralized training loop for V-REx
-├── sweeps/                       # Optuna sweep modules per method
-├── scripts/                      # Standalone CLI tools and batch runners
-└── tests/                        # Comprehensive unit and integration test suite
+│       ├── common.py             # Model / optimizer / method builders, fused lax.scan step
+│       ├── evaluation.py         # Device-resident evaluation
+│       └── runner.py             # Training loop and validation-based model selection
+├── sweeps/sweep.py               # Optuna sweeps for every method (registry of search spaces)
+├── scripts/                      # CLIs, converters, profiler and batch runners
+└── tests/
 ```

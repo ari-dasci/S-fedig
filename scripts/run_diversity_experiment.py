@@ -25,8 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fedig.config import ExperimentConfig
 from fedig.logging import WandbLogger
-from fedig.training.centralized_runner import run_centralized_training
-from fedig.training.federated_runner import run_federated_training
+from fedig.training.runner import run_training
 
 
 def parse_args():
@@ -130,10 +129,7 @@ def main():
                 logger = WandbLogger(config) if not config.no_log else None
 
                 try:
-                    if m == "vrex":
-                        results = run_centralized_training(config, logger=logger)
-                    else:
-                        results = run_federated_training(config, logger=logger)
+                    results = run_training(config, logger=logger)
 
                     test_acc = results["test_acc"]
                     test_wga = results.get("test_wga", 0.0)

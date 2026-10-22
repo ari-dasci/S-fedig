@@ -4,8 +4,7 @@ import optuna
 import pytest
 
 from fedig.config import ExperimentConfig
-from fedig.training.centralized_runner import run_centralized_training
-from fedig.training.federated_runner import run_federated_training
+from fedig.training.runner import run_centralized_training, run_federated_training
 from sweeps.fedig_sweep import make_objective as make_fedig_objective
 
 

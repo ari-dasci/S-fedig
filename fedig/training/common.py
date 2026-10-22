@@ -1,0 +1,128 @@
+"""Shared builders (model, optimizer, method) and the fused multi-round training step."""
+
+from collections.abc import Callable
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import optax
+from flax import nnx
+
+from fedig.config import ExperimentConfig
+from fedig.methods.base import IMAGENET_MEAN, IMAGENET_STD, BaseFederatedMethod, TrainState
+from fedig.methods.fedavg import FedAvg
+from fedig.methods.fedig import FedIG
+from fedig.methods.fediir import FedIIR
+from fedig.methods.fedsr import FedSR
+from fedig.methods.vrex import CentralizedVReX
+from fedig.models import create_model
+
+IMAGENET_NORMALIZED_DATASETS = ("pacs", "vlcs", "fed_isic2019", "camelyon17", "waterbirds")
+IMAGENET_NORMALIZED_MODELS = ("resnet18", "efficientnet_b0")
+
+
+def compute_dtype_of(config: ExperimentConfig) -> Any:
+    return jnp.bfloat16 if config.precision == "bfloat16" else jnp.float32
+
+
+def normalization_stats(
+    config: ExperimentConfig, image_input: bool = True
+) -> tuple[jnp.ndarray | None, jnp.ndarray | None]:
+    """ImageNet channel statistics applied on-device to image inputs, or (None, None)."""
+    if (
+        image_input
+        and config.normalize_imagenet
+        and (config.dataset in IMAGENET_NORMALIZED_DATASETS or config.model in IMAGENET_NORMALIZED_MODELS)
+    ):
+        return IMAGENET_MEAN, IMAGENET_STD
+    return None, None
+
+
+def build_model(config: ExperimentConfig, sample_x: Any, rng: jax.Array) -> nnx.Module:
+    """Create the model; 2-D inputs (pre-extracted embeddings) get an MLP over the feature dimension."""
+    is_feature_input = sample_x.ndim == 2
+    return create_model(
+        model_name="mlp" if is_feature_input else config.model,
+        num_classes=config.num_classes,
+        in_channels=sample_x.shape[-1] if is_feature_input else config.image_shape[-1],
+        is_fedsr=config.method == "fedsr",
+        z_dim=config.z_dim,
+        dtype=compute_dtype_of(config),
+        param_dtype=jnp.float32,
+        pretrained=config.pretrained,
+        image_size=config.image_shape[0],
+        norm_type=config.norm_type,
+        remat=config.remat,
+        rngs=nnx.Rngs(params=int(rng[0])),
+    )
+
+
+def build_optimizer(config: ExperimentConfig) -> optax.GradientTransformation:
+    """Server optimizer; weight decay is coupled L2 (``2 * wd * params`` added to the gradient)."""
+    base = optax.sgd(config.learning_rate) if config.optimizer == "sgd" else optax.adam(config.learning_rate)
+    if config.weight_decay > 0.0:
+        return optax.chain(optax.add_decayed_weights(2.0 * config.weight_decay), base)
+    return base
+
+
+def build_method(
+    config: ExperimentConfig, model: nnx.Module, num_clients: int, image_input: bool = True
+) -> BaseFederatedMethod:
+    mean, std = normalization_stats(config, image_input)
+    common: dict[str, Any] = dict(
+        num_classes=config.num_classes,
+        optimizer=build_optimizer(config),
+        compute_dtype=compute_dtype_of(config),
+        loss_type=config.loss_type,
+        normalize_mean=mean,
+        normalize_std=std,
+        freeze_bn=config.freeze_bn,
+    )
+    if config.method == "fedig":
+        return FedIG(
+            model,
+            num_clients,
+            mu=config.mu,
+            lambda_min=config.lambda_min,
+            beta=config.beta,
+            use_projection=config.use_projection,
+            **common,
+        )
+    if config.method == "fedavg":
+        return FedAvg(model, num_clients, **common)
+    if config.method == "fedsr":
+        return FedSR(
+            model,  # type: ignore[arg-type]
+            num_clients,
+            z_dim=config.z_dim,
+            l2r_coeff=config.l2r_coeff,
+            cmi_coeff=config.cmi_coeff,
+            stats_momentum=config.stats_momentum,
+            **common,
+        )
+    if config.method == "fediir":
+        return FedIIR(model, num_clients, gamma=config.gamma, **common)  # type: ignore[arg-type]
+    if config.method == "vrex":
+        return CentralizedVReX(model, num_envs=num_clients, variance_weight=config.variance_weight, **common)
+    raise ValueError(f"Unknown method: {config.method}")
+
+
+def make_train_step(
+    method: BaseFederatedMethod,
+) -> Callable[[TrainState, jax.Array, jax.Array, jax.Array], tuple[TrainState, dict[str, jax.Array]]]:
+    """Jitted step running ``n`` rounds with ``lax.scan`` over inputs of shape ``(n, clients, batch, ...)``.
+
+    The whole TrainState is donated so parameters / optimizer moments are updated in place in HBM.
+    Returned metrics are stacked per round with leading dimension ``n``.
+    """
+
+    def multi_round(state: TrainState, xs: jax.Array, ys: jax.Array, rng: jax.Array):
+        rngs = jax.random.split(rng, xs.shape[0])
+
+        def body(carry: TrainState, inputs: tuple[jax.Array, jax.Array, jax.Array]):
+            x, y, r = inputs
+            return method.step_round(carry, x, y, r)
+
+        return jax.lax.scan(body, state, (xs, ys, rngs))
+
+    return jax.jit(multi_round, donate_argnums=(0,))
