@@ -52,9 +52,12 @@ DEFAULT_BEST_CONFIGS = {
 def _tuned_params(
     args: argparse.Namespace, defaults: dict[str, Any], method: str, dataset: str, test_domain: str | None
 ) -> dict[str, Any]:
-    """Tuned hyperparameters: --config-file, else configs/best_<dataset>_<test>.json, else best_<dataset>.json."""
-    candidates = [Path(args.config_file)] if args.config_file else []
-    candidates += [best_config_path(dataset, test_domain), best_config_path(dataset)]
+    """Tuned hyperparameters from --config-file, else configs/best_<dataset>_<test>.json.
+
+    There is deliberately no dataset-level fallback: hyperparameters are tuned per held-out domain, so a
+    config tuned for another test domain is never used silently.
+    """
+    candidates = [Path(args.config_file)] if args.config_file else [best_config_path(dataset, test_domain)]
     for path in candidates:
         if path.is_file():
             configs = json.loads(path.read_text())
