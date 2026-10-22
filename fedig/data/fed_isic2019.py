@@ -20,6 +20,9 @@ FED_ISIC2019_CLASSES = [
     "SCC",
 ]
 FED_ISIC2019_CENTERS = [0, 1, 2, 3, 4, 5]
+# FLamby resizes the short side to 224 keeping the aspect ratio (the flwrlabs/fed-isic2019 images already are);
+# a centred square is stored so batches have a fixed shape. Eval CenterCrop(200) is unaffected.
+FED_ISIC2019_PREPROCESS = "short_side_center_crop"
 
 _DEFAULT_SEARCH_PATHS = [
     "./data/fed_isic2019",
@@ -68,6 +71,18 @@ def resolve_fed_isic2019_dir(custom_path: str | None = None) -> str | None:
     return None
 
 
+def resize_short_side_center_crop(img: Image.Image, size: int = 224) -> np.ndarray:
+    """FLamby ``resize_images.py`` resize (short side to ``size``, aspect kept) + centred square crop, uint8."""
+    img = img.convert("RGB")
+    w, h = img.size
+    if min(w, h) != size:
+        ratio = size / min(w, h)
+        img = img.resize((max(size, int(w * ratio)), max(size, int(h * ratio))), Image.Resampling.BILINEAR)
+        w, h = img.size
+    left, top = (w - size) // 2, (h - size) // 2
+    return np.asarray(img.crop((left, top, left + size, top + size)), dtype=np.uint8)
+
+
 def _load_center_images(
     center_path: str,
     image_size: int = 224,
@@ -100,8 +115,7 @@ def _load_center_images(
             fpath = os.path.join(cdir, fname)
             try:
                 with Image.open(fpath) as img:
-                    img_rgb = img.convert("RGB").resize((image_size, image_size))
-                    images.append(np.asarray(img_rgb, dtype=np.uint8))
+                    images.append(resize_short_side_center_crop(img, image_size))
                     labels.append(cls_idx)
             except Exception:
                 continue
@@ -170,7 +184,12 @@ def create_fed_isic2019_federated(
     bundle = find_arrayrecord_bundle(
         [data_dir, resolved_dir],
         [f"fed_isic2019_center{test_center}", "fed_isic2019"],
-        required_meta={"test_center": test_center, "val_center": val_center, "image_size": image_size},
+        required_meta={
+            "test_center": test_center,
+            "val_center": val_center,
+            "image_size": image_size,
+            "preprocess": FED_ISIC2019_PREPROCESS,
+        },
     )
     if bundle is not None:
         return load_arrayrecord_federated(

@@ -21,7 +21,6 @@ from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
-from jax.scipy.ndimage import map_coordinates
 
 GRAY_WEIGHTS = jnp.array([0.299, 0.587, 0.114], jnp.float32)
 FLAMBY_ISIC_CROP = 200  # FLamby crops 200px from images whose short side is 224px
@@ -55,9 +54,29 @@ def _per_sample(fn: Callable[[jax.Array, jax.Array], jax.Array]) -> Callable[[ja
     return apply
 
 
+def _fix_index(index: jax.Array, size: int, mode: str) -> jax.Array:
+    if mode == "nearest":
+        return jnp.clip(index, 0, size - 1)
+    if mode == "mirror":  # reflect-101 (d c b | a b c d | c b a), as scipy / jax map_coordinates
+        s = max(size - 1, 1)
+        return jnp.abs((index + s) % (2 * s) - s)
+    raise ValueError(f"Unsupported border mode: {mode}")
+
+
 def _sample(img: jax.Array, rows: jax.Array, cols: jax.Array, mode: str) -> jax.Array:
-    """Bilinear sampling of an (H, W, C) image at fractional coordinates (out_h, out_w)."""
-    return jax.vmap(lambda ch: map_coordinates(ch, [rows, cols], order=1, mode=mode), in_axes=2, out_axes=2)(img)
+    """Bilinear sampling of an (H, W, C) image at fractional coordinates (out_h, out_w).
+
+    Equivalent to per-channel ``map_coordinates(order=1)``, but each corner is one gather of whole pixels.
+    """
+    h, w = img.shape[0], img.shape[1]
+    r0, c0 = jnp.floor(rows), jnp.floor(cols)
+    fr, fc = (rows - r0)[..., None], (cols - c0)[..., None]
+    r0, c0 = r0.astype(jnp.int32), c0.astype(jnp.int32)
+    ra, rb = _fix_index(r0, h, mode), _fix_index(r0 + 1, h, mode)
+    ca, cb = _fix_index(c0, w, mode), _fix_index(c0 + 1, w, mode)
+    top = img[ra, ca] * (1.0 - fc) + img[ra, cb] * fc
+    bottom = img[rb, ca] * (1.0 - fc) + img[rb, cb] * fc
+    return top * (1.0 - fr) + bottom * fr
 
 
 # ----------------------------------------------------------------------------- colour ops (float [0, 1])
@@ -111,14 +130,16 @@ def color_jitter(rng: jax.Array, img: jax.Array, brightness=0.3, contrast=0.3, s
     factors = jnp.stack([fb, fc, fs])
     perm = jax.random.permutation(k_perm, 4)  # op 3 is hue
     hue_pos = jnp.argmax(perm == 3)
+    # The three cheap ops in their permuted order (stable sort pushes hue to the end).
+    cheap = perm[jnp.argsort(perm == 3, stable=True)[:3]]
 
     def cheap_pass(x: jax.Array, before_hue: bool) -> jax.Array:
-        for i in range(4):
-            op = perm[i]
-            active = ((i < hue_pos) if before_hue else (i > hue_pos)) & (op != 3)
+        for i in range(3):
+            op = cheap[i]
+            active = (i < hue_pos) if before_hue else (i >= hue_pos)
             gray = _grayscale(x)
             target = jnp.where(op == 0, 0.0, jnp.where(op == 1, jnp.mean(gray), gray))
-            f = jnp.where(active, factors[jnp.minimum(op, 2)], 1.0)
+            f = jnp.where(active, factors[op], 1.0)
             x = jnp.clip(f * x + (1.0 - f) * target, 0.0, 1.0)
         return x
 
@@ -155,9 +176,10 @@ def domainbed_train(rng: jax.Array, img: jax.Array, out_size: int = 224) -> jax.
     k_crop, k_flip, k_jitter, k_gray = jax.random.split(rng, 4)
     x = _to_unit_float(img)
     rows, cols = random_resized_crop_coords(k_crop, img.shape[0], img.shape[1], out_size)
-    x = _sample(x, rows, cols, mode="nearest")
-    x = jnp.where(jax.random.bernoulli(k_flip), x[:, ::-1], x)
-    x = color_jitter(k_jitter, x)
+    # Horizontal flip folded into the sampling grid (selecting on the sampled image duplicates the gather).
+    cols = jnp.where(jax.random.bernoulli(k_flip), cols[:, ::-1], cols)
+    # The barrier materializes the crop once; otherwise XLA re-fuses the gather into every jitter pass.
+    x = color_jitter(k_jitter, jax.lax.optimization_barrier(_sample(x, rows, cols, mode="nearest")))
     return jnp.where(jax.random.bernoulli(k_gray, 0.1), jnp.broadcast_to(_grayscale(x), x.shape), x)
 
 

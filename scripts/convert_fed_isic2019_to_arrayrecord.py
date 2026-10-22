@@ -17,6 +17,8 @@ from PIL import Image
 from fedig.data.fed_isic2019 import (
     FED_ISIC2019_CENTERS,
     FED_ISIC2019_CLASSES,
+    FED_ISIC2019_PREPROCESS,
+    resize_short_side_center_crop,
     resolve_fed_isic2019_dir,
 )
 from fedig.data.fl_datasource import encode_image_record
@@ -93,10 +95,9 @@ def _load_isic_raw_from_folders(data_dir: str) -> dict[int, list[tuple[bytes, in
 
 
 def _process_image_to_uint8(img_bytes: bytes, target_size: int = 224) -> np.ndarray:
-    """Decode image bytes and resize to (target_size, target_size, 3) uint8."""
+    """Decode image bytes to a (target_size, target_size, 3) uint8 centre crop of the short-side resize."""
     with Image.open(io.BytesIO(img_bytes)) as pil_img:
-        resized = pil_img.convert("RGB").resize((target_size, target_size), Image.Resampling.BILINEAR)
-        return np.asarray(resized, dtype=np.uint8)
+        return resize_short_side_center_crop(pil_img, target_size)
 
 
 def convert_fed_isic2019(
@@ -114,7 +115,7 @@ def convert_fed_isic2019(
     Args:
         data_dir: Root directory or directory containing Fed-ISIC-2019 files.
         output_dir: Output directory for ArrayRecord and NPZ files.
-        image_size: Spatial resolution (uint8 RGB, default: 224x224).
+        image_size: Short-side resolution; the centred square is stored (uint8 RGB, default: 224x224).
         test_center: Held-out center for testing (default: 5).
         val_center: Held-out center for validation / model selection (default: 4).
         max_train_samples_per_center: Optional cap on training samples per center.
@@ -177,7 +178,7 @@ def convert_fed_isic2019(
     print(f"  Test Center      : Center {test_center} (OOD test evaluation)")
     print(f"  Val Center       : Center {val_center} (OOD validation selection)")
     print(f"  Training Centers : Centers {train_centers} ({len(train_centers)} clients)")
-    print(f"  Image Size       : {image_size}x{image_size} (uint8 RGB)")
+    print(f"  Image Size       : {image_size}x{image_size} (uint8 RGB, short side resize + centre crop)")
     print("=" * 80)
 
     # Standard filenames
@@ -235,6 +236,7 @@ def convert_fed_isic2019(
         val_center=val_center,
         train_centers=np.array(train_centers, dtype=np.int32),
         image_size=image_size,
+        preprocess=FED_ISIC2019_PREPROCESS,
     )
     print(f"  Saved partition offsets NPZ: {train_csr_path} -> offsets: {client_offsets}")
 

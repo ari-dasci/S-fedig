@@ -118,7 +118,12 @@ def run_profiling(config: ExperimentConfig, trace_dir: str | None = None, trace_
     steady_rps = 1e3 / float(np.median(round_ms))
     print("=" * 80)
     print(f"  Compile (first block)  : {compile_s:.2f} s")
-    print(f"  Round latency          : median {np.median(round_ms):.3f} ms | p95 {np.percentile(round_ms, 95):.3f} ms")
+    print(
+        f"  Round latency          : median {np.median(round_ms):.3f} ms | mean {np.mean(round_ms):.3f} ms"
+        f" | p95 {np.percentile(round_ms, 95):.3f} ms"
+    )
+    slowest = np.argsort(round_ms)[::-1][:5]
+    print("  Slowest blocks         : " + ", ".join(f"#{i + 1} {round_ms[i]:.1f} ms/round" for i in slowest))
     print(f"  Data stall per block   : median {np.median(stalls):.2f} ms | mean {np.mean(stalls):.2f} ms")
     print(f"  Steady throughput      : {steady_rps:.1f} rounds/s ({steady_rps * samples_per_round:.0f} samples/s)")
     print(f"  Overall loop throughput: {(num_blocks - 1) * rps / max(loop_s, 1e-9):.1f} rounds/s")

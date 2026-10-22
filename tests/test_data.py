@@ -981,3 +981,17 @@ def test_client_partitioners():
     assert idx_part.num_clients == 3
     assert np.array_equal(idx_part.get_client_indices(0), np.array([0, 1, 2]))
     assert DomainPartitioner is IndexListPartitioner
+
+
+def test_fed_isic2019_preprocess_keeps_aspect_ratio():
+    from PIL import Image
+
+    from fedig.data.fed_isic2019 import resize_short_side_center_crop
+
+    # Already short-side 224 (flwrlabs images): no resampling, just the centred square.
+    wide = np.random.default_rng(0).integers(0, 256, (224, 298, 3), dtype=np.uint8)
+    np.testing.assert_array_equal(resize_short_side_center_crop(Image.fromarray(wide)), wide[:, 37:261])
+    # Raw ISIC sizes are resized by the short side first: 600x450 -> 298x224 -> centred 224x224.
+    raw = Image.fromarray(np.full((450, 600, 3), 7, np.uint8))
+    out = resize_short_side_center_crop(raw)
+    assert out.shape == (224, 224, 3) and out.dtype == np.uint8 and (out == 7).all()

@@ -68,6 +68,7 @@ All datasets support automatic discovery, disk caching, and configurable paths v
 - **FED-ISIC2019**: 6 clinical centers (`0`, `1`, `2`, `3` for training clients; `4` for OOD validation; `5` for OOD test), 8 classes (`MEL`, `NV`, `BCC`, `AK`, `BKL`, `DF`, `VASC`, `SCC`). Downloaded from Hugging Face `flwrlabs/fed-isic2019`.
   - *Architecture & Loss*: ResNet-18 backbone (default, with optional ImageNet pretraining; EfficientNet-B0 also supported), paired with FLamby's 8-class weighted focal loss ($\gamma=2.0$).
   - *High-Performance ArrayRecord Mode*: Automatically discovered if `fed_isic2019_train.arrayrecord` and `fed_isic2019_partition.npz` exist.
+  - *Preprocessing*: FLamby short-side resize to 224 (aspect kept; the HF images already are 224x{224,298,337}) then a centred 224x224 crop (`resize_short_side_center_crop`), so eval CenterCrop(200) matches FLamby exactly. Partitions record `preprocess="short_side_center_crop"`; older squashed bundles are skipped.
 - **VLCS**: 4 domains (`Caltech101`, `LabelMe`, `SUN09`, `VOC2007`), 5 classes.
 - **Waterbirds**: Binary classification with spurious correlation background and Beta client skew.
 - **IRM Probabilistic Colored MNIST**: Binary digit classification with inverted environment coloring and 0.25 label noise.
