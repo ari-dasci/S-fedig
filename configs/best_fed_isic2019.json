@@ -1,33 +1,37 @@
 {
   "fedig": {
     "optimizer": "adam",
-    "learning_rate": 0.0001,
-    "mu": 0.05,
-    "lambda_min": -10.0,
-    "beta": 0.5,
-    "use_projection": false
+    "use_projection": true,
+    "learning_rate": 0.0002533326594079116,
+    "weight_decay": 4.6522465806589216e-05,
+    "mu": 0.24032039055926974,
+    "lambda_min": -0.7898506079384411,
+    "beta": 0.99
   },
   "fedavg": {
     "optimizer": "adam",
-    "learning_rate": 0.0001,
-    "weight_decay": 0.0001
+    "learning_rate": 0.00019762189340280086,
+    "weight_decay": 1.461896279370496e-05
   },
   "fedsr": {
     "optimizer": "adam",
-    "learning_rate": 0.0001,
-    "l2r_coeff": 0.01,
-    "cmi_coeff": 0.0005,
-    "stats_momentum": 0.9
+    "stats_momentum": 0.9,
+    "learning_rate": 0.00023950241538097996,
+    "weight_decay": 2.73835318641323e-06,
+    "l2r_coeff": 0.028201890389333933,
+    "cmi_coeff": 0.0018074242779577618
   },
   "fediir": {
     "optimizer": "adam",
-    "learning_rate": 0.0001,
-    "gamma": 1.0
+    "learning_rate": 0.00013496928866701903,
+    "weight_decay": 1.3503615999121055e-05,
+    "gamma": 0.13153120291676149
   },
   "vrex": {
     "optimizer": "adam",
-    "learning_rate": 0.0001,
-    "variance_weight": 1.0,
-    "epochs": 100
+    "learning_rate": 0.00021780335725376994,
+    "weight_decay": 1.148283233524311e-06,
+    "variance_weight": 0.012538989554946717,
+    "epochs": 6144
   }
 }
