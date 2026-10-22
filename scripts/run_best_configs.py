@@ -131,6 +131,11 @@ def main():
     parser.add_argument("--data-dir", type=str, default=None, help="Root dataset storage directory")
     parser.add_argument("--wandb-project", type=str, default="fedig-best-configs", help="W&B project name")
     parser.add_argument("--no-log", action="store_true", help="Disable W&B logging")
+    parser.add_argument(
+        "--allow-defaults",
+        action="store_true",
+        help="Fall back to the built-in untuned hyperparameters when no tuned config exists (otherwise an error)",
+    )
 
     args = parser.parse_args()
 
@@ -177,15 +182,23 @@ def main():
             eval_batch_size = 64
 
         d_best_configs = best_configs
-        if not (args.config_file and os.path.isfile(args.config_file)):
-            auto_cfg_file = f"configs/best_{d}.json"
-            if os.path.isfile(auto_cfg_file):
+        tuned = bool(args.config_file and os.path.isfile(args.config_file))
+        if not tuned:
+            auto_cfg_file = Path(__file__).resolve().parent.parent / "configs" / f"best_{d}.json"
+            if auto_cfg_file.is_file():
                 print(f"Loading custom configs for {d} from {auto_cfg_file}")
                 with open(auto_cfg_file, "r") as f:
                     d_best_configs = json.load(f)
+                tuned = True
 
         for m in methods:
+            if not (tuned and m in d_best_configs) and not args.allow_defaults:
+                sys.exit(
+                    f"No tuned config for method={m} dataset={d} (configs/best_{d}.json or --config-file). "
+                    "Run scripts/export_best_configs.py first, or pass --allow-defaults to use untuned values."
+                )
             m_params = d_best_configs.get(m, {})
+            print(f"  {m} hyperparameters: {m_params}")
             print(f"\n>>> Running evaluation: method={m}, dataset={d} across seeds {seeds}...")
 
             for s in seeds:
