@@ -1,10 +1,11 @@
 """Run multiple seeds for best configurations across methods and datasets."""
 
 import argparse
+import itertools
 import json
-import os
 import sys
 from pathlib import Path
+from typing import Any
 
 # Ensure fedig root is on sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -12,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fedig.config import ExperimentConfig
 from fedig.logging import WandbLogger
 from fedig.training.runner import run_training
+from sweeps.common import best_config_path
 
 # Default tuned hyperparameters matching the paper findings
 DEFAULT_BEST_CONFIGS = {
@@ -45,6 +47,27 @@ DEFAULT_BEST_CONFIGS = {
         "variance_weight": 1.0,
     },
 }
+
+
+def _tuned_params(
+    args: argparse.Namespace, defaults: dict[str, Any], method: str, dataset: str, test_domain: str | None
+) -> dict[str, Any]:
+    """Tuned hyperparameters: --config-file, else configs/best_<dataset>_<test>.json, else best_<dataset>.json."""
+    candidates = [Path(args.config_file)] if args.config_file else []
+    candidates += [best_config_path(dataset, test_domain), best_config_path(dataset)]
+    for path in candidates:
+        if path.is_file():
+            configs = json.loads(path.read_text())
+            if method in configs:
+                print(f"  Loading {method} config from {path}")
+                return configs[method]
+    if not args.allow_defaults:
+        sys.exit(
+            f"No tuned config for method={method} dataset={dataset} test={test_domain} (looked in "
+            f"{', '.join(map(str, candidates))}). Run scripts/export_best_configs.py first, "
+            "or pass --allow-defaults to use untuned values."
+        )
+    return defaults.get(method, {})
 
 
 def main():
@@ -96,7 +119,7 @@ def main():
         "--metric",
         type=str,
         default=None,
-        choices=["val_loss_ema", "val_loss", "val_acc", "val_wga"],
+        choices=["val_loss_ema", "val_loss", "val_acc", "val_wga", "val_bal_acc"],
         help="Model selection metric (default: per dataset, val_acc for PACS, val_loss_ema for Fed-ISIC2019)",
     )
     parser.add_argument(
@@ -126,7 +149,7 @@ def main():
         "--test-domain",
         type=str,
         default=None,
-        help="Held-out domain for testing (default: 'cartoon' for PACS)",
+        help="Held-out domain(s), comma-separated, e.g. 0,1,2,3,4,5 for Fed-ISIC2019 (default: cartoon / 5)",
     )
     parser.add_argument("--data-dir", type=str, default=None, help="Root dataset storage directory")
     parser.add_argument("--wandb-project", type=str, default="fedig-best-configs", help="W&B project name")
@@ -144,10 +167,6 @@ def main():
     seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
 
     best_configs = DEFAULT_BEST_CONFIGS
-    if args.config_file and os.path.isfile(args.config_file):
-        print(f"Loading custom configs from {args.config_file}")
-        with open(args.config_file, "r") as f:
-            best_configs = json.load(f)
 
     print("============================================================")
     print(" FedIG Best Configs Multi-Seed Runner")
@@ -164,9 +183,10 @@ def main():
         n_clients = args.clients
         if d == "pacs" and n_clients < 3:
             n_clients = 3
-        elif d == "fed_isic2019" and n_clients < 4:
-            n_clients = 4
-        test_domain = args.test_domain or ("5" if d == "fed_isic2019" else ("cartoon" if d == "pacs" else None))
+        elif d == "fed_isic2019" and n_clients < 5:
+            n_clients = 5
+        default_domain = {"fed_isic2019": "5", "pacs": "cartoon"}.get(d)
+        test_domains = [t.strip() for t in args.test_domain.split(",")] if args.test_domain else [default_domain]
         model = args.model
         if d in ("fed_isic2019", "pacs", "vlcs") and model == "simple_cnn":
             model = "resnet18"
@@ -181,25 +201,10 @@ def main():
         if d in ("fed_isic2019", "pacs") and eval_batch_size == 256:
             eval_batch_size = 64
 
-        d_best_configs = best_configs
-        tuned = bool(args.config_file and os.path.isfile(args.config_file))
-        if not tuned:
-            auto_cfg_file = Path(__file__).resolve().parent.parent / "configs" / f"best_{d}.json"
-            if auto_cfg_file.is_file():
-                print(f"Loading custom configs for {d} from {auto_cfg_file}")
-                with open(auto_cfg_file, "r") as f:
-                    d_best_configs = json.load(f)
-                tuned = True
-
-        for m in methods:
-            if not (tuned and m in d_best_configs) and not args.allow_defaults:
-                sys.exit(
-                    f"No tuned config for method={m} dataset={d} (configs/best_{d}.json or --config-file). "
-                    "Run scripts/export_best_configs.py first, or pass --allow-defaults to use untuned values."
-                )
-            m_params = d_best_configs.get(m, {})
+        for m, test_domain in itertools.product(methods, test_domains):
+            m_params = _tuned_params(args, best_configs, m, d, test_domain)
+            print(f"\n>>> Running evaluation: method={m}, dataset={d}, test={test_domain} across seeds {seeds}...")
             print(f"  {m} hyperparameters: {m_params}")
-            print(f"\n>>> Running evaluation: method={m}, dataset={d} across seeds {seeds}...")
 
             for s in seeds:
                 cfg_kwargs = {
@@ -227,9 +232,9 @@ def main():
                     "skew_mode": args.skew_mode,
                     "no_log": args.no_log,
                     "wandb_project": args.wandb_project,
-                    "wandb_group": f"{m}_{d}_{args.model}",
-                    "wandb_name": f"{m}_{d}_seed_{s}",
-                    "wandb_tags": ["best_config", m, d, f"seed_{s}"],
+                    "wandb_group": f"{m}_{d}_{test_domain}_{args.model}",
+                    "wandb_name": f"{m}_{d}_{test_domain}_seed_{s}",
+                    "wandb_tags": ["best_config", m, d, f"test_{test_domain}", f"seed_{s}"],
                 }
                 if args.metric is not None:
                     cfg_kwargs["model_selection_metric"] = args.metric
@@ -251,14 +256,17 @@ def main():
                     val_wga_str = f" (Val WGA = {val_wga:.4f})" if val_wga is not None else ""
                     print(
                         f"  [Seed {s}] Finished: Val Acc = {results['best_val_acc']:.4f}{val_wga_str} | "
-                        f"Test Acc @ best val = {best_acc:.4f}{wga_str}"
+                        f"Test Acc @ best val = {best_acc:.4f}{wga_str} | "
+                        f"Test Bal Acc @ best val = {results['test_bal_acc']:.4f}"
                     )
                     summary_records.append(
                         {
                             "method": m,
                             "dataset": d,
+                            "test_domain": test_domain,
                             "seed": s,
                             "test_acc": best_acc,
+                            "test_bal_acc": results["test_bal_acc"],
                             "test_wga": test_wga,
                         }
                     )
@@ -273,7 +281,10 @@ def main():
     print("============================================================")
     for r in summary_records:
         wga_str = f" | Test WGA: {r['test_wga']:.4f}" if r.get("test_wga") is not None else ""
-        print(f"  {r['method']:<10} | {r['dataset']:<25} | Seed {r['seed']} | Test Acc: {r['test_acc']:.4f}{wga_str}")
+        print(
+            f"  {r['method']:<10} | {r['dataset']:<14} | test {r['test_domain']:<10} | Seed {r['seed']} | "
+            f"Test Acc: {r['test_acc']:.4f} | Test Bal Acc: {r['test_bal_acc']:.4f}{wga_str}"
+        )
 
 
 if __name__ == "__main__":

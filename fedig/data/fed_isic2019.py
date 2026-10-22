@@ -1,4 +1,4 @@
-"""FLamby Fed-ISIC-2019 Dataset loader with ArrayRecord zero-copy streaming."""
+"""FLamby Fed-ISIC-2019 loader (leave-one-center-out protocol) with ArrayRecord zero-copy streaming."""
 
 import os
 from typing import Any
@@ -23,6 +23,11 @@ FED_ISIC2019_CENTERS = [0, 1, 2, 3, 4, 5]
 # FLamby resizes the short side to 224 keeping the aspect ratio (the flwrlabs/fed-isic2019 images already are);
 # a centred square is stored so batches have a fixed shape. Eval CenterCrop(200) is unaffected.
 FED_ISIC2019_PREPROCESS = "short_side_center_crop"
+# Leave-one-center-out with training-center validation (as the DomainBed protocol used for PACS): the test
+# center is held out in full and every training center contributes a stratified holdout to validation.
+FED_ISIC2019_PROTOCOL = "loco_train_center_val"
+FED_ISIC2019_VAL_FRACTION = 0.2
+FED_ISIC2019_SPLIT_SEED = 0
 
 _DEFAULT_SEARCH_PATHS = [
     "./data/fed_isic2019",
@@ -129,9 +134,31 @@ def _load_center_images(
     return np.asarray(images, dtype=np.uint8), np.asarray(labels, dtype=np.int32)
 
 
+def center_holdout(
+    labels: np.ndarray, center: int, val_fraction: float, split_seed: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Class-stratified validation holdout of one training center: returns (train_idx, val_idx).
+
+    Depends only on (split_seed, center) and the center's labels, never on the held-out test center or the
+    training seed, so a center is split identically in every leave-one-center-out experiment.
+    """
+    labels = np.asarray(labels)
+    rng = np.random.default_rng([split_seed, center])
+    val = [np.zeros(0, np.int64)]
+    for c in np.unique(labels):
+        idx = rng.permutation(np.flatnonzero(labels == c))
+        val.append(idx[: int(round(len(idx) * val_fraction))])
+    val_idx = np.sort(np.concatenate(val))
+    return np.setdiff1d(np.arange(len(labels)), val_idx), val_idx
+
+
+def _center_path(root: str, center: int) -> str:
+    path = os.path.join(root, f"center_{center}")
+    return path if os.path.isdir(path) else os.path.join(root, str(center))
+
+
 def create_fed_isic2019_federated(
     test_center: int = 5,
-    val_center: int = 4,
     image_size: int = 224,
     batch_size: int = 64,
     num_clients: int | None = None,
@@ -140,55 +167,42 @@ def create_fed_isic2019_federated(
     max_samples_per_client: int | None = None,
     max_samples_eval: int | None = None,
     seed: int = 42,
+    val_fraction: float = FED_ISIC2019_VAL_FRACTION,
+    split_seed: int = FED_ISIC2019_SPLIT_SEED,
     worker_count: int = 0,
     num_threads: int = 0,
     prefetch_buffer_size: int = 2,
 ) -> tuple[Any, DatasetSplit, DatasetSplit]:
-    """Load Fed-ISIC-2019 dataset in Leave-One-Center-Out federated configuration.
+    """Fed-ISIC-2019 in a leave-one-center-out protocol with training-center validation.
 
-    Supports precomputed Google ArrayRecord format for zero-copy H100 feeding,
-    with automatic fallback to in-memory directory loading or synthetic testing.
+    * Each of the five training centers is one federated client and contributes a class-stratified
+      ``val_fraction`` holdout (fixed by ``split_seed``) to a pooled validation split used for model selection.
+    * The held-out ``test_center`` is used in full for testing and never for selection.
 
-    Args:
-        test_center: Center held out for testing (default: 5).
-        val_center: Center held out for validation (default: 4).
-        image_size: Spatial resolution for resizing (default: 224).
-        batch_size: Minibatch size per client.
-        num_clients: Optional limit on the number of training clients.
-        data_dir: Optional directory override.
-        max_samples_per_center: Optional cap for fast development.
-        max_samples_eval: Optional cap for validation and test samples.
-        seed: Random seed.
-        worker_count: Number of worker processes for Grain.
-        num_threads: Number of background threads for Grain prefetching.
-        prefetch_buffer_size: Buffer size for Grain prefetching.
+    Uses a precomputed ArrayRecord bundle when one matching the protocol, test center, image size and split
+    exists (see ``scripts/convert_fed_isic2019_to_arrayrecord.py``); otherwise loads center folders in memory,
+    or a random synthetic stand-in when no data is found (tests only).
 
     Returns:
         (train_loader, val_split, test_split)
     """
-    try:
-        test_center = int(test_center)
-    except (ValueError, TypeError):
-        pass
-    try:
-        val_center = int(val_center)
-    except (ValueError, TypeError):
-        pass
-
+    test_center = int(test_center)
+    if test_center not in FED_ISIC2019_CENTERS:
+        raise ValueError(f"test_center {test_center} is not valid. Choose from: {FED_ISIC2019_CENTERS}")
     if max_samples_per_center is None and max_samples_per_client is not None:
         max_samples_per_center = max_samples_per_client
 
     resolved_dir = resolve_fed_isic2019_dir(data_dir)
-
-    # 1. Precomputed ArrayRecord bundle for this held-out center (high-throughput out-of-core pipeline)
     bundle = find_arrayrecord_bundle(
         [data_dir, resolved_dir],
-        [f"fed_isic2019_center{test_center}", "fed_isic2019"],
+        [f"fed_isic2019_center{test_center}"],
         required_meta={
+            "protocol": FED_ISIC2019_PROTOCOL,
             "test_center": test_center,
-            "val_center": val_center,
             "image_size": image_size,
             "preprocess": FED_ISIC2019_PREPROCESS,
+            "val_fraction": val_fraction,
+            "split_seed": split_seed,
         },
     )
     if bundle is not None:
@@ -204,70 +218,35 @@ def create_fed_isic2019_federated(
             max_samples_eval=max_samples_eval,
         )
 
-    # 2. In-memory folder loading fallback
-    client_data = []
-    x_val, y_val = None, None
-    x_test, y_test = None, None
-    if resolved_dir is not None:
-        train_centers = [c for c in FED_ISIC2019_CENTERS if c != test_center and c != val_center]
-        if num_clients is not None:
-            train_centers = train_centers[:num_clients]
+    train_centers = [c for c in FED_ISIC2019_CENTERS if c != test_center][:num_clients]
+    has_folders = resolved_dir is not None and all(
+        os.path.isdir(_center_path(resolved_dir, c)) for c in [*train_centers, test_center]
+    )
+    if has_folders:
+        assert resolved_dir is not None
 
-        for c in train_centers:
-            c_path = os.path.join(resolved_dir, f"center_{c}")
-            if not os.path.isdir(c_path):
-                c_path = os.path.join(resolved_dir, str(c))
-            x_c, y_c = _load_center_images(c_path, image_size=image_size, max_samples=max_samples_per_center)
-            client_data.append((x_c, y_c))
-
-        val_path = os.path.join(resolved_dir, f"center_{val_center}")
-        if not os.path.isdir(val_path):
-            val_path = os.path.join(resolved_dir, str(val_center))
-        x_val, y_val = _load_center_images(val_path, image_size=image_size, max_samples=max_samples_eval)
-
-        test_path = os.path.join(resolved_dir, f"center_{test_center}")
-        if not os.path.isdir(test_path):
-            test_path = os.path.join(resolved_dir, str(test_center))
-        x_test, y_test = _load_center_images(test_path, image_size=image_size, max_samples=max_samples_eval)
-
-    # 3. Fallback synthetic Fed-ISIC-2019 dataset for offline testing if folders don't exist
-    if (
-        not client_data
-        or any(len(x_c) == 0 for x_c, _ in client_data)
-        or x_val is None
-        or len(x_val) == 0
-        or x_test is None
-        or len(x_test) == 0
-    ):
+        def load(center: int, cap: int | None) -> tuple[np.ndarray, np.ndarray]:
+            return _load_center_images(_center_path(resolved_dir, center), image_size=image_size, max_samples=cap)
+    else:
+        print("[fedig WARNING] Fed-ISIC-2019 center folders not found; using a random synthetic stand-in.")
         rng = np.random.default_rng(seed)
-        train_clients = []
-        n_clients = num_clients if num_clients is not None else 4
-        for _ in range(n_clients):
-            n_samples = max_samples_per_center or 100
-            x_syn = rng.integers(0, 256, size=(n_samples, image_size, image_size, 3), dtype=np.uint8)
-            y_syn = rng.integers(0, 8, size=(n_samples,)).astype(np.int32)
-            train_clients.append((x_syn, y_syn))
 
-        n_val = max_samples_eval or 50
-        x_val = rng.integers(0, 256, size=(n_val, image_size, image_size, 3), dtype=np.uint8)
-        y_val = rng.integers(0, 8, size=(n_val,)).astype(np.int32)
+        def load(center: int, cap: int | None) -> tuple[np.ndarray, np.ndarray]:
+            k = min(100, cap) if cap is not None else 100
+            return (
+                rng.integers(0, 256, size=(k, image_size, image_size, 3), dtype=np.uint8),
+                rng.integers(0, len(FED_ISIC2019_CLASSES), size=(k,)).astype(np.int32),
+            )
 
-        n_test = max_samples_eval or 50
-        x_te = rng.integers(0, 256, size=(n_test, image_size, image_size, 3), dtype=np.uint8)
-        y_te = rng.integers(0, 8, size=(n_test,)).astype(np.int32)
-
-        return (
-            VectorizedClientDataLoader(
-                train_clients,
-                batch_size=batch_size,
-                seed=seed,
-                worker_count=worker_count,
-                num_threads=num_threads,
-                prefetch_buffer_size=prefetch_buffer_size,
-            ),
-            DatasetSplit(x=x_val, y=y_val),
-            DatasetSplit(x=x_te, y=y_te),
-        )
+    client_data, val_x, val_y = [], [], []
+    for c in train_centers:
+        x_c, y_c = load(c, max_samples_per_center)
+        tr_idx, va_idx = center_holdout(y_c, c, val_fraction, split_seed)
+        client_data.append((x_c[tr_idx], y_c[tr_idx]))
+        val_x.append(x_c[va_idx])
+        val_y.append(y_c[va_idx])
+    x_test, y_test = load(test_center, max_samples_eval)
+    val_split = DatasetSplit(x=np.concatenate(val_x)[:max_samples_eval], y=np.concatenate(val_y)[:max_samples_eval])
 
     train_loader = VectorizedClientDataLoader(
         client_data,
@@ -277,11 +256,15 @@ def create_fed_isic2019_federated(
         num_threads=num_threads,
         prefetch_buffer_size=prefetch_buffer_size,
     )
-    return train_loader, DatasetSplit(x=x_val, y=y_val), DatasetSplit(x=x_test, y=y_test)
+    return train_loader, val_split, DatasetSplit(x=x_test, y=y_test)
 
 
 __all__ = [
     "FED_ISIC2019_CENTERS",
+    "FED_ISIC2019_PROTOCOL",
+    "FED_ISIC2019_SPLIT_SEED",
+    "FED_ISIC2019_VAL_FRACTION",
+    "center_holdout",
     "FED_ISIC2019_CLASSES",
     "create_fed_isic2019_federated",
     "resolve_fed_isic2019_dir",

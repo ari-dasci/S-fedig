@@ -18,6 +18,7 @@ from fedig.logging import WandbLogger
 from fedig.training.runner import run_training
 from sweeps.common import (
     DEFAULT_STORAGE,
+    best_config_path,
     build_study_name,
     create_study_with_retry,
     extract_objective_value,
@@ -163,9 +164,12 @@ def make_objective(
             trial.set_user_attr("best_val_loss_ema", results.get("best_val_loss_ema"))
             trial.set_user_attr("final_loss", results["final_test_loss"])
             trial.set_user_attr("test_acc_at_best_val", results["test_acc"])
-            for key in ("test_wga", "best_val_wga", "best_val_acc"):
+            for key in ("test_wga", "best_val_wga", "best_val_acc", "test_bal_acc", "best_val_bal_acc"):
                 if results.get(key) is not None:
-                    trial.set_user_attr("test_wga_at_best_val" if key == "test_wga" else key, results[key])
+                    name = {"test_wga": "test_wga_at_best_val", "test_bal_acc": "test_bal_acc_at_best_val"}.get(
+                        key, key
+                    )
+                    trial.set_user_attr(name, results[key])
             state = "COMPLETE"
             if logger is not None:
                 logger.log_summary({"trial/value": value})
@@ -196,14 +200,14 @@ def study_name_of(method: str, base: ExperimentConfig) -> str:
 def export_best_configs(
     methods: list[str], dataset: str, storage: str, output_config_file: str | None = None, **base_kwargs: Any
 ) -> dict[str, dict[str, Any]]:
-    """Write each method's best Stage-1 trial to ``configs/best_<dataset>.json`` (single-stage sweeps).
+    """Write each method's best Stage-1 trial to ``configs/best_<dataset>_<test_domain>.json`` (single-stage sweeps).
 
     Two-stage sweeps already write their seed-verified winners; this covers e.g. PACS.
     """
-    path = output_config_file or f"configs/best_{dataset}.json"
     exported = {}
     for method in methods:
         base = base_config(method, dataset, **base_kwargs)
+        path = output_config_file or best_config_path(dataset, base.test_domain)
         name = study_name_of(method, base)
         try:
             study = optuna.load_study(study_name=name, storage=storage)
@@ -285,7 +289,7 @@ def run_sweep(
         best = complete_params(method, dict(stage2["best_params"]))
         if method == "vrex":
             best["epochs"] = steps
-        update_best_config_file(output_config_file or f"configs/best_{dataset}.json", method, best)
+        update_best_config_file(output_config_file or best_config_path(dataset, base.test_domain), method, best)
 
     return study
 

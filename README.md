@@ -92,6 +92,15 @@ domain is the test set in full. Pack it once per test domain for the ArrayRecord
 uv run python scripts/convert_pacs_to_arrayrecord.py --data-dir <pacs_dir> --test-domain all
 ```
 
+**Fed-ISIC2019 protocol (leave one center out).** `--test-domain <t>` holds center `t` out as the test set;
+the other 5 centers are clients and each holds out a class-stratified 20% for the pooled validation split.
+The classes are highly imbalanced, so use balanced accuracy (`--metric val_bal_acc`, logged as
+`val/bal_acc` and `test/bal_acc`). Pack one bundle per test center (about 3.5 GB each):
+
+```bash
+uv run python scripts/convert_fed_isic2019_to_arrayrecord.py --data-dir <isic_dir> --test-center all
+```
+
 Bundles converted with another protocol are detected from their metadata and ignored.
 
 **Training augmentation** runs on the accelerator inside the jitted step (`--augmentation auto|none|domainbed|flamby_isic`):

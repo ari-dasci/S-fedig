@@ -149,11 +149,10 @@ def get_federated_data(
         )
     elif dataset == "fed_isic2019":
         test_center = int(config.test_domain) if config.test_domain is not None else 5
-        val_center = 4 if test_center != 4 else 5
         img_size = config.image_shape[0]
         return create_fed_isic2019_federated(
             test_center=test_center,
-            val_center=val_center,
+            val_fraction=config.val_fraction,
             image_size=img_size,
             batch_size=batch_size,
             num_clients=config.num_clients,

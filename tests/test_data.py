@@ -115,10 +115,10 @@ def test_fed_isic2019_loader():
     isic_loader, val_split, test_split = create_fed_isic2019_federated(
         image_size=32, batch_size=4, max_samples_per_client=20
     )
-    assert isic_loader.num_clients == 4
+    assert isic_loader.num_clients == 5
     batch = next(iter(isic_loader))
-    assert batch["x"].shape == (4, 4, 32, 32, 3)
-    assert batch["y"].shape == (4, 4)
+    assert batch["x"].shape == (5, 4, 32, 32, 3)
+    assert batch["y"].shape == (5, 4)
     assert len(val_split.x) > 0
     assert len(test_split.x) > 0
 
@@ -233,9 +233,9 @@ def test_mock_datasets_loaded_by_loaders(tmp_path):
     isic_loader, _val_isic, isic_split = create_fed_isic2019_federated(
         image_size=16, batch_size=2, data_dir=mock_dir, seed=42
     )
-    assert isic_loader.num_clients == 4
+    assert isic_loader.num_clients == 5
     batch_isic = next(iter(isic_loader))
-    assert batch_isic["x"].shape == (4, 2, 16, 16, 3)
+    assert batch_isic["x"].shape == (5, 2, 16, 16, 3)
 
 
 def test_get_federated_data_propagates_data_dir(tmp_path):
@@ -427,8 +427,9 @@ def test_download_datasets_cli_simulation(tmp_path, monkeypatch):
         ],
     )
     main()
-    assert os.path.isfile(os.path.join(out_dir, "fed_isic2019", "fed_isic2019_train.arrayrecord"))
-    assert os.path.isfile(os.path.join(out_dir, "fed_isic2019", "fed_isic2019_partition.npz"))
+    for t in range(6):  # one leave-one-center-out bundle per held-out center
+        assert os.path.isfile(os.path.join(out_dir, "fed_isic2019", f"fed_isic2019_center{t}_train.arrayrecord"))
+        assert os.path.isfile(os.path.join(out_dir, "fed_isic2019", f"fed_isic2019_center{t}_partition.npz"))
 
 
 def test_convert_pacs_to_arrayrecord_cli(tmp_path, monkeypatch):
@@ -482,17 +483,14 @@ def test_convert_fed_isic2019_to_arrayrecord_cli(tmp_path, monkeypatch):
             str(isic_dir),
             "--image-size",
             "32",
-            "--val-center",
-            "4",
             "--test-center",
             "5",
         ],
     )
     main()
-    assert (isic_dir / "fed_isic2019_train.arrayrecord").is_file()
-    assert (isic_dir / "fed_isic2019_partition.npz").is_file()
-    assert (isic_dir / "fed_isic2019_val.arrayrecord").is_file()
-    assert (isic_dir / "fed_isic2019_test.arrayrecord").is_file()
+    for part in ("train.arrayrecord", "partition.npz", "val.arrayrecord", "test.arrayrecord"):
+        assert (isic_dir / f"fed_isic2019_center5_{part}").is_file()
+    assert not (isic_dir / "fed_isic2019_center4_partition.npz").exists()
 
 
 def test_vectorized_client_data_loader_replacement_and_edge_cases():
@@ -995,3 +993,26 @@ def test_fed_isic2019_preprocess_keeps_aspect_ratio():
     raw = Image.fromarray(np.full((450, 600, 3), 7, np.uint8))
     out = resize_short_side_center_crop(raw)
     assert out.shape == (224, 224, 3) and out.dtype == np.uint8 and (out == 7).all()
+
+
+def test_fed_isic2019_center_holdout_is_stratified_and_fixed():
+    from fedig.data.fed_isic2019 import center_holdout
+
+    labels = np.repeat([0, 1, 2], [50, 30, 20])
+    tr, va = center_holdout(labels, center=3, val_fraction=0.2, split_seed=0)
+    assert np.bincount(labels[va]).tolist() == [10, 6, 4]  # 20% of every class
+    assert len(np.intersect1d(tr, va)) == 0 and len(tr) + len(va) == len(labels)
+    tr2, va2 = center_holdout(labels, center=3, val_fraction=0.2, split_seed=0)
+    np.testing.assert_array_equal(va, va2)  # independent of anything but (split_seed, center, labels)
+    assert not np.array_equal(va, center_holdout(labels, center=2, val_fraction=0.2, split_seed=0)[1])
+
+
+def test_fed_isic2019_leave_one_center_out_in_memory(tmp_path):
+    from scripts.download_datasets import create_mock_fed_isic2019
+
+    create_mock_fed_isic2019(str(tmp_path))
+    loader, val_split, test_split = create_fed_isic2019_federated(
+        test_center=2, image_size=16, batch_size=2, data_dir=str(tmp_path), seed=0
+    )
+    assert loader.num_clients == 5
+    assert len(test_split.y) == 16  # the full held-out center (2 images x 8 classes)

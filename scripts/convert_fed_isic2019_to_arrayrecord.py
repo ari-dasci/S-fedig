@@ -1,4 +1,4 @@
-"""Convert FLamby Fed-ISIC-2019 dataset to Google ArrayRecord format with CSR partitioning."""
+"""Convert Fed-ISIC-2019 to ArrayRecord bundles (leave-one-center-out, training-center validation)."""
 
 import argparse
 import io
@@ -18,6 +18,10 @@ from fedig.data.fed_isic2019 import (
     FED_ISIC2019_CENTERS,
     FED_ISIC2019_CLASSES,
     FED_ISIC2019_PREPROCESS,
+    FED_ISIC2019_PROTOCOL,
+    FED_ISIC2019_SPLIT_SEED,
+    FED_ISIC2019_VAL_FRACTION,
+    center_holdout,
     resize_short_side_center_crop,
     resolve_fed_isic2019_dir,
 )
@@ -100,45 +104,16 @@ def _process_image_to_uint8(img_bytes: bytes, target_size: int = 224) -> np.ndar
         return resize_short_side_center_crop(pil_img, target_size)
 
 
-def convert_fed_isic2019(
-    data_dir: str | None = None,
-    output_dir: str | None = None,
-    image_size: int = 224,
-    test_center: int = 5,
-    val_center: int = 4,
-    max_train_samples_per_center: int | None = None,
-    max_eval_samples: int | None = None,
-    seed: int = 42,
-) -> None:
-    """Convert Fed-ISIC-2019 dataset into contiguous ArrayRecord and CSR NPZ files.
+def _write_records(path: str, records: list[tuple[bytes, int]], image_size: int) -> None:
+    writer = array_record_module.ArrayRecordWriter(path, "group_size:1")
+    for img_b, lbl in records:
+        writer.write(encode_image_record(_process_image_to_uint8(img_b, image_size), lbl))
+    writer.close()
+    print(f"  -> {path} ({os.path.getsize(path) / 2**20:.1f} MB, {len(records)} records)")
 
-    Args:
-        data_dir: Root directory or directory containing Fed-ISIC-2019 files.
-        output_dir: Output directory for ArrayRecord and NPZ files.
-        image_size: Short-side resolution; the centred square is stored (uint8 RGB, default: 224x224).
-        test_center: Held-out center for testing (default: 5).
-        val_center: Held-out center for validation / model selection (default: 4).
-        max_train_samples_per_center: Optional cap on training samples per center.
-        max_eval_samples: Optional cap on validation and test samples.
-        seed: Random seed for deterministic sample shuffling.
-    """
-    try:
-        test_center = int(test_center)
-    except (ValueError, TypeError):
-        pass
-    try:
-        val_center = int(val_center)
-    except (ValueError, TypeError):
-        pass
 
-    if test_center not in FED_ISIC2019_CENTERS:
-        raise ValueError(f"test_center {test_center} invalid. Must be in {FED_ISIC2019_CENTERS}")
-    if val_center not in FED_ISIC2019_CENTERS or val_center == test_center:
-        # Auto-adjust val_center if conflicting
-        val_center = 4 if test_center != 4 else 5
-        if val_center == test_center:
-            val_center = 3
-
+def _load_records(data_dir: str | None) -> tuple[dict[int, list[tuple[bytes, int]]], str, str | None]:
+    """Raw (image bytes, label) records per center from parquet or folders, downloading them if missing."""
     resolved_src = resolve_fed_isic2019_dir(data_dir)
     target_search_dir = resolved_src or (
         os.path.abspath(os.path.expanduser(data_dir)) if data_dir else os.path.abspath("./data/fed_isic2019")
@@ -147,13 +122,11 @@ def convert_fed_isic2019(
 
     parquet_files = _find_isic_parquet_files(target_search_dir)
     records_by_center = None
-
     if parquet_files:
         records_by_center = _load_isic_raw_from_parquet(parquet_files)
     elif resolved_src and os.path.isdir(resolved_src):
         records_by_center = _load_isic_raw_from_folders(resolved_src)
 
-    # Download from Hugging Face flwrlabs/fed-isic2019 if not present
     if not records_by_center or all(len(recs) == 0 for recs in records_by_center.values()):
         print("  Fed-ISIC-2019 source not found locally. Downloading from Hugging Face flwrlabs/fed-isic2019 ...")
         from scripts.download_datasets import _download_file
@@ -165,159 +138,108 @@ def convert_fed_isic2019(
         if not (ok_tr and ok_te):
             raise RuntimeError("Failed to download flwrlabs/fed-isic2019 from Hugging Face.")
         records_by_center = _load_isic_raw_from_parquet([p_train, p_test])
+    return records_by_center, target_search_dir, resolved_src
 
+
+def convert_fed_isic2019(
+    data_dir: str | None = None,
+    output_dir: str | None = None,
+    image_size: int = 224,
+    test_center: int | str = "all",
+    val_fraction: float = FED_ISIC2019_VAL_FRACTION,
+    split_seed: int = FED_ISIC2019_SPLIT_SEED,
+    max_train_samples_per_center: int | None = None,
+    max_eval_samples: int | None = None,
+) -> None:
+    """Pack Fed-ISIC-2019 for leave-one-center-out evaluation (one bundle per held-out test center).
+
+    Writes ``fed_isic2019_center<t>_{train,val,test}.arrayrecord`` and ``fed_isic2019_center<t>_partition.npz``:
+      * train: the five training centers (one client each) minus their validation holdout
+      * val:   pooled class-stratified ``val_fraction`` holdout of every training center (model selection)
+      * test:  the full held-out center
+    The holdout is :func:`fedig.data.fed_isic2019.center_holdout`, identical to the in-memory loader.
+    ``test_center="all"`` writes one bundle per center.
+    """
+    test_centers = FED_ISIC2019_CENTERS if str(test_center) == "all" else [int(test_center)]
+    if any(t not in FED_ISIC2019_CENTERS for t in test_centers):
+        raise ValueError(f"test_center {test_center} invalid. Must be 'all' or in {FED_ISIC2019_CENTERS}")
+
+    records_by_center, target_search_dir, resolved_src = _load_records(data_dir)
     out_dir = output_dir or resolved_src or target_search_dir
     os.makedirs(out_dir, exist_ok=True)
 
-    train_centers = [c for c in FED_ISIC2019_CENTERS if c != test_center and c != val_center]
+    splits = {}
+    for c in FED_ISIC2019_CENTERS:
+        recs = records_by_center.get(c, [])[:max_train_samples_per_center]
+        splits[c] = (recs, *center_holdout(np.array([lbl for _, lbl in recs]), c, val_fraction, split_seed))
 
-    print("=" * 80)
-    print("  FED-ISIC-2019 -> ARRAYRECORD HIGH-PERFORMANCE REPACKER")
-    print(f"  Source Directory : {target_search_dir}")
-    print(f"  Output Directory : {out_dir}")
-    print(f"  Test Center      : Center {test_center} (OOD test evaluation)")
-    print(f"  Val Center       : Center {val_center} (OOD validation selection)")
-    print(f"  Training Centers : Centers {train_centers} ({len(train_centers)} clients)")
-    print(f"  Image Size       : {image_size}x{image_size} (uint8 RGB, short side resize + centre crop)")
-    print("=" * 80)
+    for t in test_centers:
+        t0 = time.perf_counter()
+        prefix = os.path.join(out_dir, f"fed_isic2019_center{t}")
+        train_centers = [c for c in FED_ISIC2019_CENTERS if c != t]
+        print("=" * 80)
+        print(f"  Fed-ISIC-2019 -> ArrayRecord ({FED_ISIC2019_PROTOCOL})")
+        print(f"  Output         : {prefix}_*")
+        print(f"  Test center    : {t} (100%)")
+        print(f"  Train centers  : {train_centers} ({val_fraction:.0%} of each held out for validation)")
+        print(f"  Image size     : {image_size}x{image_size} uint8 (short side resize + centre crop)")
+        print("=" * 80)
 
-    # Standard filenames
-    train_ar_path = os.path.join(out_dir, "fed_isic2019_train.arrayrecord")
-    train_csr_path = os.path.join(out_dir, "fed_isic2019_partition.npz")
-    val_ar_path = os.path.join(out_dir, "fed_isic2019_val.arrayrecord")
-    test_ar_path = os.path.join(out_dir, "fed_isic2019_test.arrayrecord")
+        train_records: list[tuple[bytes, int]] = []
+        val_records: list[tuple[bytes, int]] = []
+        offsets = [0]
+        for c in train_centers:
+            recs, tr_idx, va_idx = splits[c]
+            train_records += [recs[i] for i in tr_idx]
+            val_records += [recs[i] for i in va_idx]
+            offsets.append(len(train_records))
+            print(f"  Client center {c}: {len(tr_idx)} train / {len(va_idx)} val")
 
-    # Center-specific filenames
-    c_train_ar_path = os.path.join(out_dir, f"fed_isic2019_center{test_center}_train.arrayrecord")
-    c_train_csr_path = os.path.join(out_dir, f"fed_isic2019_center{test_center}_partition.npz")
-    c_val_ar_path = os.path.join(out_dir, f"fed_isic2019_center{test_center}_val.arrayrecord")
-    c_test_ar_path = os.path.join(out_dir, f"fed_isic2019_center{test_center}_test.arrayrecord")
-
-    # 1. Training Shards (100% of samples for each training center)
-    print(f"\n[1/3] Packing Training Centers {train_centers} ({len(train_centers)} clients) ...")
-    t0 = time.perf_counter()
-    writer_train = array_record_module.ArrayRecordWriter(train_ar_path, "group_size:1")
-    client_offsets = [0]
-    total_train_records = 0
-
-    for c_idx, center_id in enumerate(train_centers):
-        center_recs = records_by_center.get(center_id, [])
-        n_c = len(center_recs)
-        if max_train_samples_per_center is not None:
-            n_c = min(n_c, max_train_samples_per_center)
-            center_recs = center_recs[:n_c]
-
-        print(f"  Writing Client {c_idx} (Center {center_id}): {n_c} records ...")
-        t_c0 = time.perf_counter()
-        for img_b, lbl in center_recs:
-            img_arr = _process_image_to_uint8(img_b, image_size)
-            writer_train.write(encode_image_record(img_arr, lbl))
-
-        total_train_records += n_c
-        client_offsets.append(total_train_records)
-        elapsed_c = time.perf_counter() - t_c0
-        print(f"    Completed Center {center_id} in {elapsed_c:.1f}s")
-
-    writer_train.close()
-    elapsed_train = time.perf_counter() - t0
-    print(f"  Training set packed: {total_train_records} total records in {elapsed_train:.1f}s")
-
-    # Save CSR partition metadata
-    indices_flat = np.arange(total_train_records, dtype=np.int64)
-    offsets_arr = np.array(client_offsets, dtype=np.int64)
-    np.savez_compressed(
-        train_csr_path,
-        indices=indices_flat,
-        offsets=offsets_arr,
-        client_offsets=offsets_arr,
-        num_clients=len(train_centers),
-        total_samples=total_train_records,
-        test_center=test_center,
-        val_center=val_center,
-        train_centers=np.array(train_centers, dtype=np.int32),
-        image_size=image_size,
-        preprocess=FED_ISIC2019_PREPROCESS,
-    )
-    print(f"  Saved partition offsets NPZ: {train_csr_path} -> offsets: {client_offsets}")
-
-    # 2. Validation Split (Center val_center)
-    print(f"\n[2/3] Packing Validation Split (Center {val_center}) ...")
-    t_val0 = time.perf_counter()
-    val_records = records_by_center.get(val_center, [])
-    if max_eval_samples is not None:
-        val_records = val_records[:max_eval_samples]
-    writer_val = array_record_module.ArrayRecordWriter(val_ar_path, "group_size:1")
-    for img_b, lbl in val_records:
-        img_arr = _process_image_to_uint8(img_b, image_size)
-        writer_val.write(encode_image_record(img_arr, lbl))
-    writer_val.close()
-    elapsed_val = time.perf_counter() - t_val0
-    print(f"  Validation set packed: {len(val_records)} records in {elapsed_val:.1f}s")
-
-    # 3. Test Split (Center test_center)
-    print(f"\n[3/3] Packing Test Split (Center {test_center}) ...")
-    t_test0 = time.perf_counter()
-    test_records = records_by_center.get(test_center, [])
-    if max_eval_samples is not None:
-        test_records = test_records[:max_eval_samples]
-    writer_test = array_record_module.ArrayRecordWriter(test_ar_path, "group_size:1")
-    for img_b, lbl in test_records:
-        img_arr = _process_image_to_uint8(img_b, image_size)
-        writer_test.write(encode_image_record(img_arr, lbl))
-    writer_test.close()
-    elapsed_test = time.perf_counter() - t_test0
-    print(f"  Test set packed: {len(test_records)} records in {elapsed_test:.1f}s")
-
-    # Copy / hardlink to center-specific names if distinct
-    for src_f, dst_f in [
-        (train_ar_path, c_train_ar_path),
-        (train_csr_path, c_train_csr_path),
-        (val_ar_path, c_val_ar_path),
-        (test_ar_path, c_test_ar_path),
-    ]:
-        if src_f != dst_f:
-            try:
-                if os.path.exists(dst_f):
-                    os.remove(dst_f)
-                os.link(src_f, dst_f)
-            except OSError:
-                import shutil
-
-                shutil.copyfile(src_f, dst_f)
-
-    print("\n" + "=" * 80)
-    print("  CONVERSION COMPLETE")
-    print(f"  Output Directory : {out_dir}")
-    print(f"  Train ArrayRecord: {train_ar_path} ({total_train_records} samples across {len(train_centers)} clients)")
-    print(f"  CSR Partition NPZ: {train_csr_path}")
-    print(f"  Val ArrayRecord  : {val_ar_path} ({len(val_records)} samples from Center {val_center})")
-    print(f"  Test ArrayRecord : {test_ar_path} ({len(test_records)} samples from Center {test_center})")
-    print("=" * 80)
+        _write_records(f"{prefix}_train.arrayrecord", train_records, image_size)
+        _write_records(f"{prefix}_val.arrayrecord", val_records[:max_eval_samples], image_size)
+        _write_records(f"{prefix}_test.arrayrecord", records_by_center.get(t, [])[:max_eval_samples], image_size)
+        np.savez(
+            f"{prefix}_partition.npz",
+            indices=np.arange(len(train_records), dtype=np.int64),
+            offsets=np.array(offsets, dtype=np.int64),
+            protocol=FED_ISIC2019_PROTOCOL,
+            test_center=t,
+            train_centers=np.array(train_centers, dtype=np.int32),
+            image_size=image_size,
+            preprocess=FED_ISIC2019_PREPROCESS,
+            val_fraction=val_fraction,
+            split_seed=split_seed,
+        )
+        print(f"  Done in {time.perf_counter() - t0:.1f}s. Runs with --dataset fed_isic2019 --test-domain {t}")
+    print(f"  --data-dir {out_dir} will use these bundles automatically.")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Convert Fed-ISIC-2019 to ArrayRecord format")
-    parser.add_argument("--data-dir", type=str, default=None, help="Root directory for fed_isic2019 dataset")
-    parser.add_argument("--output-dir", type=str, default=None, help="Output directory for ArrayRecord files")
+    parser = argparse.ArgumentParser(description="Repack Fed-ISIC-2019 into ArrayRecord files (leave-one-center-out)")
+    parser.add_argument("--data-dir", type=str, default=None, help="Parquet files or center folders (auto-discover)")
+    parser.add_argument("--output-dir", type=str, default=None, help="Output directory (defaults to data-dir)")
+    parser.add_argument("--image-size", type=int, default=224, help="Spatial resolution (default: 224)")
     parser.add_argument(
-        "--image-size", type=int, default=224, help="Spatial resolution for resized images (default: 224)"
+        "--test-center",
+        type=str,
+        default="all",
+        choices=["all", *map(str, FED_ISIC2019_CENTERS)],
+        help="Held-out center, or 'all' to write one bundle per center (default: all)",
     )
-    parser.add_argument("--test-center", type=int, default=5, help="Held-out center for testing (default: 5)")
-    parser.add_argument("--val-center", type=int, default=4, help="Held-out center for validation (default: 4)")
-    parser.add_argument("--max-train-samples", type=int, default=None, help="Optional sample cap per training center")
+    parser.add_argument("--val-fraction", type=float, default=FED_ISIC2019_VAL_FRACTION, help="Per-center holdout")
+    parser.add_argument("--split-seed", type=int, default=FED_ISIC2019_SPLIT_SEED, help="Seed of the holdout split")
+    parser.add_argument("--max-train-samples", type=int, default=None, help="Optional sample cap per center")
     parser.add_argument("--max-eval-samples", type=int, default=None, help="Optional sample cap for eval splits")
-    parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
-
     args = parser.parse_args()
     convert_fed_isic2019(
         data_dir=args.data_dir,
         output_dir=args.output_dir,
         image_size=args.image_size,
         test_center=args.test_center,
-        val_center=args.val_center,
+        val_fraction=args.val_fraction,
+        split_seed=args.split_seed,
         max_train_samples_per_center=args.max_train_samples,
         max_eval_samples=args.max_eval_samples,
-        seed=args.seed,
     )
 
 

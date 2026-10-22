@@ -17,7 +17,8 @@ from fedig.methods.vrex import CentralizedVReX
 from fedig.models import create_model
 from fedig.optim.simplex import apply_lambda_momentum, compute_kkt_lambdas
 from fedig.training.common import build_optimizer, make_train_step
-from fedig.training.evaluation import evaluate, prepare_eval_set
+from fedig.training.evaluation import EvalResult, balanced_accuracy, evaluate, prepare_eval_set
+from fedig.training.runner import EvalTracker
 
 RNG = jax.random.PRNGKey(0)
 
@@ -229,6 +230,24 @@ def test_device_evaluation_matches_reference(n):
     assert np.isclose(res.loss, float(compute_loss(logits, jnp.asarray(y), 2)), atol=1e-5)
     assert np.isclose(res.acc, np.mean(preds == y))
     assert res.wga == min(np.mean((preds == y)[groups == g]) for g in (0, 1))
+    assert np.isclose(res.bal_acc, np.mean([np.mean(preds[y == c] == c) for c in np.unique(y)]))
+
+
+def test_balanced_accuracy_ignores_absent_classes_and_majority():
+    y = np.array([0] * 8 + [1, 1])
+    assert balanced_accuracy(y, np.zeros(10, np.int64)) == 0.5  # always-majority: 80% acc, 50% balanced
+    assert balanced_accuracy(y, y) == 1.0
+    assert balanced_accuracy(y, np.array([0] * 8 + [1, 3])) == 0.75  # class 3 is absent from y
+
+
+def test_tracker_selects_on_balanced_accuracy():
+    config = ExperimentConfig(method="fedavg", dataset="synthetic", model_selection_metric="val_bal_acc")
+    tracker = EvalTracker(config, "fedavg")
+    test = EvalResult(1.0, 0.3, None, {}, bal_acc=0.6)
+    for step, (acc, bal) in enumerate([(0.9, 0.5), (0.6, 0.7), (0.95, 0.4)], start=1):
+        tracker.update(step, step == 3, EvalResult(1.0, acc, None, {}, bal_acc=bal), True, lambda: test)
+    results = tracker.results(3)
+    assert results["best_round"] == 2 and results["best_val_bal_acc"] == 0.7 and results["test_bal_acc"] == 0.6
 
 
 def test_focal_loss_and_methods():

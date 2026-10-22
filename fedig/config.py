@@ -66,7 +66,7 @@ class ExperimentConfig:
     rounds_per_step: int | None = None  # Rounds fused per jitted call; default derived from eval_every / rounds
     seed: int = 42
     eval_every: int = 5
-    model_selection_metric: Literal["val_loss_ema", "val_loss", "val_acc", "val_wga"] = "val_acc"
+    model_selection_metric: Literal["val_loss_ema", "val_loss", "val_acc", "val_wga", "val_bal_acc"] = "val_acc"
     val_loss_ema_alpha: float = 0.2
 
     # Optimization
@@ -127,7 +127,7 @@ class ExperimentConfig:
         if self.image_shape == (28, 28, 3) and default_shape != (28, 28, 3):
             self.image_shape = default_shape
         if self.num_clients is None:
-            self.num_clients = {"fed_isic2019": 4, "pacs": 3, "camelyon17": 3}.get(self.dataset, 2)
+            self.num_clients = {"fed_isic2019": 5, "pacs": 3, "camelyon17": 3}.get(self.dataset, 2)
         if self.dataset == "pacs":
             if self.test_domain is None:
                 self.test_domain = "cartoon"

@@ -707,16 +707,14 @@ def download_fed_isic2019(
     mock: bool = False,
     to_arrayrecord: bool = False,
     image_size: int = 224,
-    test_center: int = 5,
-    val_center: int = 4,
+    test_center: int | str = "all",
 ) -> str:
     """Download and extract Fed-ISIC-2019 dataset into data_dir/fed_isic2019."""
     target_dir = os.path.join(data_dir, "fed_isic2019")
     os.makedirs(target_dir, exist_ok=True)
 
-    has_ar = os.path.isfile(os.path.join(target_dir, "fed_isic2019_train.arrayrecord")) and os.path.isfile(
-        os.path.join(target_dir, "fed_isic2019_partition.npz")
-    )
+    first_center = 0 if str(test_center) == "all" else test_center
+    has_ar = os.path.isfile(os.path.join(target_dir, f"fed_isic2019_center{first_center}_partition.npz"))
     p_train = os.path.join(target_dir, "train-00000-of-00001.parquet")
     p_test = os.path.join(target_dir, "test-00000-of-00001.parquet")
     has_parquet = os.path.isfile(p_train) and os.path.isfile(p_test)
@@ -739,7 +737,6 @@ def download_fed_isic2019(
                 output_dir=target_dir,
                 image_size=image_size,
                 test_center=test_center,
-                val_center=val_center,
             )
         return target_dir
 
@@ -764,7 +761,6 @@ def download_fed_isic2019(
             output_dir=target_dir,
             image_size=image_size,
             test_center=test_center,
-            val_center=val_center,
         )
 
     # Pre-download EfficientNet-B0 ImageNet weights while internet is available
@@ -788,8 +784,7 @@ def download_all(
     to_arrayrecord: bool = False,
     image_size: int = 64,
     test_domain: str = "cartoon",
-    test_center: int = 5,
-    val_center: int = 4,
+    test_center: int | str = "all",
 ) -> dict[str, str]:
     """Download and prepare all benchmark datasets (MNIST, PACS, VLCS, Waterbirds, Camelyon17, Fed-ISIC-2019)."""
     results = {}
@@ -816,7 +811,6 @@ def download_all(
         to_arrayrecord=to_arrayrecord,
         image_size=224 if image_size == 64 else image_size,
         test_center=test_center,
-        val_center=val_center,
     )
 
     return results
@@ -875,15 +869,9 @@ def main():
     )
     parser.add_argument(
         "--test-center",
-        type=int,
-        default=5,
-        help="Held-out center for Fed-ISIC-2019 testing (default: 5)",
-    )
-    parser.add_argument(
-        "--val-center",
-        type=int,
-        default=4,
-        help="Held-out center for Fed-ISIC-2019 validation (default: 4)",
+        type=str,
+        default="all",
+        help="Held-out Fed-ISIC-2019 center for the ArrayRecord bundle, or 'all' (default: all)",
     )
 
     args = parser.parse_args()
@@ -913,7 +901,6 @@ def main():
             image_size=args.image_size,
             test_domain=args.test_domain,
             test_center=args.test_center,
-            val_center=args.val_center,
         )
     elif args.dataset == "mnist":
         download_mnist(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
@@ -942,7 +929,6 @@ def main():
             to_arrayrecord=args.to_arrayrecord,
             image_size=224 if args.image_size == 64 else args.image_size,
             test_center=args.test_center,
-            val_center=args.val_center,
         )
 
     print("\nDataset preparation finished successfully.")

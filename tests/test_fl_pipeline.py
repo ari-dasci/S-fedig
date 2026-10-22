@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 from array_record.python import array_record_module
 
+from fedig.data.arrayrecord import RoundLoader
 from fedig.data.fl_datasource import (
     FLRoundDataSource,
     encode_image_record,
@@ -303,38 +304,36 @@ def test_fed_isic2019_arrayrecord_conversion_and_loading(tmp_path):
     ar_out = tmp_path / "isic_ar"
     ar_out.mkdir()
 
+    # The mock has 2 images per class per center; a 50% stratified holdout keeps 1 of each for validation.
     convert_fed_isic2019(
-        data_dir=str(isic_raw),
-        output_dir=str(ar_out),
-        image_size=32,
-        val_center="4",
-        test_center="5",
-        seed=42,
+        data_dir=str(isic_raw), output_dir=str(ar_out), image_size=32, test_center="all", val_fraction=0.5
     )
 
-    assert (ar_out / "fed_isic2019_train.arrayrecord").is_file()
-    assert (ar_out / "fed_isic2019_partition.npz").is_file()
-    assert (ar_out / "fed_isic2019_val.arrayrecord").is_file()
-    assert (ar_out / "fed_isic2019_test.arrayrecord").is_file()
+    for t in range(6):
+        for part in ("train.arrayrecord", "partition.npz", "val.arrayrecord", "test.arrayrecord"):
+            assert (ar_out / f"fed_isic2019_center{t}_{part}").is_file()
 
     loader, val_split, test_split = create_fed_isic2019_federated(
         test_center="5",
-        val_center="4",
         image_size=32,
         batch_size=2,
         data_dir=str(ar_out),
         seed=42,
+        val_fraction=0.5,
         worker_count=0,
     )
 
     assert loader is not None
-    assert loader.num_clients == 4
+    assert loader.num_clients == 5  # leave-one-center-out: every other center is a client
+    assert isinstance(loader, RoundLoader)  # the bundle was used, not the in-memory fallback
 
     # Test grain iterator
     batch = next(iter(loader))
-    assert batch["x"].shape == (4, 2, 32, 32, 3)
+    assert batch["x"].shape == (5, 2, 32, 32, 3)
     assert batch["x"].dtype == np.uint8
-    assert batch["y"].shape == (4, 2)
+    assert batch["y"].shape == (5, 2)
+    assert len(test_split.x) == 16  # the whole held-out center
+    assert len(val_split.x) == 5 * 8  # one image per class from each training center
 
     assert len(val_split.x) > 0
     assert len(test_split.x) > 0

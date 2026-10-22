@@ -35,10 +35,10 @@ class EvalTracker:
         self.config = config
         self.prefix = prefix
         self.val_loss_ema: float | None = None
-        self.best = {"val_acc": -1.0, "val_wga": -1.0, "val_loss": INF, "val_loss_ema": INF}
-        self.best["test_acc"], self.best["test_wga"], self.best["test_loss"] = -1.0, -1.0, INF
-        self.final = {"val_acc": -1.0, "val_wga": -1.0, "val_loss": INF, "val_loss_ema": INF}
-        self.final["test_acc"], self.final["test_wga"], self.final["test_loss"] = -1.0, -1.0, INF
+        self.best = {"val_acc": -1.0, "val_wga": -1.0, "val_bal_acc": -1.0, "val_loss": INF, "val_loss_ema": INF}
+        self.best.update(test_acc=-1.0, test_wga=-1.0, test_bal_acc=-1.0, test_loss=INF)
+        self.final = {"val_acc": -1.0, "val_wga": -1.0, "val_bal_acc": -1.0, "val_loss": INF, "val_loss_ema": INF}
+        self.final.update(test_acc=-1.0, test_wga=-1.0, test_bal_acc=-1.0, test_loss=INF)
         self.best_round = -1
 
     def _is_better(self, val: EvalResult, val_loss_ema: float) -> bool:
@@ -47,6 +47,8 @@ class EvalTracker:
             return val_loss_ema < self.best["val_loss_ema"]
         if metric == "val_loss":
             return val.loss < self.best["val_loss"]
+        if metric == "val_bal_acc":
+            return val.bal_acc > self.best["val_bal_acc"]
         # val_acc / val_wga: use worst-group accuracy when groups exist (Sagawa et al.), else accuracy.
         if val.wga is not None:
             return val.wga > self.best["val_wga"]
@@ -59,28 +61,35 @@ class EvalTracker:
         alpha = self.config.val_loss_ema_alpha
         ema = val.loss if self.val_loss_ema is None else alpha * val.loss + (1.0 - alpha) * self.val_loss_ema
         self.val_loss_ema = ema
-        self.final.update(
-            val_acc=val.acc, val_wga=-1.0 if val.wga is None else val.wga, val_loss=val.loss, val_loss_ema=ema
+        val_metrics = dict(
+            val_acc=val.acc,
+            val_wga=-1.0 if val.wga is None else val.wga,
+            val_bal_acc=val.bal_acc,
+            val_loss=val.loss,
+            val_loss_ema=ema,
         )
+        self.final.update(val_metrics)
 
         is_better = self._is_better(val, ema)
         test = None
+        test_metrics: dict[str, float] = {}
         if is_better or is_last or not has_val or self.config.eval_test_always:
             test = eval_test()
-            self.final.update(test_acc=test.acc, test_wga=-1.0 if test.wga is None else test.wga, test_loss=test.loss)
-        if is_better:
-            self.best.update(
-                val_acc=val.acc, val_wga=-1.0 if val.wga is None else val.wga, val_loss=val.loss, val_loss_ema=ema
+            test_metrics = dict(
+                test_acc=test.acc,
+                test_wga=-1.0 if test.wga is None else test.wga,
+                test_bal_acc=test.bal_acc,
+                test_loss=test.loss,
             )
-            if test is not None:
-                self.best.update(
-                    test_acc=test.acc, test_wga=-1.0 if test.wga is None else test.wga, test_loss=test.loss
-                )
+            self.final.update(test_metrics)
+        if is_better:
+            self.best.update(val_metrics, **test_metrics)
             self.best_round = step
 
         p = self.prefix
         cur_test_loss = self.final["test_loss"] if self.final["test_loss"] != INF else self.best["test_loss"]
         cur_test_acc = self.final["test_acc"] if self.final["test_acc"] >= 0.0 else self.best["test_acc"]
+        cur_test_bal = self.final["test_bal_acc"] if self.final["test_bal_acc"] >= 0.0 else self.best["test_bal_acc"]
         payload: dict[str, Any] = {
             f"{p}/Val/Loss": val.loss,
             f"{p}/Val/LossEMA": ema,
@@ -90,6 +99,13 @@ class EvalTracker:
             f"{p}/Test/Loss": cur_test_loss,
             f"{p}/Test/Accuracy": cur_test_acc,
             f"{p}/Test/AccuracyAtBestVal": self.best["test_acc"],
+            f"{p}/Val/BalancedAccuracy": val.bal_acc,
+            f"{p}/Val/BestBalancedAccuracy": self.best["val_bal_acc"],
+            f"{p}/Test/BalancedAccuracy": cur_test_bal,
+            f"{p}/Test/BalancedAccuracyAtBestVal": self.best["test_bal_acc"],
+            "val/bal_acc": val.bal_acc,
+            "test/bal_acc": cur_test_bal,
+            "test/bal_acc_at_best_val": self.best["test_bal_acc"],
             "val/loss_ema": ema,
             "val_loss_ema": ema,
             "val/best_loss_ema": self.best["val_loss_ema"],
@@ -117,6 +133,7 @@ class EvalTracker:
             "val_loss_ema": ema,
             "val_acc": val.acc,
             "val_wga": val.wga,
+            "val_bal_acc": val.bal_acc,
             "best_val_loss_ema": self.best["val_loss_ema"],
             "best_round": self.best_round,
             "is_better": is_better,
@@ -130,18 +147,22 @@ class EvalTracker:
         return {
             "best_val_acc": b["val_acc"],
             "best_val_wga": pos(b["val_wga"]),
+            "best_val_bal_acc": pos(b["val_bal_acc"]),
             "best_val_loss": finite(b["val_loss"]),
             "best_val_loss_ema": finite(b["val_loss_ema"]),
             "best_test_acc": b["test_acc"],
             "test_acc": b["test_acc"],
             "test_wga": pos(b["test_wga"]),
+            "test_bal_acc": pos(b["test_bal_acc"]),
             "test_loss": b["test_loss"],
             "final_val_acc": f["val_acc"],
+            "final_val_bal_acc": pos(f["val_bal_acc"]),
             "final_val_wga": pos(f["val_wga"]),
             "final_val_loss": finite(f["val_loss"]),
             "final_val_loss_ema": finite(f["val_loss_ema"]),
             "final_test_acc": f["test_acc"],
             "final_test_wga": pos(f["test_wga"]),
+            "final_test_bal_acc": pos(f["test_bal_acc"]),
             "final_test_loss": f["test_loss"],
             "best_round": self.best_round,
             "rounds": total_steps,
@@ -163,6 +184,10 @@ class EvalTracker:
             f"{p}/best_val_acc": b["val_acc"],
             f"{p}/test_acc_at_best_val": b["test_acc"],
             f"{p}/final_test_loss": f["test_loss"],
+            "best_val_bal_acc": b["val_bal_acc"],
+            "test_bal_acc": b["test_bal_acc"],
+            "final_test_bal_acc": f["test_bal_acc"],
+            f"{p}/test_bal_acc_at_best_val": b["test_bal_acc"],
         }
         if b["val_loss_ema"] < INF:
             summary.update(
@@ -278,7 +303,8 @@ def run_training(
                     print(
                         f"[{config.method}] {'Epoch' if is_vrex else 'Round'} {step:4d}/{total} | "
                         f"Train Loss: {float(payload['train/loss']):.4f} | Val Loss: {val.loss:.4f} | "
-                        f"Val Acc: {val.acc * 100:.2f}% | Best Val Acc: {tracker.best['val_acc'] * 100:.2f}%"
+                        f"Val Acc: {val.acc * 100:.2f}% | Val Bal Acc: {val.bal_acc * 100:.2f}% | "
+                        f"Best Val Acc: {tracker.best['val_acc'] * 100:.2f}%"
                     )
                 if logger is not None:
                     logger.log(payload, step=step)

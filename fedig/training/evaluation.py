@@ -19,6 +19,7 @@ class EvalResult:
     acc: float
     wga: float | None  # worst-group accuracy (None when the split has no groups)
     group_accs: dict[int, float]
+    bal_acc: float = 0.0  # balanced accuracy: mean per-class recall over the classes present in the split
 
 
 @dataclass
@@ -111,6 +112,13 @@ def _as_tuple(v: Any) -> tuple[float, ...] | None:
     return None if v is None else tuple(float(t) for t in np.asarray(v).ravel())
 
 
+def balanced_accuracy(y: np.ndarray, preds: np.ndarray) -> float:
+    """Mean recall over the classes present in ``y`` (sklearn ``balanced_accuracy_score``, as FLamby reports)."""
+    classes, y_idx = np.unique(y, return_inverse=True)
+    recall = np.bincount(y_idx, weights=preds == y, minlength=len(classes)) / np.bincount(y_idx)
+    return float(np.mean(recall)) if len(classes) else 0.0
+
+
 def evaluate(
     eval_graphdef: nnx.GraphDef,
     params: Any,
@@ -167,4 +175,6 @@ def evaluate(
         for g in np.unique(eval_set.groups):
             group_accs[int(g)] = float(np.mean(hits[eval_set.groups == g]))
     wga = min(group_accs.values()) if group_accs else None
-    return EvalResult(loss_sum / eval_set.n, correct / eval_set.n, wga, group_accs)
+    return EvalResult(
+        loss_sum / eval_set.n, correct / eval_set.n, wga, group_accs, balanced_accuracy(eval_set.y, preds)
+    )

@@ -370,6 +370,12 @@ def run_stage2_verification(
     }
 
 
+def best_config_path(dataset: str, test_domain: str | None = None) -> Path:
+    """``configs/best_<dataset>[_<test_domain>].json`` in the repository (hyperparameters tuned per held-out domain)."""
+    suffix = f"_{test_domain}" if test_domain else ""
+    return Path(__file__).resolve().parent.parent / "configs" / f"best_{dataset}{suffix}.json"
+
+
 def update_best_config_file(
     config_path: str | Path,
     method: str,
