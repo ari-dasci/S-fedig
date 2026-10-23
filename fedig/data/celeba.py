@@ -3,7 +3,8 @@
 Target ``y = Blond_Hair``, spurious attribute ``a = Male``, group ``g = 2y + a`` (Sagawa et al., ICLR 2020).
 Blond hair is strongly correlated with being female, so (non-blond, male) and (blond, female) are the aligned groups
 and blond males (about 1% of train) the hardest minority. Clients get their own correlation strength via
-:func:`fedig.data.partitioners.beta_skew_partition`. Validation and test are the official splits with group labels;
+:func:`fedig.data.partitioners.beta_skew_partition`, or ``skew_mode="groups"`` makes each of the 4 groups one
+client (FedIG's client worst case then spans the Group DRO set, and uniform FedAvg is group-balanced ERM). Validation and test are the official splits with group labels;
 model selection uses validation worst-group accuracy, as for Waterbirds.
 
 Data: the ``flwrlabs/celeba`` parquet shards, packed by ``scripts/convert_celeba_to_arrayrecord.py`` into
@@ -18,7 +19,7 @@ from typing import Any
 import numpy as np
 
 from fedig.data.base import DatasetSplit
-from fedig.data.partitioners import beta_skew_partition
+from fedig.data.partitioners import beta_skew_partition, group_partition
 from fedig.data.spurious import (
     clients_from_indices,
     fill_empty_clients,
@@ -100,9 +101,14 @@ def create_celeba_federated(
 
     meta = np.load(emb_file if mode == "embeddings" else bundle.partition)
     train_groups = meta["train_groups"]
-    client_indices = beta_skew_partition(
-        train_groups, CELEBA_N_GROUPS, CELEBA_ALIGNED_GROUPS, num_clients, alpha, beta, seed, skew_mode
-    )
+    if skew_mode == "groups":
+        if num_clients != CELEBA_N_GROUPS:
+            raise ValueError(f"skew_mode='groups' needs num_clients={CELEBA_N_GROUPS}, got {num_clients}")
+        client_indices = group_partition(train_groups, CELEBA_N_GROUPS)
+    else:
+        client_indices = beta_skew_partition(
+            train_groups, CELEBA_N_GROUPS, CELEBA_ALIGNED_GROUPS, num_clients, alpha, beta, seed, skew_mode
+        )
     client_indices = fill_empty_clients(client_indices, np.arange(len(train_groups)), seed)
 
     if mode == "images":

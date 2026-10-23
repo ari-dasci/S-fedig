@@ -153,7 +153,7 @@ def main():
         "--skew-mode",
         type=str,
         default="unidirectional",
-        choices=["unidirectional", "bidirectional", "extreme"],
+        choices=["unidirectional", "bidirectional", "extreme", "groups"],
         help="Client correlation skew mode for Waterbirds / CelebA / Spawrious beta_skew",
     )
     parser.add_argument("--input-mode", type=str, default="auto", choices=["auto", "embeddings", "images"])

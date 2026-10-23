@@ -95,7 +95,9 @@ class ExperimentConfig:
     val_fraction: float = 0.2  # held-out fraction of each training domain used for validation (model selection)
     beta_alpha: float = 8.5
     beta_beta: float = 2.0
-    skew_mode: Literal["unidirectional", "bidirectional", "extreme"] = "unidirectional"
+    # Client correlation skew (Waterbirds, CelebA, Spawrious beta_skew); "groups" (CelebA): one client per
+    # (Blond_Hair, Male) group, the setting where FedIG's client-level worst case matches Group DRO.
+    skew_mode: Literal["unidirectional", "bidirectional", "extreme", "groups"] = "unidirectional"
     data_workers: int = 0  # Number of multi-process workers for Grain (0 = in-process)
     data_threads: int = 4  # Number of reader threads for Grain prefetching (background async I/O)
     data_prefetch: int = 4  # Buffer size for Grain prefetching (and fused blocks queued on device)
@@ -142,7 +144,8 @@ class ExperimentConfig:
         if self.image_shape == (28, 28, 3) and default_shape != (28, 28, 3):
             self.image_shape = default_shape
         if self.num_clients is None:
-            defaults = {"fed_isic2019": 5, "pacs": 3, "vlcs": 3, "camelyon17": 3, "celeba": 15}
+            defaults = {"fed_isic2019": 5, "pacs": 3, "vlcs": 3, "camelyon17": 3}
+            defaults["celeba"] = 4 if self.skew_mode == "groups" else 15
             defaults["spawrious"] = 2 if self.env_partition == "official" else 10
             self.num_clients = defaults.get(self.dataset, 2)
         if self.dataset in ("pacs", "vlcs"):  # DomainBed leave-one-domain-out benchmarks
@@ -152,6 +155,11 @@ class ExperimentConfig:
                 self.batch_size = 32
             if self.eval_batch_size == 256:
                 self.eval_batch_size = 64
+        if self.skew_mode == "groups":
+            if self.dataset != "celeba":
+                raise ValueError(f"skew_mode='groups' is only defined for celeba, not {self.dataset}")
+            if self.num_clients != 4:
+                raise ValueError(f"skew_mode='groups' gives one client per CelebA group (4), not {self.num_clients}")
         if self.selection_start_fraction is None:
             self.selection_start_fraction = 0.5 if self.dataset in ("celeba", "spawrious") else 0.0
         if self.dataset in ("celeba", "spawrious"):

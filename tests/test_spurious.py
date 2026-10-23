@@ -164,3 +164,28 @@ def test_new_dataset_config_defaults():
     spaw = ExperimentConfig(dataset="spawrious")
     assert (spaw.num_classes, spaw.num_clients, spaw.test_domain, spaw.augmentation) == (4, 2, "o2o_hard", "domainbed")
     assert ExperimentConfig(dataset="spawrious", env_partition="beta_skew").num_clients == 10
+
+
+def test_celeba_groups_as_clients(tmp_path):
+    from fedig.config import ExperimentConfig
+    from fedig.data.celeba import create_celeba_federated
+    from scripts.convert_celeba_to_arrayrecord import convert_celeba
+    from scripts.download_datasets import create_mock_celeba
+
+    config = ExperimentConfig(dataset="celeba", skew_mode="groups")
+    assert config.num_clients == 4
+    with pytest.raises(ValueError):
+        ExperimentConfig(dataset="celeba", skew_mode="groups", num_clients=15)
+    with pytest.raises(ValueError):
+        ExperimentConfig(dataset="waterbirds", skew_mode="groups")
+
+    root = tmp_path / "celeba"
+    create_mock_celeba(str(root), n_per_split=40)
+    convert_celeba(data_dir=str(root), image_size=32, workers=2)
+    loader, _, _ = create_celeba_federated(
+        num_clients=4, image_size=32, batch_size=4, data_dir=str(root), input_mode="images", skew_mode="groups"
+    )
+    # Each client holds one group, so one label (Blond_Hair = g // 2); the cohort order within a round is shuffled.
+    y = next(iter(loader))["y"]
+    assert all(len(set(row.tolist())) == 1 for row in y)
+    assert sorted(y[:, 0].tolist()) == [0, 0, 1, 1]

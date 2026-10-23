@@ -293,3 +293,8 @@ def beta_skew_partition(
             client_indices[k].extend(g_indices[start : start + count].tolist())
             start += count
     return client_indices
+
+
+def group_partition(groups: np.ndarray, n_groups: int) -> list[list[int]]:
+    """One client per group (``skew_mode="groups"``): client mixtures then span exactly the Group DRO set."""
+    return [np.where(groups == g)[0].tolist() for g in range(n_groups)]
