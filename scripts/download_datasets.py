@@ -47,7 +47,7 @@ PACS_URLS = [
 ]
 
 VLCS_URLS = [
-    "https://huggingface.co/datasets/PTeterwak/DomainBed_OOP/resolve/main/VLCS.tar.gz",
+    "https://huggingface.co/datasets/PTeterwak/DomainBed_OOP/resolve/main/all/VLCS.tar.gz",
 ]
 
 USER_AGENT = "Mozilla/5.0 (compatible; fedig-dataset-downloader/1.0)"
@@ -390,6 +390,18 @@ def download_mnist(data_dir: str, unpack: bool = True, force: bool = False, mock
     return target_dir
 
 
+def _predownload_resnet18(mock: bool) -> None:
+    """Fetch the ResNet-18 ImageNet weights while internet is available (compute nodes may be offline)."""
+    weights_dir = os.environ.get("FEDIG_MODELS_DIR") or os.path.expanduser("~/.cache/fedig/models")
+    os.makedirs(weights_dir, exist_ok=True)
+    weights_path = os.path.join(weights_dir, "resnet18.safetensors")
+    if not os.path.isfile(weights_path) and not mock:
+        from fedig.models.resnet import RESNET18_SAFETENSORS_URL
+
+        print(f"Pre-downloading ResNet-18 ImageNet pretrained weights into {weights_path}...")
+        _download_file(RESNET18_SAFETENSORS_URL, weights_path)
+
+
 def download_pacs(
     data_dir: str,
     unpack: bool = True,
@@ -521,77 +533,66 @@ def download_pacs(
             test_domain=test_domain,
         )
 
-    # Pre-download ResNet-18 ImageNet weights while internet is available
-    weights_dir = os.environ.get("FEDIG_MODELS_DIR") or os.path.expanduser("~/.cache/fedig/models")
-    os.makedirs(weights_dir, exist_ok=True)
-    weights_path = os.path.join(weights_dir, "resnet18.safetensors")
-    if not os.path.isfile(weights_path) and not mock:
-        from fedig.models.resnet import RESNET18_SAFETENSORS_URL
-
-        print(f"Pre-downloading ResNet-18 ImageNet pretrained weights into {weights_path}...")
-        _download_file(RESNET18_SAFETENSORS_URL, weights_path)
-
+    _predownload_resnet18(mock)
     print(f"PACS ready at: {target_dir}")
     return target_dir
 
 
-def download_vlcs(data_dir: str, unpack: bool = True, force: bool = False, mock: bool = False) -> str:
-    """Download and extract VLCS dataset into data_dir/VLCS."""
+def _convert_vlcs(target_dir: str, image_size: int, test_domain: str) -> None:
+    from fedig.data.vlcs import VLCS_DOMAINS
+    from scripts.convert_vlcs_to_arrayrecord import convert_vlcs
+
+    for d in VLCS_DOMAINS if test_domain.lower() == "all" else [test_domain]:
+        convert_vlcs(data_dir=target_dir, output_dir=target_dir, image_size=image_size, test_domain=d)
+
+
+def download_vlcs(
+    data_dir: str,
+    unpack: bool = True,
+    force: bool = False,
+    mock: bool = False,
+    to_arrayrecord: bool = False,
+    image_size: int = 224,
+    test_domain: str = "all",
+) -> str:
+    """Download the DomainBed VLCS release into data_dir/VLCS (and optionally repack it as ArrayRecord)."""
     target_dir = os.path.join(data_dir, "VLCS")
     os.makedirs(target_dir, exist_ok=True)
 
     domains = ["Caltech101", "LabelMe", "SUN09", "VOC2007"]
     has_domains = all(os.path.isdir(os.path.join(target_dir, d)) for d in domains)
 
-    if has_domains and not force and not mock:
-        print(f"VLCS dataset already exists in {target_dir}. Skipping download.")
-        return target_dir
-
     if mock:
         create_mock_vlcs(target_dir)
-        return target_dir
+    elif has_domains and not force:
+        print(f"VLCS dataset already exists in {target_dir}. Skipping download.")
+    else:
+        archive_path = os.path.join(target_dir, "VLCS.tar.gz")
+        if not any(_download_file(url, archive_path) for url in VLCS_URLS):
+            raise RuntimeError(f"Failed to download VLCS from {VLCS_URLS}.")
+        if not unpack:
+            return target_dir
+        print(f"Extracting {archive_path} into {target_dir}...")
+        with tarfile.open(archive_path, "r:*") as tar:
+            tar.extractall(path=target_dir, filter="data")
+        # The archive holds VLCS/<domain>/...: move the domain folders up to target_dir.
+        for root, dirs, _ in os.walk(target_dir):
+            dirs_lower = {d.lower(): d for d in dirs}
+            if all(d.lower() in dirs_lower for d in domains) and root != target_dir:
+                print(f"Moving extracted domain folders from {root} to {target_dir}...")
+                for d in domains:
+                    dst_d = os.path.join(target_dir, d)
+                    if os.path.exists(dst_d):
+                        shutil.rmtree(dst_d)
+                    shutil.move(os.path.join(root, dirs_lower[d.lower()]), dst_d)
+                if not os.listdir(root):
+                    os.rmdir(root)
+                break
+        os.remove(archive_path)
 
-    download_success = False
-    downloaded_archive = None
-
-    for url in VLCS_URLS:
-        print(f"Trying VLCS source: {url}...")
-        archive_name = "VLCS.tar.gz" if url.endswith(".tar.gz") else "vlcs.zip"
-        archive_path = os.path.join(target_dir, archive_name)
-        if _download_file(url, archive_path):
-            download_success = True
-            downloaded_archive = archive_path
-            break
-
-    if not download_success:
-        print("Warning: All VLCS download sources failed. Falling back to synthetic mock dataset.")
-        create_mock_vlcs(target_dir)
-        return target_dir
-
-    if unpack and downloaded_archive and os.path.isfile(downloaded_archive):
-        print(f"Extracting {downloaded_archive} into {target_dir}...")
-        try:
-            if downloaded_archive.endswith(".tar.gz") or downloaded_archive.endswith(".tar"):
-                with tarfile.open(downloaded_archive, "r:*") as tar:
-                    tar.extractall(path=target_dir)
-            elif downloaded_archive.endswith(".zip"):
-                with zipfile.ZipFile(downloaded_archive, "r") as z:
-                    z.extractall(path=target_dir)
-
-            for root, dirs, _ in os.walk(target_dir):
-                dirs_lower = {d.lower(): d for d in dirs}
-                if all(d.lower() in dirs_lower for d in domains) and root != target_dir:
-                    print(f"Moving extracted domain folders from {root} to {target_dir}...")
-                    for d in domains:
-                        src_d = os.path.join(root, dirs_lower[d.lower()])
-                        dst_d = os.path.join(target_dir, d)
-                        if not os.path.exists(dst_d):
-                            shutil.move(src_d, dst_d)
-                    break
-        except Exception as e:
-            print(f"Warning: Extraction encountered error: {e}. Falling back to mock dataset.")
-            create_mock_vlcs(target_dir)
-
+    if to_arrayrecord:
+        _convert_vlcs(target_dir, image_size, test_domain)
+    _predownload_resnet18(mock)
     print(f"VLCS ready at: {target_dir}")
     return target_dir
 
@@ -783,7 +784,7 @@ def download_all(
     mock: bool = False,
     to_arrayrecord: bool = False,
     image_size: int = 64,
-    test_domain: str = "cartoon",
+    test_domain: str | None = None,
     test_center: int | str = "all",
 ) -> dict[str, str]:
     """Download and prepare all benchmark datasets (MNIST, PACS, VLCS, Waterbirds, Camelyon17, Fed-ISIC-2019)."""
@@ -798,9 +799,17 @@ def download_all(
         mock=mock,
         to_arrayrecord=to_arrayrecord,
         image_size=224 if image_size == 64 else image_size,
-        test_domain=test_domain,
+        test_domain=test_domain or "cartoon",
     )
-    results["vlcs"] = download_vlcs(data_dir, unpack=unpack, force=force, mock=mock)
+    results["vlcs"] = download_vlcs(
+        data_dir,
+        unpack=unpack,
+        force=force,
+        mock=mock,
+        to_arrayrecord=to_arrayrecord,
+        image_size=224 if image_size == 64 else image_size,
+        test_domain="all",
+    )
     results["waterbirds"] = download_waterbirds(data_dir, unpack=unpack, force=force, mock=mock)
     results["camelyon17"] = download_camelyon17(data_dir, unpack=unpack, force=force, mock=mock)
     results["fed_isic2019"] = download_fed_isic2019(
@@ -863,9 +872,8 @@ def main():
     parser.add_argument(
         "--test-domain",
         type=str,
-        default="cartoon",
-        choices=["art_painting", "cartoon", "photo", "sketch"],
-        help="Held-out domain for PACS (default: cartoon)",
+        default=None,
+        help="Held-out domain of the ArrayRecord bundle (PACS default: cartoon; VLCS default: all)",
     )
     parser.add_argument(
         "--test-center",
@@ -912,10 +920,18 @@ def main():
             mock=args.mock,
             to_arrayrecord=args.to_arrayrecord,
             image_size=args.image_size,
-            test_domain=args.test_domain,
+            test_domain=args.test_domain or "cartoon",
         )
     elif args.dataset == "vlcs":
-        download_vlcs(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
+        download_vlcs(
+            target_data_dir,
+            unpack=unpack,
+            force=args.force,
+            mock=args.mock,
+            to_arrayrecord=args.to_arrayrecord,
+            image_size=224 if args.image_size == 64 else args.image_size,
+            test_domain=args.test_domain or "all",
+        )
     elif args.dataset == "waterbirds":
         download_waterbirds(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
     elif args.dataset == "camelyon17":

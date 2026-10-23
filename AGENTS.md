@@ -22,7 +22,7 @@ The original PyTorch implementation suffered from severe I/O and orchestration b
    - **Physically Contiguous ArrayRecord Format**: High-volume datasets are stored in Google `ArrayRecord` files accompanied by CSR partition offsets ([`PrecomputedCSRPartitioner`](file:///home/mariogmarq/Documentos/fedig/fedig/data/partitioners.py)). Multiple Grain workers access the exact same memory-mapped index arrays without IPC pickling copies.
    - **Compact `uint8` Ingestion & On-Device Preprocessing**: Images stay raw `uint8` everywhere on the host (dataset loaders, in-memory client sources, ArrayRecord, shared memory) and across PCIe, including fused round blocks and the device-resident eval sets. Never normalize or cast to float on the host. `preprocess_model_input` divides integer inputs by 255 and applies ImageNet normalization inside jit; float inputs are assumed to be already-scaled features (embeddings, synthetic data).
    - **Asynchronous Device Prefetch**: [`H100PrefetchIterator`](fedig/data/loader.py) stacks `rounds_per_step` host rounds into one `(n, C, B, ...)` uint8 block and issues a single `jax.device_put` from a background thread while the accelerator runs the previous block.
-   - **On-Device Augmentation**: [`fedig/data/augment.py`](fedig/data/augment.py) implements training augmentation in pure JAX, applied per round inside the fused `lax.scan` (uint8 still crosses PCIe; augmented floats exist only in HBM). `config.augmentation="auto"` selects `domainbed` for PACS (RandomResizedCrop(0.7-1) + flip + ColorJitter(0.3x4, random order) + grayscale 0.1) and `flamby_isic` for Fed-ISIC2019 (FLamby albumentations pipeline: scale/rotate/brightness-contrast/flip/shear/RandomCrop(200)/CoarseDropout; eval = CenterCrop(200)). Eval transforms run inside the eval kernel.
+   - **On-Device Augmentation**: [`fedig/data/augment.py`](fedig/data/augment.py) implements training augmentation in pure JAX, applied per round inside the fused `lax.scan` (uint8 still crosses PCIe; augmented floats exist only in HBM). `config.augmentation="auto"` selects `domainbed` for PACS and VLCS (RandomResizedCrop(0.7-1) + flip + ColorJitter(0.3x4, random order) + grayscale 0.1) and `flamby_isic` for Fed-ISIC2019 (FLamby albumentations pipeline: scale/rotate/brightness-contrast/flip/shear/RandomCrop(200)/CoarseDropout; eval = CenterCrop(200)). Eval transforms run inside the eval kernel.
    - **Evaluation**: [`prepare_eval_set`](fedig/training/evaluation.py) uploads each split once (full batches as a reshaped view, only the remainder padded); `evaluate` runs one `lax.map` dispatch per split and one host transfer.
 5. **Device Agnosticism**: All JAX functions and array operations work seamlessly across CPU (local development/tests) and GPU (remote H100 cluster). Never write hardware-specific assumptions into model or method logic.
 
@@ -70,7 +70,10 @@ All datasets support automatic discovery, disk caching, and configurable paths v
   - *Architecture & Loss*: ResNet-18 backbone (default, with optional ImageNet pretraining; EfficientNet-B0 also supported), paired with FLamby's 8-class weighted focal loss ($\gamma=2.0$).
   - *High-Performance ArrayRecord Mode*: `fed_isic2019_center<t>_{train,val,test}.arrayrecord` + `fed_isic2019_center<t>_partition.npz` written by `scripts/convert_fed_isic2019_to_arrayrecord.py --test-center all` (about 3.5 GB per center). The partition metadata records `protocol`, `test_center`, `image_size`, `preprocess`, `val_fraction` and `split_seed`; bundles that do not match are skipped.
   - *Preprocessing*: FLamby short-side resize to 224 (aspect kept; the HF images already are 224x{224,298,337}) then a centred 224x224 crop (`resize_short_side_center_crop`), so eval CenterCrop(200) matches FLamby exactly. Partitions record `preprocess="short_side_center_crop"`; older squashed bundles are skipped.
-- **VLCS**: 4 domains (`Caltech101`, `LabelMe`, `SUN09`, `VOC2007`), 5 classes.
+- **VLCS**: 4 domains (`Caltech101`, `LabelMe`, `SUN09`, `VOC2007`), 5 classes. Downloaded from the DomainBed release on Hugging Face (`PTeterwak/DomainBed_OOP`, `all/VLCS.tar.gz`, 3.8 GB, 10,729 images).
+  - Same DomainBed protocol, 224x224 default, `domainbed` augmentation and loader code as PACS: both are a `DomainBedSpec` in [`fedig/data/domainbed.py`](fedig/data/domainbed.py). Domain names are case-insensitive (`--test-domain voc2007`); the canonical name is stored in the bundle metadata.
+  - *High-Performance ArrayRecord Mode*: `vlcs_<test_lower>_{train,val,test}.arrayrecord` + `vlcs_<test_lower>_partition.npz` written by `scripts/convert_vlcs_to_arrayrecord.py --test-domain all` (or `download_datasets.py --dataset vlcs --to-arrayrecord`).
+  - Leave-one-domain-out pipeline for both: `DATASET=vlcs ./scripts/run_domainbed_loo.sh` (`run_pacs_loo.sh` = `DATASET=pacs`).
 - **Waterbirds**: Binary classification with spurious correlation background and Beta client skew.
 - **IRM Probabilistic Colored MNIST**: Binary digit classification with inverted environment coloring and 0.25 label noise.
 
@@ -81,6 +84,7 @@ All datasets support automatic discovery, disk caching, and configurable paths v
   ```bash
   uv run python scripts/convert_camelyon17_to_arrayrecord.py --data-dir <path_to_camelyon17>
   uv run python scripts/convert_pacs_to_arrayrecord.py --data-dir <path_to_pacs>
+  uv run python scripts/convert_vlcs_to_arrayrecord.py --data-dir <path_to_vlcs>
   uv run python scripts/convert_fed_isic2019_to_arrayrecord.py --data-dir <path_to_fed_isic2019>
   ```
 - **H100 Hardware & Pipeline Profiler**:

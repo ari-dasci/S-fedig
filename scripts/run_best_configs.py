@@ -184,11 +184,11 @@ def main():
 
     for d in datasets:
         n_clients = args.clients
-        if d == "pacs" and n_clients < 3:
+        if d in ("pacs", "vlcs") and n_clients < 3:
             n_clients = 3
         elif d == "fed_isic2019" and n_clients < 5:
             n_clients = 5
-        default_domain = {"fed_isic2019": "5", "pacs": "cartoon"}.get(d)
+        default_domain = {"fed_isic2019": "5", "pacs": "cartoon", "vlcs": "VOC2007"}.get(d)
         test_domains = [t.strip() for t in args.test_domain.split(",")] if args.test_domain else [default_domain]
         model = args.model
         if d in ("fed_isic2019", "pacs", "vlcs") and model == "simple_cnn":
@@ -197,11 +197,11 @@ def main():
         batch_size = args.batch_size
         if d == "fed_isic2019" and batch_size == 64:
             batch_size = 16
-        elif d == "pacs" and batch_size == 64:
+        elif d in ("pacs", "vlcs") and batch_size == 64:
             batch_size = 32
 
         eval_batch_size = args.eval_batch_size
-        if d in ("fed_isic2019", "pacs") and eval_batch_size == 256:
+        if d in ("fed_isic2019", "pacs", "vlcs") and eval_batch_size == 256:
             eval_batch_size = 64
 
         for m, test_domain in itertools.product(methods, test_domains):

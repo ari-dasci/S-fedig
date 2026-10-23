@@ -31,7 +31,7 @@ from sweeps.common import (
 )
 
 TWO_STAGE_DATASETS = ("camelyon17", "fed_isic2019")
-TPE_DATASETS = ("fed_isic2019", "pacs")
+TPE_DATASETS = ("fed_isic2019", "pacs", "vlcs")
 
 
 @dataclass(frozen=True)

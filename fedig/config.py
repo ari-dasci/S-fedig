@@ -13,7 +13,7 @@ def get_dataset_metadata(dataset: str) -> tuple[tuple[int, int, int], int]:
     """Return default (image_shape, num_classes) for a dataset."""
     return {
         "pacs": ((224, 224, 3), 7),
-        "vlcs": ((64, 64, 3), 5),
+        "vlcs": ((224, 224, 3), 5),
         "waterbirds": ((64, 64, 3), 2),
         "camelyon17": ((96, 96, 3), 2),
         "fed_isic2019": ((224, 224, 3), 8),
@@ -58,7 +58,7 @@ class ExperimentConfig:
     num_classes: int = 2
     image_shape: tuple[int, int, int] = (28, 28, 3)
     normalize_imagenet: bool = True
-    # On-device training augmentation; "auto" = domainbed for PACS, flamby_isic for Fed-ISIC2019, else none
+    # On-device training augmentation; "auto" = domainbed for PACS/VLCS, flamby_isic for Fed-ISIC2019, else none
     augmentation: Literal["auto", "none", "domainbed", "flamby_isic"] = "auto"
 
     # Federated / Training Loop
@@ -127,10 +127,10 @@ class ExperimentConfig:
         if self.image_shape == (28, 28, 3) and default_shape != (28, 28, 3):
             self.image_shape = default_shape
         if self.num_clients is None:
-            self.num_clients = {"fed_isic2019": 5, "pacs": 3, "camelyon17": 3}.get(self.dataset, 2)
-        if self.dataset == "pacs":
+            self.num_clients = {"fed_isic2019": 5, "pacs": 3, "vlcs": 3, "camelyon17": 3}.get(self.dataset, 2)
+        if self.dataset in ("pacs", "vlcs"):  # DomainBed leave-one-domain-out benchmarks
             if self.test_domain is None:
-                self.test_domain = "cartoon"
+                self.test_domain = {"pacs": "cartoon", "vlcs": "VOC2007"}[self.dataset]
             if self.batch_size == 64:
                 self.batch_size = 32
             if self.eval_batch_size == 256:
@@ -151,7 +151,9 @@ class ExperimentConfig:
         if self.dataset in ("irm_prob_colored_mnist", "prob_colored_mnist", "synthetic"):
             self.normalize_imagenet = False
         if self.augmentation == "auto":
-            self.augmentation = {"pacs": "domainbed", "fed_isic2019": "flamby_isic"}.get(self.dataset, "none")
+            self.augmentation = {"pacs": "domainbed", "vlcs": "domainbed", "fed_isic2019": "flamby_isic"}.get(
+                self.dataset, "none"
+            )
 
         if self.rounds_per_step is None:
             self.rounds_per_step = default_rounds_per_step(self.eval_every, self.total_steps)

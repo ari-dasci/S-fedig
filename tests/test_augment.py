@@ -85,9 +85,17 @@ def test_flamby_rotation_uses_reflected_borders():
 
 def test_config_resolves_augmentation_per_dataset():
     assert ExperimentConfig(dataset="pacs").augmentation == "domainbed"
+    assert ExperimentConfig(dataset="vlcs").augmentation == "domainbed"
     assert ExperimentConfig(dataset="fed_isic2019").augmentation == "flamby_isic"
     assert ExperimentConfig(dataset="camelyon17").augmentation == "none"
     assert ExperimentConfig(dataset="pacs", augmentation="none").augmentation == "none"
+
+
+def test_vlcs_config_defaults():
+    config = ExperimentConfig(dataset="vlcs")
+    assert config.image_shape == (224, 224, 3) and config.num_classes == 5
+    assert config.num_clients == 3 and config.test_domain == "VOC2007"
+    assert config.model == "resnet18" and config.batch_size == 32
 
 
 @pytest.mark.parametrize("dataset", ["pacs", "fed_isic2019"])

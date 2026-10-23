@@ -109,6 +109,8 @@ def get_federated_data(
             batch_size=batch_size,
             num_clients=config.num_clients,
             data_dir=config.data_dir,
+            max_samples_per_domain=config.samples_per_client,
+            max_samples_eval=config.max_samples_eval,
             seed=seed,
             val_fraction=config.val_fraction,
             worker_count=worker_count,

@@ -291,6 +291,61 @@ def test_download_pacs_to_arrayrecord_mock(tmp_path):
     assert b["x"].shape == (3, 2, 32, 32, 3)
 
 
+def test_vlcs_arrayrecord_conversion_and_loading(tmp_path):
+    """convert_vlcs writes a DomainBed bundle that create_vlcs_federated loads; stale bundles are rejected."""
+    from fedig.data.arrayrecord import find_arrayrecord_bundle
+    from fedig.data.domainbed import DOMAINBED_PROTOCOL
+    from fedig.data.vlcs import create_vlcs_federated
+    from scripts.convert_vlcs_to_arrayrecord import convert_vlcs
+    from scripts.download_datasets import create_mock_vlcs
+
+    raw_dir = tmp_path / "vlcs_raw"
+    create_mock_vlcs(str(raw_dir))
+    ar_dir = tmp_path / "vlcs_ar"
+
+    convert_vlcs(data_dir=str(raw_dir), output_dir=str(ar_dir), image_size=32, test_domain="voc2007")
+    for suffix in ("train.arrayrecord", "partition.npz", "val.arrayrecord", "test.arrayrecord"):
+        assert (ar_dir / f"vlcs_voc2007_{suffix}").is_file()
+    meta = np.load(ar_dir / "vlcs_voc2007_partition.npz")
+    assert str(meta["protocol"]) == DOMAINBED_PROTOCOL
+    assert str(meta["test_domain"]) == "VOC2007"
+    assert list(meta["train_domains"]) == ["Caltech101", "LabelMe", "SUN09"]
+
+    loader, val_split, test_split = create_vlcs_federated(
+        test_domain="VOC2007", image_size=32, batch_size=4, data_dir=str(ar_dir), worker_count=0
+    )
+    assert loader.num_clients == 3
+    batch = next(iter(loader))
+    assert batch["x"].shape == (3, 4, 32, 32, 3)
+    assert batch["x"].dtype == np.uint8
+    assert val_split.x.dtype == np.uint8 and test_split.x.dtype == np.uint8
+
+    # The bundle and the in-memory folder loader produce the same DomainBed split.
+    _, folder_val, folder_test = create_vlcs_federated(test_domain="VOC2007", image_size=32, data_dir=str(raw_dir))
+    assert len(test_split.y) == len(folder_test.y) == 15
+    assert len(val_split.y) == len(folder_val.y) > 0
+    np.testing.assert_array_equal(val_split.y, folder_val.y)
+    assert int(meta["offsets"][-1]) + len(val_split.y) == 3 * 15
+
+    stale = dict(meta)
+    stale["image_size"] = 64
+    np.savez(ar_dir / "vlcs_voc2007_partition.npz", **stale)
+    assert find_arrayrecord_bundle([str(ar_dir)], ["vlcs_voc2007"], {"image_size": 32}) is None
+
+
+def test_download_vlcs_to_arrayrecord_mock(tmp_path):
+    """download_vlcs(to_arrayrecord=True) writes one bundle per held-out domain."""
+    from fedig.data.vlcs import VLCS_DOMAINS, create_vlcs_federated
+    from scripts.download_datasets import download_vlcs
+
+    vlcs_dir = download_vlcs(str(tmp_path), mock=True, to_arrayrecord=True, image_size=32)
+    for d in VLCS_DOMAINS:
+        assert os.path.isfile(os.path.join(vlcs_dir, f"vlcs_{d.lower()}_partition.npz"))
+
+    loader, _, _ = create_vlcs_federated(test_domain="SUN09", data_dir=vlcs_dir, image_size=32, batch_size=2)
+    assert next(iter(loader))["x"].shape == (3, 2, 32, 32, 3)
+
+
 def test_fed_isic2019_arrayrecord_conversion_and_loading(tmp_path):
     """Verify that convert_fed_isic2019 creates valid ArrayRecords and create_fed_isic2019_federated loads them."""
     from fedig.data.fed_isic2019 import create_fed_isic2019_federated

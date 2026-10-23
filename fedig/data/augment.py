@@ -4,7 +4,7 @@ Batches cross PCIe as uint8 and are augmented in HBM; train transforms return fl
 (``preprocess_model_input`` then applies ImageNet normalization), eval transforms are deterministic.
 
 Pipelines:
-* ``domainbed`` (PACS), as in DomainBed ``datasets.py``:
+* ``domainbed`` (PACS, VLCS), as in DomainBed ``datasets.py``:
   RandomResizedCrop(224, scale=(0.7, 1)) -> RandomHorizontalFlip -> ColorJitter(0.3, 0.3, 0.3, 0.3)
   -> RandomGrayscale(p=0.1). Eval: identity (images are stored at 224x224).
 * ``flamby_isic`` (Fed-ISIC2019), as in FLamby ``fed_isic2019/dataset.py`` (albumentations):
@@ -146,7 +146,7 @@ def color_jitter(rng: jax.Array, img: jax.Array, brightness=0.3, contrast=0.3, s
     return cheap_pass(_shift_hue(cheap_pass(img, True), fh), False)
 
 
-# ----------------------------------------------------------------------------- DomainBed (PACS)
+# ----------------------------------------------------------------------------- DomainBed (PACS, VLCS)
 
 
 def random_resized_crop_coords(
