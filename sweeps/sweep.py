@@ -8,6 +8,7 @@ import argparse
 import dataclasses
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -20,6 +21,7 @@ from sweeps.common import (
     DEFAULT_STORAGE,
     best_config_path,
     build_study_name,
+    config_variant,
     create_study_with_retry,
     extract_objective_value,
     get_camelyon_pruner,
@@ -124,7 +126,12 @@ def base_config(
 
 def _group_suffix(cfg: ExperimentConfig) -> str:
     suffix = f"-{cfg.skew_mode}" if cfg.skew_mode != "unidirectional" else ""
-    return suffix + (f"-{cfg.test_domain}" if cfg.test_domain else "")
+    variant = config_variant(cfg)
+    return suffix + (f"-{cfg.test_domain}" if cfg.test_domain else "") + (f"-{variant}" if variant else "")
+
+
+def _best_config_path(base: ExperimentConfig) -> Path:
+    return best_config_path(base.dataset, base.test_domain, config_variant(base), base.skew_mode)
 
 
 def make_objective(
@@ -194,6 +201,7 @@ def study_name_of(method: str, base: ExperimentConfig) -> str:
         skew_mode=base.skew_mode,
         batch_size=base.batch_size,
         test_domain=base.test_domain,
+        variant=config_variant(base),
     )
 
 
@@ -207,7 +215,7 @@ def export_best_configs(
     exported = {}
     for method in methods:
         base = base_config(method, dataset, **base_kwargs)
-        path = output_config_file or best_config_path(dataset, base.test_domain)
+        path = output_config_file or _best_config_path(base)
         name = study_name_of(method, base)
         try:
             study = optuna.load_study(study_name=name, storage=storage)
@@ -289,7 +297,7 @@ def run_sweep(
         best = complete_params(method, dict(stage2["best_params"]))
         if method == "vrex":
             best["epochs"] = steps
-        update_best_config_file(output_config_file or best_config_path(dataset, base.test_domain), method, best)
+        update_best_config_file(output_config_file or _best_config_path(base), method, best)
 
     return study
 
@@ -315,6 +323,8 @@ def build_parser(multi: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--data-dir", type=str, default=None)
     parser.add_argument("--skew-mode", type=str, default="unidirectional")
+    parser.add_argument("--input-mode", type=str, default="auto", choices=["auto", "embeddings", "images"])
+    parser.add_argument("--env-partition", type=str, default="official", choices=["official", "beta_skew"])
     parser.add_argument("--storage", type=str, default=DEFAULT_STORAGE)
     parser.add_argument("--metric", type=str, default="val_loss_ema")
     parser.add_argument("--direction", type=str, default=None, choices=["minimize", "maximize"])
@@ -364,6 +374,8 @@ def run_from_args(args: argparse.Namespace, method: str, dataset: str) -> optuna
         rounds_per_step=args.rounds_per_step,
         data_dir=args.data_dir,
         skew_mode=args.skew_mode,
+        input_mode=args.input_mode,
+        env_partition=args.env_partition,
         test_domain=args.test_domain,
         pretrained=args.pretrained,
         norm_type=args.norm_type,

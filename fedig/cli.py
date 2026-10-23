@@ -32,6 +32,8 @@ def build_parser(methods: list[str] | None = None) -> argparse.ArgumentParser:
     p.add_argument("--data-dir", type=str, default=None)
     p.add_argument("--data-workers", type=int, default=0)
     p.add_argument("--skew-mode", type=str, default="unidirectional", choices=_choices("skew_mode"))
+    p.add_argument("--input-mode", type=str, default="auto", choices=_choices("input_mode"), help="CelebA/Spawrious")
+    p.add_argument("--env-partition", type=str, default="official", choices=_choices("env_partition"))
     p.add_argument("--precision", type=str, default="bfloat16", choices=_choices("precision"))
     p.add_argument("--pretrained", action="store_true", help="Use ImageNet pretrained weights")
     p.add_argument("--norm-type", type=str, default="batch_norm", choices=_choices("norm_type"))
@@ -82,6 +84,8 @@ def config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         data_dir=args.data_dir,
         data_workers=args.data_workers,
         skew_mode=args.skew_mode,
+        input_mode=args.input_mode,
+        env_partition=args.env_partition,
         precision=args.precision,
         pretrained=args.pretrained,
         norm_type=args.norm_type,

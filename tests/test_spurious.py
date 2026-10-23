@@ -1,0 +1,166 @@
+"""CelebA and Spawrious: Beta-skew partition, upstream Spawrious selection, bundles, embeddings and training."""
+
+import os
+
+import numpy as np
+import pytest
+
+from fedig.data.partitioners import beta_skew_partition
+from fedig.data.spawrious import (
+    SPAWRIOUS_CLASSES,
+    SPAWRIOUS_LOCATIONS,
+    build_spawrious,
+    spawrious_client_indices,
+)
+from fedig.data.waterbirds import partition_waterbirds_indices
+
+
+@pytest.mark.parametrize("skew_mode", ["unidirectional", "bidirectional", "extreme"])
+def test_beta_skew_partition_matches_waterbirds(skew_mode):
+    groups = np.random.default_rng(1).choice(4, size=3000, p=[0.7, 0.05, 0.05, 0.2])
+    for seed in (0, 42):
+        expected = partition_waterbirds_indices(groups, 15, seed=seed, skew_mode=skew_mode)
+        assert beta_skew_partition(groups, 4, (0, 3), 15, seed=seed, skew_mode=skew_mode) == expected
+    flat = np.concatenate([np.asarray(c, int) for c in expected])
+    assert np.array_equal(np.sort(flat), np.arange(len(groups)))
+
+
+def _mock_meta(n: int = 40):
+    """Per-record metadata of a full grid: n images per (folder, location, class)."""
+    rows = [
+        (c, loc, f, r)
+        for f in (0, 1)
+        for loc in range(len(SPAWRIOUS_LOCATIONS))
+        for c in range(len(SPAWRIOUS_CLASSES))
+        for r in range(n)
+    ]
+    return tuple(np.array(col, np.int32) for col in zip(*rows, strict=True))
+
+
+def test_spawrious_o2o_selection_follows_upstream():
+    cls, loc, folder, rank = _mock_meta()
+    total = 20  # upstream counts: int(0.97 T) = 19 from the spurious location, T - 19 = 1 from the filler (env 0)
+    split = build_spawrious(cls, loc, folder, rank, "o2o_hard", total=total)
+    n_env = len(SPAWRIOUS_CLASSES) * total
+    n_val = round(0.2 * n_env)
+    assert len(split.train) == 2 * (n_env - n_val) and len(split.val) == 2 * n_val
+    assert len(split.test) == len(SPAWRIOUS_CLASSES) * 2 * 40  # both folders of the test location, no limit
+    all_idx = np.concatenate([split.train, split.val, split.test])
+    assert len(np.unique(all_idx)) == len(all_idx)
+
+    # o2o_hard: bulldog trains on jungle (folder = env), filler beach, tests on mountain.
+    bulldog, jungle, beach = SPAWRIOUS_CLASSES.index("bulldog"), SPAWRIOUS_LOCATIONS.index("jungle"), 5
+    env0 = np.concatenate([split.train[split.train_env == 0], split.val[folder[split.val] == 0]])
+    b0 = env0[cls[env0] == bulldog]
+    assert (np.sum(loc[b0] == jungle), np.sum(loc[b0] == beach)) == (19, 1)
+    assert set(folder[b0]) == {0}
+    b_test = split.test[cls[split.test] == bulldog]
+    assert set(loc[b_test]) == {SPAWRIOUS_LOCATIONS.index("mountain")} and set(folder[b_test]) == {0, 1}
+    # Only the first `limit` files in sorted order are used.
+    assert rank[b0[loc[b0] == jungle]].max() == 18
+
+
+def test_spawrious_m2m_selection_and_partitions():
+    cls, loc, folder, rank = _mock_meta()
+    split = build_spawrious(cls, loc, folder, rank, "m2m_hard", total=10)
+    assert set(folder[split.train]) == {0} and set(folder[split.test]) == {0}
+    # m2m_hard: bulldog env 0 = dirt, env 1 = jungle; test = snow + beach.
+    bulldog = SPAWRIOUS_CLASSES.index("bulldog")
+    tr = split.train[cls[split.train] == bulldog]
+    env = split.train_env[cls[split.train] == bulldog]
+    assert set(loc[tr[env == 0]]) == {SPAWRIOUS_LOCATIONS.index("dirt")}
+    assert set(loc[tr[env == 1]]) == {SPAWRIOUS_LOCATIONS.index("jungle")}
+    assert set(loc[split.test[cls[split.test] == bulldog]]) == {SPAWRIOUS_LOCATIONS.index(s) for s in ("snow", "beach")}
+
+    official = spawrious_client_indices(split, "official", 4, 8.5, 2.0, 0, "unidirectional")
+    assert len(official) == 4
+    assert [set(split.train_env[c]) for c in official] == [{0}, {0}, {1}, {1}]
+    skewed = spawrious_client_indices(split, "beta_skew", 6, 8.5, 2.0, 0, "extreme")
+    assert len(skewed) == 6 and all(len(c) > 0 for c in skewed)
+    with pytest.raises(ValueError):
+        spawrious_client_indices(split, "official", 3, 8.5, 2.0, 0, "unidirectional")
+
+
+def test_spawrious_bundle_and_embeddings(tmp_path):
+    from fedig.data.spawrious import create_spawrious_federated
+    from scripts.convert_spawrious_to_arrayrecord import convert_spawrious
+    from scripts.download_datasets import create_mock_spawrious
+    from scripts.extract_embeddings import extract_spawrious, make_feature_fn
+
+    root = tmp_path / "spawrious"
+    create_mock_spawrious(str(root), n_per_folder=6)
+    convert_spawrious(data_dir=str(root), image_size=32, workers=2)
+    assert (root / "spawrious_train.arrayrecord").is_file()
+
+    loader, val, test = create_spawrious_federated(
+        "o2o_easy", "official", 2, image_size=32, batch_size=4, data_dir=str(root), input_mode="images", total=5
+    )
+    batch = next(iter(loader))
+    assert batch["x"].shape == (2, 4, 32, 32, 3) and batch["x"].dtype == np.uint8
+    assert val.groups is not None and test.groups is not None and len(test.y) == 4 * 2 * 6
+    assert set(np.unique(test.y)) == set(range(4))
+
+    _, val2, _ = create_spawrious_federated(
+        "o2o_easy", "beta_skew", 4, image_size=32, batch_size=2, data_dir=str(root), input_mode="images", total=5
+    )
+    np.testing.assert_array_equal(val.y, val2.y)  # validation does not depend on the client partition
+    assert len([f for f in os.listdir(root) if f.startswith("spawrious_partition_")]) == 2
+
+    out, arrays = extract_spawrious(str(root), 16, make_feature_fn(pretrained=False))
+    np.savez(out, **arrays)
+    loader, val_e, test_e = create_spawrious_federated(
+        "o2o_easy", "official", 2, image_size=32, batch_size=4, data_dir=str(root), input_mode="embeddings", total=5
+    )
+    assert next(iter(loader))["x"].shape == (2, 4, 2048)
+    np.testing.assert_array_equal(val_e.y, val.y)
+    np.testing.assert_array_equal(test_e.groups, test.groups)
+
+
+def test_celeba_bundle_embeddings_and_training(tmp_path):
+    from fedig.config import ExperimentConfig
+    from fedig.data.celeba import create_celeba_federated
+    from fedig.training.runner import run_training
+    from scripts.convert_celeba_to_arrayrecord import convert_celeba
+    from scripts.download_datasets import create_mock_celeba
+    from scripts.extract_embeddings import extract_celeba, make_feature_fn
+
+    root = tmp_path / "celeba"
+    create_mock_celeba(str(root), n_per_split=40)
+    convert_celeba(data_dir=str(root), image_size=32, workers=2)
+    meta = np.load(root / "celeba_partition.npz")
+    assert np.bincount(meta["train_groups"], minlength=4).tolist() == [10, 10, 10, 10]
+
+    loader, val, test = create_celeba_federated(
+        num_clients=4, image_size=32, batch_size=4, data_dir=str(root), input_mode="images", skew_mode="extreme"
+    )
+    batch = next(iter(loader))
+    assert batch["x"].shape == (4, 4, 32, 32, 3) and batch["x"].dtype == np.uint8
+    np.testing.assert_array_equal(val.groups, meta["val_groups"])
+    np.testing.assert_array_equal(test.y, meta["test_groups"] // 2)  # label = Blond_Hair
+    with pytest.raises(FileNotFoundError):  # a bundle of another resolution is never used
+        create_celeba_federated(image_size=64, data_dir=str(root), input_mode="images")
+
+    out, arrays = extract_celeba(str(root), 16, make_feature_fn(pretrained=False))
+    np.savez(out, **arrays)
+    config = ExperimentConfig(
+        method="fedig", dataset="celeba", data_dir=str(root), num_clients=4, batch_size=4,
+        rounds=2, eval_every=1, rounds_per_step=1, no_log=True,
+    )  # fmt: skip
+    assert config.input_mode == "embeddings"
+    results = run_training(config)
+    assert results["best_round"] >= 1 and 0.0 <= results["test_wga"] <= 1.0
+
+
+def test_new_dataset_config_defaults():
+    from fedig.config import ExperimentConfig
+
+    celeba = ExperimentConfig(dataset="celeba")
+    assert (celeba.num_classes, celeba.num_clients, celeba.input_mode, celeba.augmentation) == (
+        2,
+        15,
+        "embeddings",
+        "none",
+    )
+    spaw = ExperimentConfig(dataset="spawrious")
+    assert (spaw.num_classes, spaw.num_clients, spaw.test_domain, spaw.augmentation) == (4, 2, "o2o_hard", "domainbed")
+    assert ExperimentConfig(dataset="spawrious", env_partition="beta_skew").num_clients == 10

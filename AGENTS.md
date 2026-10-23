@@ -75,6 +75,13 @@ All datasets support automatic discovery, disk caching, and configurable paths v
   - *High-Performance ArrayRecord Mode*: `vlcs_<test_lower>_{train,val,test}.arrayrecord` + `vlcs_<test_lower>_partition.npz` written by `scripts/convert_vlcs_to_arrayrecord.py --test-domain all` (or `download_datasets.py --dataset vlcs --to-arrayrecord`).
   - Leave-one-domain-out pipeline for both: `DATASET=vlcs ./scripts/run_domainbed_loo.sh` (`run_pacs_loo.sh` = `DATASET=pacs`).
 - **Waterbirds**: Binary classification with spurious correlation background and Beta client skew.
+- **Spurious-correlation benchmarks (CelebA, Spawrious)** share [`fedig/data/spurious.py`](fedig/data/spurious.py). Two input modes (`config.input_mode`, `auto` = `embeddings` for these datasets):
+  - *embeddings*: frozen ImageNet ResNet-50 features + MLP head (the Waterbirds protocol), from `scripts/extract_embeddings.py`. It runs in **JAX** (`ResNet50Backbone`, torchvision `IMAGENET1K_V2` weights via `timm/resnet50.tv2_in1k`, parity-tested in `tests/test_resnet50.py`). Never install CUDA torch: it breaks the JAX install; the old torch Waterbirds script is CPU-only.
+  - *images*: one uint8 ArrayRecord bundle written once by the converter. The seed-dependent client partition is computed at load time and cached as `<prefix>_partition_<tag>.npz` (CSR) next to the bundle; never rewrite records per seed.
+  - Clients use `beta_skew_partition` ([`fedig/data/partitioners.py`](fedig/data/partitioners.py)), the group-agnostic version of `partition_waterbirds_indices` (bit-identical for Waterbirds groups).
+  - Study / best-config names add `config_variant` (input mode, Spawrious partition) so embedding and end-to-end runs never share tuned hyperparameters.
+- **CelebA**: `Blond_Hair` vs `Male`, g = 2y + a, aligned groups (non-blond male, blond female); official splits from HF `flwrlabs/celeba` parquet. Group DRO preprocessing (center crop 178, resize). Selection on validation WGA. Default 15 clients. `scripts/convert_celeba_to_arrayrecord.py` writes `celeba_{train,val,test}.arrayrecord` + `celeba_partition.npz` (groups).
+- **Spawrious**: `--test-domain` is the benchmark (`o2o_{easy,medium,hard}`, `m2m_{easy,medium,hard}`; default `o2o_hard`). The authors' full release is packed once (`spawrious_train.arrayrecord` + per-record class/location/folder/rank); `build_spawrious` reproduces upstream `build_combination` (files in sorted order). `env_partition="official"` splits the two environments into `num_clients // 2` clients each (2 = original); `"beta_skew"` pools them and skews (class, source) groups. Validation is a fixed 20% holdout per environment; the metric is test accuracy, plus WGA over class x location.
 - **IRM Probabilistic Colored MNIST**: Binary digit classification with inverted environment coloring and 0.25 label noise.
 
 ### Dataset Utilities & Scripts:
@@ -85,6 +92,9 @@ All datasets support automatic discovery, disk caching, and configurable paths v
   uv run python scripts/convert_camelyon17_to_arrayrecord.py --data-dir <path_to_camelyon17>
   uv run python scripts/convert_pacs_to_arrayrecord.py --data-dir <path_to_pacs>
   uv run python scripts/convert_vlcs_to_arrayrecord.py --data-dir <path_to_vlcs>
+  uv run python scripts/convert_celeba_to_arrayrecord.py --data-dir <path_to_celeba>
+  uv run python scripts/convert_spawrious_to_arrayrecord.py --data-dir <path_to_spawrious>
+  uv run python scripts/extract_embeddings.py --dataset celeba|spawrious|waterbirds   # JAX, GPU
   uv run python scripts/convert_fed_isic2019_to_arrayrecord.py --data-dir <path_to_fed_isic2019>
   ```
 - **H100 Hardware & Pipeline Profiler**:

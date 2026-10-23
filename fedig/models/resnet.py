@@ -1,4 +1,4 @@
-"""ResNet-18 Backbone in Flax NNX (BatchNorm by default, GroupNorm optional)."""
+"""ResNet-18 / ResNet-50 backbones in Flax NNX (BatchNorm by default, GroupNorm optional)."""
 
 import os
 import urllib.request
@@ -11,6 +11,8 @@ from flax import nnx
 from fedig.models.safetensors import read_safetensors
 
 RESNET18_SAFETENSORS_URL = "https://huggingface.co/timm/resnet18.a1_in1k/resolve/main/model.safetensors"
+# timm port of torchvision IMAGENET1K_V2 (``ResNet50_Weights.DEFAULT``), the weights of the Waterbirds embeddings.
+RESNET50_SAFETENSORS_URL = "https://huggingface.co/timm/resnet50.tv2_in1k/resolve/main/model.safetensors"
 
 # Inputs at or above this resolution use the ImageNet 7x7/s2 + maxpool stem; smaller ones keep full resolution.
 LARGE_IMAGE_STEM_THRESHOLD = 128
@@ -153,6 +155,93 @@ class ResNet18Backbone(nnx.Module):
         return jnp.mean(x, axis=(1, 2))
 
 
+class Bottleneck(nnx.Module):
+    """torchvision ResNet v1.5 bottleneck (1x1 -> 3x3 with stride -> 1x1, expansion 4) in Flax NNX."""
+
+    expansion = 4
+
+    def __init__(
+        self,
+        in_features: int,
+        width: int,
+        stride: int = 1,
+        norm_type: str = "batch_norm",
+        *,
+        dtype: jnp.dtype = jnp.float32,
+        param_dtype: jnp.dtype = jnp.float32,
+        rngs: nnx.Rngs,
+    ):
+        out_features = width * self.expansion
+        conv_kw: dict[str, Any] = dict(use_bias=False, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
+        norm_kw: dict[str, Any] = dict(dtype=dtype, param_dtype=param_dtype, rngs=rngs)
+        self.conv1 = nnx.Conv(in_features, width, (1, 1), **conv_kw)
+        self.norm1 = get_norm_layer(width, norm_type, **norm_kw)
+        self.conv2 = nnx.Conv(width, width, (3, 3), strides=(stride, stride), padding=1, **conv_kw)
+        self.norm2 = get_norm_layer(width, norm_type, **norm_kw)
+        self.conv3 = nnx.Conv(width, out_features, (1, 1), **conv_kw)
+        self.norm3 = get_norm_layer(out_features, norm_type, **norm_kw)
+
+        if stride != 1 or in_features != out_features:
+            self.shortcut = nnx.Sequential(
+                nnx.Conv(in_features, out_features, (1, 1), strides=(stride, stride), **conv_kw),
+                get_norm_layer(out_features, norm_type, **norm_kw),
+            )
+        else:
+            self.shortcut = None
+
+    def __call__(self, x: jnp.ndarray) -> jnp.ndarray:
+        residual = self.shortcut(x) if self.shortcut is not None else x
+        out = nnx.relu(self.norm1(self.conv1(x)))
+        out = nnx.relu(self.norm2(self.conv2(out)))
+        out = self.norm3(self.conv3(out))
+        return nnx.relu(out + residual)
+
+
+class ResNet50Backbone(nnx.Module):
+    """ImageNet ResNet-50 feature extractor (7x7/s2 stem + maxpool, [3, 4, 6, 3] bottlenecks).
+
+    Outputs the 2048-dimensional global-average-pooled embedding (torchvision ``fc = Identity``).
+    Input layout: (B, H, W, C). Used to extract frozen embeddings (``scripts/extract_embeddings.py``).
+    """
+
+    def __init__(
+        self,
+        in_channels: int = 3,
+        norm_type: str = "batch_norm",
+        pretrained: bool = False,
+        *,
+        dtype: jnp.dtype = jnp.float32,
+        param_dtype: jnp.dtype = jnp.float32,
+        rngs: nnx.Rngs,
+    ):
+        self.emb_dim = 2048
+        conv_kw: dict[str, Any] = dict(use_bias=False, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
+        self.conv1 = nnx.Conv(in_channels, 64, (7, 7), strides=(2, 2), padding=((3, 3), (3, 3)), **conv_kw)
+        self.norm1 = get_norm_layer(64, norm_type, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
+
+        blk_kw: dict[str, Any] = dict(norm_type=norm_type, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
+
+        def stage(c_in: int, width: int, blocks: int, stride: int) -> nnx.Sequential:
+            layers = [Bottleneck(c_in, width, stride, **blk_kw)]
+            layers += [Bottleneck(width * Bottleneck.expansion, width, 1, **blk_kw) for _ in range(blocks - 1)]
+            return nnx.Sequential(*layers)
+
+        self.layer1 = stage(64, 64, 3, 1)
+        self.layer2 = stage(256, 128, 4, 2)
+        self.layer3 = stage(512, 256, 6, 2)
+        self.layer4 = stage(1024, 512, 3, 2)
+
+        if pretrained:
+            load_pretrained_resnet50_weights(self)
+
+    def __call__(self, x: jnp.ndarray) -> jnp.ndarray:
+        x = nnx.relu(self.norm1(self.conv1(x)))
+        x = nnx.max_pool(x, window_shape=(3, 3), strides=(2, 2), padding=((1, 1), (1, 1)))
+        for layer in (self.layer1, self.layer2, self.layer3, self.layer4):
+            x = layer(x)
+        return jnp.mean(x, axis=(1, 2))
+
+
 def _download_weights(url: str, filename: str, cache_dir: str | None) -> str | None:
     resolved_dir = cache_dir or os.environ.get("FEDIG_MODELS_DIR") or os.path.expanduser("~/.cache/fedig/models")
     os.makedirs(resolved_dir, exist_ok=True)
@@ -172,17 +261,12 @@ def _download_weights(url: str, filename: str, cache_dir: str | None) -> str | N
         return None
 
 
-def load_pretrained_resnet18_weights(backbone: ResNet18Backbone, cache_dir: str | None = None) -> bool:
-    """Load timm/torchvision ImageNet ResNet-18 weights (conv kernels + BN affine and running stats)."""
-    weights_path = _download_weights(RESNET18_SAFETENSORS_URL, "resnet18.safetensors", cache_dir)
-    if weights_path is None:
-        return False
-    try:
-        raw = read_safetensors(weights_path)
-    except Exception as e:
-        print(f"Warning: Failed to read safetensors file ({e}). Initializing from scratch.")
-        return False
+def assign_torchvision_resnet_weights(backbone: nnx.Module, raw: dict[str, np.ndarray]) -> int:
+    """Copy torchvision-named ResNet tensors (conv kernels, BN affine and running stats) into an NNX backbone.
 
+    Works for :class:`ResNet18Backbone` (BasicBlock) and :class:`ResNet50Backbone` (Bottleneck): block convolutions
+    ``conv1..3`` / ``norm1..3`` map to ``layerX.Y.conv1..3`` / ``bn1..3``. Returns the number of tensors assigned.
+    """
     assigned = 0
 
     def set_var(var: nnx.Variable, key: str, transpose: tuple[int, ...] | None = None) -> None:
@@ -214,13 +298,34 @@ def load_pretrained_resnet18_weights(backbone: ResNet18Backbone, cache_dir: str 
     for s_idx, layer in enumerate((backbone.layer1, backbone.layer2, backbone.layer3, backbone.layer4), start=1):
         for b_idx, blk in enumerate(layer.layers):
             p = f"layer{s_idx}.{b_idx}"
-            load_conv(blk.conv1, f"{p}.conv1")
-            load_norm(blk.norm1, f"{p}.bn1")
-            load_conv(blk.conv2, f"{p}.conv2")
-            load_norm(blk.norm2, f"{p}.bn2")
+            for i in (1, 2, 3):
+                if hasattr(blk, f"conv{i}"):
+                    load_conv(getattr(blk, f"conv{i}"), f"{p}.conv{i}")
+                    load_norm(getattr(blk, f"norm{i}"), f"{p}.bn{i}")
             if blk.shortcut is not None:
                 load_conv(blk.shortcut.layers[0], f"{p}.downsample.0")
                 load_norm(blk.shortcut.layers[1], f"{p}.downsample.1")
+    return assigned
 
-    print(f"Loaded {assigned} pretrained ResNet-18 tensors.")
+
+def _load_pretrained(backbone: nnx.Module, url: str, filename: str, name: str, cache_dir: str | None) -> bool:
+    weights_path = _download_weights(url, filename, cache_dir)
+    if weights_path is None:
+        return False
+    try:
+        raw = read_safetensors(weights_path)
+    except Exception as e:
+        print(f"Warning: Failed to read safetensors file ({e}). Initializing from scratch.")
+        return False
+    print(f"Loaded {assign_torchvision_resnet_weights(backbone, raw)} pretrained {name} tensors.")
     return True
+
+
+def load_pretrained_resnet18_weights(backbone: ResNet18Backbone, cache_dir: str | None = None) -> bool:
+    """Load timm/torchvision ImageNet ResNet-18 weights (conv kernels + BN affine and running stats)."""
+    return _load_pretrained(backbone, RESNET18_SAFETENSORS_URL, "resnet18.safetensors", "ResNet-18", cache_dir)
+
+
+def load_pretrained_resnet50_weights(backbone: ResNet50Backbone, cache_dir: str | None = None) -> bool:
+    """Load torchvision IMAGENET1K_V2 ResNet-50 weights (via ``timm/resnet50.tv2_in1k``)."""
+    return _load_pretrained(backbone, RESNET50_SAFETENSORS_URL, "resnet50_tv2.safetensors", "ResNet-50", cache_dir)

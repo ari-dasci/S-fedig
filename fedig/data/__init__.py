@@ -31,6 +31,7 @@ from fedig.data.camelyon17 import (
     create_camelyon17_federated,
     resolve_camelyon17_dir,
 )
+from fedig.data.celeba import create_celeba_federated, resolve_celeba_dir
 from fedig.data.colored_mnist import (
     create_irm_prob_colored_mnist,
     create_prob_colored_mnist,
@@ -40,6 +41,7 @@ from fedig.data.fed_isic2019 import create_fed_isic2019_federated, resolve_fed_i
 from fedig.data.fl_datasource import FLRoundDataSource, encode_image_record, make_image_decoder
 from fedig.data.loader import H100PrefetchIterator, build_fl_dataloader, get_default_accelerator_device
 from fedig.data.pacs import create_pacs_federated, resolve_pacs_dir
+from fedig.data.spawrious import create_spawrious_federated, resolve_spawrious_dir
 from fedig.data.vlcs import create_vlcs_federated, resolve_vlcs_dir
 from fedig.data.waterbirds import create_waterbirds_federated, resolve_waterbirds_dir
 
@@ -132,6 +134,40 @@ def get_federated_data(
             num_threads=num_threads,
             prefetch_buffer_size=prefetch_buffer_size,
         )
+    elif dataset == "celeba":
+        return create_celeba_federated(
+            num_clients=config.num_clients,
+            image_size=config.image_shape[0],
+            batch_size=batch_size,
+            alpha=config.beta_alpha,
+            beta=config.beta_beta,
+            skew_mode=config.skew_mode,
+            data_dir=config.data_dir,
+            input_mode=config.input_mode,
+            max_samples_eval=config.max_samples_eval,
+            seed=seed,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
+        )
+    elif dataset == "spawrious":
+        return create_spawrious_federated(
+            benchmark=config.test_domain or "o2o_hard",
+            env_partition=config.env_partition,
+            num_clients=config.num_clients,
+            image_size=config.image_shape[0],
+            batch_size=batch_size,
+            alpha=config.beta_alpha,
+            beta=config.beta_beta,
+            skew_mode=config.skew_mode,
+            data_dir=config.data_dir,
+            input_mode=config.input_mode,
+            max_samples_eval=config.max_samples_eval,
+            seed=seed,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
+        )
     elif dataset == "camelyon17":
         test_center = int(config.test_domain) if config.test_domain is not None else 2
         img_size = config.image_shape[0]
@@ -218,10 +254,12 @@ __all__ = [
     "VectorizedClientDataLoader",
     "build_fl_dataloader",
     "create_camelyon17_federated",
+    "create_celeba_federated",
     "create_fed_isic2019_federated",
     "create_irm_prob_colored_mnist",
     "create_pacs_federated",
     "create_prob_colored_mnist",
+    "create_spawrious_federated",
     "create_vlcs_federated",
     "create_waterbirds_federated",
     "encode_image_record",
@@ -233,9 +271,11 @@ __all__ = [
     "load_arrayrecord_split",
     "make_image_decoder",
     "resolve_camelyon17_dir",
+    "resolve_celeba_dir",
     "resolve_fed_isic2019_dir",
     "resolve_mnist_dir",
     "resolve_pacs_dir",
+    "resolve_spawrious_dir",
     "resolve_vlcs_dir",
     "resolve_waterbirds_dir",
 ]

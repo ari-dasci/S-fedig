@@ -50,6 +50,12 @@ VLCS_URLS = [
     "https://huggingface.co/datasets/PTeterwak/DomainBed_OOP/resolve/main/all/VLCS.tar.gz",
 ]
 
+CELEBA_HF_REPO = "flwrlabs/celeba"
+CELEBA_SHARDS = {"train": 19, "valid": 3, "test": 3}  # img_align+identity+attr parquet shards per split
+
+# Authors' release (spawrious/torch.py); every benchmark is a subset of the entire dataset.
+SPAWRIOUS_URL = "https://www.dropbox.com/s/hofkueo8qvaqlp3/spawrious224__entire_dataset.tar.gz?dl=1"
+
 USER_AGENT = "Mozilla/5.0 (compatible; fedig-dataset-downloader/1.0)"
 
 
@@ -108,6 +114,29 @@ def _download_file(url: str, dest_path: str, timeout: int = 60, retries: int = 3
                     pass
 
     return False
+
+
+def _hf_download(repo_id: str, local_dir: str, filename: str | None = None, allow_patterns: str | None = None) -> bool:
+    """Fetch from a Hugging Face dataset repo with ``huggingface_hub`` (parallel, Xet; ``HF_TOKEN`` from the env).
+
+    ``filename`` downloads one file to ``local_dir/<filename>``; otherwise ``allow_patterns`` selects files of a
+    snapshot. Returns False (callers fall back to plain HTTP) when the library is missing or the download fails.
+    """
+    try:
+        from huggingface_hub import hf_hub_download, snapshot_download
+    except ImportError:
+        return False
+    try:
+        if filename is not None:
+            hf_hub_download(repo_id, filename, repo_type="dataset", local_dir=local_dir)
+        else:
+            snapshot_download(
+                repo_id, repo_type="dataset", local_dir=local_dir, allow_patterns=allow_patterns, max_workers=16
+            )
+        return True
+    except Exception as e:
+        print(f"  Warning: huggingface_hub download of {repo_id} failed ({e}); falling back to HTTP.")
+        return False
 
 
 def _write_idx_ubyte_gz(path: str, data: np.ndarray, is_images: bool):
@@ -185,6 +214,53 @@ def create_mock_vlcs(target_dir: str):
                 img = Image.fromarray(img_arr)
                 img.save(os.path.join(cdir, f"sample_{idx}.jpg"), "JPEG")
     print("Mock VLCS created successfully.")
+
+
+def create_mock_celeba(target_dir: str, n_per_split: int = 40):
+    """Write tiny CelebA parquet shards (flwrlabs/celeba schema subset) covering all four Blond_Hair x Male groups."""
+    import io
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    print(f"Generating mock CelebA dataset in {target_dir}...")
+    shard_dir = os.path.join(target_dir, "img_align+identity+attr")
+    os.makedirs(shard_dir, exist_ok=True)
+    rng = np.random.default_rng(42)
+    for split in ("train", "valid", "test"):
+        images = []
+        for i in range(n_per_split):
+            buf = io.BytesIO()
+            Image.fromarray(rng.integers(0, 255, size=(218, 178, 3), dtype=np.uint8)).save(buf, "JPEG")
+            images.append({"bytes": buf.getvalue(), "path": f"{split}_{i:06d}.jpg"})
+        g = np.arange(n_per_split) % 4
+        table = pa.table(
+            {
+                "image": images,
+                "celeb_id": list(range(n_per_split)),
+                "Blond_Hair": (g // 2).astype(bool).tolist(),
+                "Male": (g % 2).astype(bool).tolist(),
+            }
+        )
+        pq.write_table(table, os.path.join(shard_dir, f"{split}-00000-of-00001.parquet"))
+    print("Mock CelebA created successfully.")
+
+
+def create_mock_spawrious(target_dir: str, n_per_folder: int = 6):
+    """Write a tiny spawrious224/{0,1}/<location>/<class>/*.png tree."""
+    from fedig.data.spawrious import SPAWRIOUS_CLASSES, SPAWRIOUS_LOCATIONS
+
+    print(f"Generating mock Spawrious dataset in {target_dir}...")
+    rng = np.random.default_rng(42)
+    for folder in ("0", "1"):
+        for location in SPAWRIOUS_LOCATIONS:
+            for cls in SPAWRIOUS_CLASSES:
+                d = os.path.join(target_dir, "spawrious224", folder, location, cls)
+                os.makedirs(d, exist_ok=True)
+                for i in range(n_per_folder):
+                    img = rng.integers(0, 255, size=(24, 24, 3), dtype=np.uint8)
+                    Image.fromarray(img).save(os.path.join(d, f"{i:05d}.png"))
+    print("Mock Spawrious created successfully.")
 
 
 def create_mock_waterbirds(target_dir: str):
@@ -390,16 +466,23 @@ def download_mnist(data_dir: str, unpack: bool = True, force: bool = False, mock
     return target_dir
 
 
-def _predownload_resnet18(mock: bool) -> None:
-    """Fetch the ResNet-18 ImageNet weights while internet is available (compute nodes may be offline)."""
+def _predownload_resnet18(mock: bool, resnet50: bool = False) -> None:
+    """Fetch ImageNet ResNet weights while internet is available (compute nodes may be offline).
+
+    ResNet-18 is the fine-tuned backbone; ResNet-50 (``resnet50=True``) is the frozen embedding extractor.
+    """
+    from fedig.models.resnet import RESNET18_SAFETENSORS_URL, RESNET50_SAFETENSORS_URL
+
     weights_dir = os.environ.get("FEDIG_MODELS_DIR") or os.path.expanduser("~/.cache/fedig/models")
     os.makedirs(weights_dir, exist_ok=True)
-    weights_path = os.path.join(weights_dir, "resnet18.safetensors")
-    if not os.path.isfile(weights_path) and not mock:
-        from fedig.models.resnet import RESNET18_SAFETENSORS_URL
-
-        print(f"Pre-downloading ResNet-18 ImageNet pretrained weights into {weights_path}...")
-        _download_file(RESNET18_SAFETENSORS_URL, weights_path)
+    wanted = [("resnet18.safetensors", RESNET18_SAFETENSORS_URL)]
+    if resnet50:
+        wanted.append(("resnet50_tv2.safetensors", RESNET50_SAFETENSORS_URL))
+    for filename, url in wanted:
+        weights_path = os.path.join(weights_dir, filename)
+        if not os.path.isfile(weights_path) and not mock:
+            print(f"Pre-downloading ImageNet pretrained weights into {weights_path}...")
+            _download_file(url, weights_path)
 
 
 def download_pacs(
@@ -568,7 +651,11 @@ def download_vlcs(
         print(f"VLCS dataset already exists in {target_dir}. Skipping download.")
     else:
         archive_path = os.path.join(target_dir, "VLCS.tar.gz")
-        if not any(_download_file(url, archive_path) for url in VLCS_URLS):
+        hf_archive = os.path.join(target_dir, "all", "VLCS.tar.gz")
+        if _hf_download("PTeterwak/DomainBed_OOP", target_dir, filename="all/VLCS.tar.gz"):
+            os.replace(hf_archive, archive_path)
+            shutil.rmtree(os.path.dirname(hf_archive), ignore_errors=True)
+        elif not any(_download_file(url, archive_path) for url in VLCS_URLS):
             raise RuntimeError(f"Failed to download VLCS from {VLCS_URLS}.")
         if not unpack:
             return target_dir
@@ -777,6 +864,74 @@ def download_fed_isic2019(
     return target_dir
 
 
+def download_celeba(
+    data_dir: str,
+    force: bool = False,
+    mock: bool = False,
+    to_arrayrecord: bool = False,
+    image_size: int = 224,
+) -> str:
+    """Download the flwrlabs/celeba parquet shards (11.7 GB) into data_dir/celeba (and optionally pack them)."""
+    target_dir = os.path.join(data_dir, "celeba")
+    shard_dir = os.path.join(target_dir, "img_align+identity+attr")
+    os.makedirs(shard_dir, exist_ok=True)
+    if mock:
+        create_mock_celeba(target_dir)
+    elif not _hf_download(CELEBA_HF_REPO, target_dir, allow_patterns="img_align+identity+attr/*.parquet"):
+        for split, n in CELEBA_SHARDS.items():
+            for i in range(n):
+                name = f"{split}-{i:05d}-of-{n:05d}.parquet"
+                dest = os.path.join(shard_dir, name)
+                if os.path.isfile(dest) and not force:
+                    continue
+                url = (
+                    f"https://huggingface.co/datasets/{CELEBA_HF_REPO}/resolve/main/img_align%2Bidentity%2Battr/{name}"
+                )
+                if not _download_file(url, dest):
+                    raise RuntimeError(f"Failed to download CelebA shard {url}")
+    if to_arrayrecord:
+        from scripts.convert_celeba_to_arrayrecord import convert_celeba
+
+        convert_celeba(data_dir=target_dir, output_dir=target_dir, image_size=image_size)
+    _predownload_resnet18(mock, resnet50=True)
+    print(f"CelebA ready at: {target_dir}")
+    return target_dir
+
+
+def download_spawrious(
+    data_dir: str,
+    force: bool = False,
+    mock: bool = False,
+    to_arrayrecord: bool = False,
+    image_size: int = 224,
+) -> str:
+    """Download the full Spawrious release (15.8 GB) into data_dir/spawrious (and optionally pack it)."""
+    target_dir = os.path.join(data_dir, "spawrious")
+    os.makedirs(target_dir, exist_ok=True)
+    has_images = os.path.isdir(os.path.join(target_dir, "spawrious224", "1"))
+    if mock:
+        create_mock_spawrious(target_dir)
+    elif has_images and not force:
+        print(f"Spawrious images already exist in {target_dir}. Skipping download.")
+    else:
+        archive = os.path.join(target_dir, "spawrious224__entire_dataset.tar.gz")
+        if not _download_file(SPAWRIOUS_URL, archive, timeout=300):
+            raise RuntimeError(f"Failed to download Spawrious from {SPAWRIOUS_URL}")
+        print(f"Extracting {archive} into {target_dir}...")
+        with tarfile.open(archive, "r:*") as tar:
+            tar.extractall(path=target_dir, filter="data")
+        os.remove(archive)
+        if not os.path.isdir(os.path.join(target_dir, "spawrious224")):
+            raise RuntimeError(f"Unexpected Spawrious archive layout in {target_dir} (no spawrious224/ folder).")
+    if to_arrayrecord:
+        from scripts.convert_spawrious_to_arrayrecord import convert_spawrious
+
+        convert_spawrious(data_dir=target_dir, output_dir=target_dir, image_size=image_size)
+    _predownload_resnet18(mock, resnet50=True)
+    print(f"Spawrious ready at: {target_dir}")
+    return target_dir
+
+
 def download_all(
     data_dir: str,
     unpack: bool = True,
@@ -840,7 +995,7 @@ def main():
         "--dataset",
         type=str,
         default="all",
-        choices=["all", "mnist", "pacs", "vlcs", "waterbirds", "camelyon17", "fed_isic2019"],
+        choices=["all", "mnist", "pacs", "vlcs", "waterbirds", "camelyon17", "fed_isic2019", "celeba", "spawrious"],
         help="Dataset to download, or 'all' for all benchmarks",
     )
     parser.add_argument(
@@ -936,6 +1091,15 @@ def main():
         download_waterbirds(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
     elif args.dataset == "camelyon17":
         download_camelyon17(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
+    elif args.dataset in ("celeba", "spawrious"):
+        fn = download_celeba if args.dataset == "celeba" else download_spawrious
+        fn(
+            target_data_dir,
+            force=args.force,
+            mock=args.mock,
+            to_arrayrecord=args.to_arrayrecord,
+            image_size=224 if args.image_size == 64 else args.image_size,
+        )
     elif args.dataset == "fed_isic2019":
         download_fed_isic2019(
             target_data_dir,

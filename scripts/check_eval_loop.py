@@ -26,7 +26,10 @@ from fedig.training.evaluation import _as_tuple, _eval_kernel, prepare_eval_set
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--dataset", default="vlcs", choices=["pacs", "vlcs", "fed_isic2019", "camelyon17"])
+    parser.add_argument(
+        "--dataset", default="vlcs", choices=["pacs", "vlcs", "fed_isic2019", "camelyon17", "celeba", "spawrious"]
+    )
+    parser.add_argument("--input-mode", default="images", choices=["images", "embeddings"], help="CelebA/Spawrious")
     parser.add_argument("--test-domain", default=None)
     parser.add_argument("--data-dir", default=None)
     parser.add_argument("--batches", type=int, default=4, help="Eval batches to compare (>= 2 to hit the bug).")
@@ -38,6 +41,7 @@ def main() -> None:
         method="fedavg",
         dataset=args.dataset,
         test_domain=args.test_domain,
+        input_mode=args.input_mode,
         data_dir=args.data_dir,
         pretrained=True,
         precision=args.precision,
@@ -52,10 +56,11 @@ def main() -> None:
 
     train_loader, val, _ = get_federated_data(cfg)
     model = build_model(cfg, val.x, jax.random.PRNGKey(0))
-    method = build_method(cfg, model, train_loader.num_clients, True)
+    image_input = val.x.ndim == 4
+    method = build_method(cfg, model, train_loader.num_clients, image_input)
     state = method.init_state()
-    mean, std = normalization_stats(cfg, True)
-    aug = augmentation_of(cfg, True)
+    mean, std = normalization_stats(cfg, image_input)
+    aug = augmentation_of(cfg, image_input)
     kernel = _eval_kernel(
         method.eval_graphdef,
         cfg.num_classes,

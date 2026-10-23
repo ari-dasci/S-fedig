@@ -17,6 +17,8 @@ def get_dataset_metadata(dataset: str) -> tuple[tuple[int, int, int], int]:
         "waterbirds": ((64, 64, 3), 2),
         "camelyon17": ((96, 96, 3), 2),
         "fed_isic2019": ((224, 224, 3), 8),
+        "celeba": ((224, 224, 3), 2),
+        "spawrious": ((224, 224, 3), 4),
     }.get(dataset, ((28, 28, 3), 2))
 
 
@@ -48,9 +50,18 @@ class ExperimentConfig:
         "waterbirds",
         "camelyon17",
         "fed_isic2019",
+        "celeba",
+        "spawrious",
         "synthetic",
     ] = "irm_prob_colored_mnist"
-    test_domain: str | None = None  # e.g. "cartoon" for PACS, "VOC2007" for VLCS, "2" for Camelyon17, "5" for ISIC
+    # Held-out domain, e.g. "cartoon" for PACS, "VOC2007" for VLCS, "2" for Camelyon17, "5" for ISIC; for Spawrious
+    # the benchmark ("o2o_hard", "m2m_easy", ...), which defines the test environment.
+    test_domain: str | None = None
+    # CelebA / Spawrious inputs: frozen ResNet-50 "embeddings" (MLP head) or uint8 "images" (end-to-end);
+    # "auto" resolves to "embeddings" for those datasets.
+    input_mode: Literal["auto", "embeddings", "images"] = "auto"
+    # Spawrious clients: the two official environments split evenly, or Beta-skewed correlation strength per client
+    env_partition: Literal["official", "beta_skew"] = "official"
     loss_type: Literal["cross_entropy", "focal"] = "cross_entropy"
     num_clients: int | None = None
     batch_size: int = 64
@@ -58,7 +69,8 @@ class ExperimentConfig:
     num_classes: int = 2
     image_shape: tuple[int, int, int] = (28, 28, 3)
     normalize_imagenet: bool = True
-    # On-device training augmentation; "auto" = domainbed for PACS/VLCS, flamby_isic for Fed-ISIC2019, else none
+    # On-device training augmentation (images only; never applied to embeddings); "auto" = domainbed for
+    # PACS/VLCS/Spawrious, flamby_isic for Fed-ISIC2019, else none (CelebA follows Group DRO: no augmentation)
     augmentation: Literal["auto", "none", "domainbed", "flamby_isic"] = "auto"
 
     # Federated / Training Loop
@@ -127,7 +139,9 @@ class ExperimentConfig:
         if self.image_shape == (28, 28, 3) and default_shape != (28, 28, 3):
             self.image_shape = default_shape
         if self.num_clients is None:
-            self.num_clients = {"fed_isic2019": 5, "pacs": 3, "vlcs": 3, "camelyon17": 3}.get(self.dataset, 2)
+            defaults = {"fed_isic2019": 5, "pacs": 3, "vlcs": 3, "camelyon17": 3, "celeba": 15}
+            defaults["spawrious"] = 2 if self.env_partition == "official" else 10
+            self.num_clients = defaults.get(self.dataset, 2)
         if self.dataset in ("pacs", "vlcs"):  # DomainBed leave-one-domain-out benchmarks
             if self.test_domain is None:
                 self.test_domain = {"pacs": "cartoon", "vlcs": "VOC2007"}[self.dataset]
@@ -135,7 +149,12 @@ class ExperimentConfig:
                 self.batch_size = 32
             if self.eval_batch_size == 256:
                 self.eval_batch_size = 64
-        if self.dataset in ("pacs", "vlcs", "fed_isic2019") and self.model == "simple_cnn":
+        if self.dataset in ("celeba", "spawrious"):
+            if self.input_mode == "auto":
+                self.input_mode = "embeddings"
+            if self.dataset == "spawrious" and self.test_domain is None:
+                self.test_domain = "o2o_hard"
+        if self.dataset in ("pacs", "vlcs", "fed_isic2019", "celeba", "spawrious") and self.model == "simple_cnn":
             self.model = "resnet18"
         if self.dataset == "fed_isic2019":
             if self.test_domain is None:
@@ -151,9 +170,12 @@ class ExperimentConfig:
         if self.dataset in ("irm_prob_colored_mnist", "prob_colored_mnist", "synthetic"):
             self.normalize_imagenet = False
         if self.augmentation == "auto":
-            self.augmentation = {"pacs": "domainbed", "vlcs": "domainbed", "fed_isic2019": "flamby_isic"}.get(
-                self.dataset, "none"
-            )
+            self.augmentation = {
+                "pacs": "domainbed",
+                "vlcs": "domainbed",
+                "spawrious": "domainbed",
+                "fed_isic2019": "flamby_isic",
+            }.get(self.dataset, "none")
 
         if self.rounds_per_step is None:
             self.rounds_per_step = default_rounds_per_step(self.eval_every, self.total_steps)

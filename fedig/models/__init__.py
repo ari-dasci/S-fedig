@@ -8,7 +8,12 @@ from flax import nnx
 from fedig.models.efficientnet import EfficientNetB0Backbone, load_pretrained_efficientnet_weights
 from fedig.models.fedsr_model import FedSRModel
 from fedig.models.mlp import MLPBackbone
-from fedig.models.resnet import ResNet18Backbone, load_pretrained_resnet18_weights
+from fedig.models.resnet import (
+    ResNet18Backbone,
+    ResNet50Backbone,
+    load_pretrained_resnet18_weights,
+    load_pretrained_resnet50_weights,
+)
 from fedig.models.simple_cnn import SimpleCNNBackbone, StandardClassifier
 
 
@@ -63,9 +68,11 @@ __all__ = [
     "FedSRModel",
     "MLPBackbone",
     "ResNet18Backbone",
+    "ResNet50Backbone",
     "SimpleCNNBackbone",
     "StandardClassifier",
     "create_model",
     "load_pretrained_efficientnet_weights",
     "load_pretrained_resnet18_weights",
+    "load_pretrained_resnet50_weights",
 ]

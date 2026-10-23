@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fedig.config import ExperimentConfig
 from fedig.logging import WandbLogger
 from fedig.training.runner import run_training
-from sweeps.common import best_config_path
+from sweeps.common import best_config_path, config_variant
 
 # Default tuned hyperparameters matching the paper findings
 DEFAULT_BEST_CONFIGS = {
@@ -57,7 +57,13 @@ def _tuned_params(
     There is deliberately no dataset-level fallback: hyperparameters are tuned per held-out domain, so a
     config tuned for another test domain is never used silently.
     """
-    candidates = [Path(args.config_file)] if args.config_file else [best_config_path(dataset, test_domain)]
+    if args.config_file:
+        candidates = [Path(args.config_file)]
+    else:
+        probe = ExperimentConfig(
+            dataset=dataset, test_domain=test_domain, input_mode=args.input_mode, env_partition=args.env_partition
+        )
+        candidates = [best_config_path(dataset, test_domain, config_variant(probe), args.skew_mode)]
     for path in candidates:
         if path.is_file():
             configs = json.loads(path.read_text())
@@ -106,7 +112,9 @@ def main():
         default="0,1,2,3,4",
         help="Comma-separated list of integer seeds",
     )
-    parser.add_argument("--clients", type=int, default=3, help="Number of clients")
+    parser.add_argument(
+        "--clients", type=int, default=None, help="Number of clients (default: 3; per dataset for CelebA/Spawrious)"
+    )
     parser.add_argument("--rounds", type=int, default=200, help="Communication rounds / epochs")
     parser.add_argument("--batch-size", type=int, default=64, help="Batch size")
     parser.add_argument("--eval-batch-size", type=int, default=256, help="Evaluation minibatch size")
@@ -146,8 +154,10 @@ def main():
         type=str,
         default="unidirectional",
         choices=["unidirectional", "bidirectional", "extreme"],
-        help="Client correlation skew mode for Waterbirds (unidirectional, bidirectional, extreme)",
+        help="Client correlation skew mode for Waterbirds / CelebA / Spawrious beta_skew",
     )
+    parser.add_argument("--input-mode", type=str, default="auto", choices=["auto", "embeddings", "images"])
+    parser.add_argument("--env-partition", type=str, default="official", choices=["official", "beta_skew"])
     parser.add_argument(
         "--test-domain",
         type=str,
@@ -183,8 +193,10 @@ def main():
     summary_records = []
 
     for d in datasets:
-        n_clients = args.clients
-        if d in ("pacs", "vlcs") and n_clients < 3:
+        n_clients = args.clients if args.clients is not None else (None if d in ("celeba", "spawrious") else 3)
+        if n_clients is None:
+            pass
+        elif d in ("pacs", "vlcs") and n_clients < 3:
             n_clients = 3
         elif d == "fed_isic2019" and n_clients < 5:
             n_clients = 5
@@ -206,6 +218,10 @@ def main():
 
         for m, test_domain in itertools.product(methods, test_domains):
             m_params = _tuned_params(args, best_configs, m, d, test_domain)
+            probe = ExperimentConfig(
+                dataset=d, test_domain=test_domain, input_mode=args.input_mode, env_partition=args.env_partition
+            )
+            variant = f"_{config_variant(probe)}" if config_variant(probe) else ""
             print(f"\n>>> Running evaluation: method={m}, dataset={d}, test={test_domain} across seeds {seeds}...")
             print(f"  {m} hyperparameters: {m_params}")
 
@@ -233,9 +249,11 @@ def main():
                     "seed": s,
                     "data_dir": args.data_dir,
                     "skew_mode": args.skew_mode,
+                    "input_mode": args.input_mode,
+                    "env_partition": args.env_partition,
                     "no_log": args.no_log,
                     "wandb_project": args.wandb_project,
-                    "wandb_group": f"{m}_{d}_{test_domain}_{args.model}",
+                    "wandb_group": f"{m}_{d}_{test_domain}_{args.model}{variant}",
                     "wandb_name": f"{m}_{d}_{test_domain}_seed_{s}",
                     "wandb_tags": ["best_config", m, d, f"test_{test_domain}", f"seed_{s}"],
                 }

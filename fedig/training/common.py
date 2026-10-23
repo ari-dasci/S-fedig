@@ -18,7 +18,7 @@ from fedig.methods.fedsr import FedSR
 from fedig.methods.vrex import CentralizedVReX
 from fedig.models import create_model
 
-IMAGENET_NORMALIZED_DATASETS = ("pacs", "vlcs", "fed_isic2019", "camelyon17", "waterbirds")
+IMAGENET_NORMALIZED_DATASETS = ("pacs", "vlcs", "fed_isic2019", "camelyon17", "waterbirds", "celeba", "spawrious")
 IMAGENET_NORMALIZED_MODELS = ("resnet18", "efficientnet_b0")
 
 

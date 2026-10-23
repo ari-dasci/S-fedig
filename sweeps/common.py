@@ -60,6 +60,20 @@ def configure_logging() -> None:
     )
 
 
+def config_variant(cfg: Any) -> str:
+    """Name suffix for settings that make a different experiment beyond dataset / test domain / skew mode.
+
+    CelebA and Spawrious: the input mode (frozen embeddings vs end-to-end images) and, for Spawrious, a non-official
+    client partition. Empty for every other dataset, so existing study and config names are unchanged.
+    """
+    if cfg.dataset not in ("celeba", "spawrious"):
+        return ""
+    parts = [cfg.input_mode]
+    if cfg.dataset == "spawrious" and cfg.env_partition != "official":
+        parts.append(cfg.env_partition)
+    return "-".join(parts)
+
+
 def build_study_name(
     method_name: str,
     dataset: str,
@@ -68,11 +82,14 @@ def build_study_name(
     skew_mode: str = "unidirectional",
     batch_size: int = 64,
     test_domain: str | None = None,
+    variant: str = "",
 ) -> str:
     """Standardized Optuna study naming convention."""
     base = f"{method_name}-sweep-{dataset}"
     if test_domain:
         base = f"{base}-domain-{test_domain}"
+    if variant:
+        base = f"{base}-{variant}"
     if skew_mode and skew_mode != "unidirectional":
         base = f"{base}-{skew_mode}"
     base = f"{base}-c{clients}-r{rounds}"
@@ -370,9 +387,17 @@ def run_stage2_verification(
     }
 
 
-def best_config_path(dataset: str, test_domain: str | None = None) -> Path:
-    """``configs/best_<dataset>[_<test_domain>].json`` in the repository (hyperparameters tuned per held-out domain)."""
+def best_config_path(
+    dataset: str, test_domain: str | None = None, variant: str = "", skew_mode: str = "unidirectional"
+) -> Path:
+    """``configs/best_<dataset>[_<test_domain>].json`` in the repository (hyperparameters tuned per held-out domain).
+
+    A ``variant`` (:func:`config_variant`) adds ``_<variant>[_<skew_mode>]``, so e.g. CelebA embeddings and
+    end-to-end runs, or different skew modes, never share tuned hyperparameters.
+    """
     suffix = f"_{test_domain}" if test_domain else ""
+    if variant:
+        suffix += f"_{variant}" + (f"_{skew_mode}" if skew_mode != "unidirectional" else "")
     return Path(__file__).resolve().parent.parent / "configs" / f"best_{dataset}{suffix}.json"
 
 

@@ -30,6 +30,8 @@ def main() -> None:
             eval_every=args.eval_every,
             rounds_per_step=args.rounds_per_step,
             skew_mode=args.skew_mode,
+            input_mode=args.input_mode,
+            env_partition=args.env_partition,
             test_domain=args.test_domain,
         )
 

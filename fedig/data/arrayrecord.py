@@ -75,12 +75,19 @@ def load_arrayrecord_split(
     image_shape: tuple[int, int, int],
     max_samples: int | None = None,
     num_threads: int = 16,
+    groups: np.ndarray | None = None,
+    indices: np.ndarray | None = None,
 ) -> DatasetSplit:
-    """Read an evaluation split fully into host memory as uint8 using parallel threaded reads."""
+    """Read an evaluation split fully into host memory as uint8 using parallel threaded reads.
+
+    ``indices`` selects (sorted) records of the file instead of all of them; ``groups`` (one id per selected record,
+    e.g. from the bundle metadata) is attached for worst-group accuracy.
+    """
     if path is None:
         return DatasetSplit(x=np.empty((0, *image_shape), np.uint8), y=np.empty((0,), np.int32))
     src = grain.ArrayRecordDataSource(path)
-    n = len(src) if max_samples is None else min(len(src), max_samples)
+    record_ids = np.arange(len(src)) if indices is None else np.asarray(indices, np.int64)
+    n = len(record_ids) if max_samples is None else min(len(record_ids), max_samples)
     imgs = np.empty((n, *image_shape), dtype=np.uint8)
     lbls = np.empty(n, dtype=np.int32)
     decode = make_image_decoder(image_shape)
@@ -88,12 +95,25 @@ def load_arrayrecord_split(
     def read_range(start: int) -> None:
         stop = min(start + 512, n)
         for i in range(start, stop):
-            d = decode(src[i])
+            d = decode(src[int(record_ids[i])])
             imgs[i], lbls[i] = d["x"], d["y"]
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(num_threads, os.cpu_count() or 4)) as ex:
         list(ex.map(read_range, range(0, n, 512)))
-    return DatasetSplit(x=imgs, y=lbls)
+    return DatasetSplit(x=imgs, y=lbls, groups=None if groups is None else np.asarray(groups[:n], np.int32))
+
+
+def write_csr_partition(path: str, client_indices: Sequence[Sequence[int]]) -> str:
+    """Write client index lists as a CSR partition file readable by :class:`PrecomputedCSRPartitioner`.
+
+    Written atomically (temporary file + rename) so concurrent runs sharing a cache never read a partial file.
+    """
+    sizes = [len(c) for c in client_indices]
+    indices = np.concatenate([np.asarray(c, np.int64) for c in client_indices]) if sum(sizes) else np.zeros(0, np.int64)
+    tmp = f"{path.removesuffix('.npz')}.tmp{os.getpid()}.npz"
+    np.savez(tmp, indices=indices, offsets=np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64))
+    os.replace(tmp, path)
+    return path
 
 
 class RoundLoader:
@@ -116,8 +136,9 @@ def build_arrayrecord_train_loader(
     worker_count: int,
     num_threads: int,
     prefetch_buffer_size: int,
+    partition_path: str | None = None,
 ) -> RoundLoader:
-    partitioner = PrecomputedCSRPartitioner(bundle.partition)
+    partitioner = PrecomputedCSRPartitioner(partition_path or bundle.partition)
     clients = min(num_clients or partitioner.num_clients, partitioner.num_clients)
     source = FLRoundDataSource(
         array_record_paths=bundle.train,
@@ -145,11 +166,26 @@ def load_arrayrecord_federated(
     num_threads: int,
     prefetch_buffer_size: int,
     max_samples_eval: int | None = None,
+    partition_path: str | None = None,
+    val_groups: np.ndarray | None = None,
+    test_groups: np.ndarray | None = None,
 ) -> tuple[RoundLoader, DatasetSplit, DatasetSplit]:
-    """(train loader, val split, test split) for an ArrayRecord bundle."""
+    """(train loader, val split, test split) for an ArrayRecord bundle.
+
+    ``partition_path`` overrides the bundle's client partition (e.g. a seed-dependent skewed split cached with
+    :func:`write_csr_partition`); ``val_groups`` / ``test_groups`` attach group ids to the evaluation splits.
+    """
     loader = build_arrayrecord_train_loader(
-        bundle, image_shape, batch_size, num_clients, seed, worker_count, num_threads, prefetch_buffer_size
+        bundle,
+        image_shape,
+        batch_size,
+        num_clients,
+        seed,
+        worker_count,
+        num_threads,
+        prefetch_buffer_size,
+        partition_path=partition_path,
     )
-    val = load_arrayrecord_split(bundle.val, image_shape, max_samples_eval)
-    test = load_arrayrecord_split(bundle.test, image_shape, max_samples_eval)
+    val = load_arrayrecord_split(bundle.val, image_shape, max_samples_eval, groups=val_groups)
+    test = load_arrayrecord_split(bundle.test, image_shape, max_samples_eval, groups=test_groups)
     return loader, val, test
