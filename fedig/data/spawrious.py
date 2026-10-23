@@ -185,6 +185,13 @@ def spawrious_client_indices(
     raise ValueError(f"env_partition must be one of {ENV_PARTITIONS}, got {env_partition!r}")
 
 
+def spawrious_test_holdout(test: np.ndarray, fraction: float, split_seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """(holdout, remaining test) record indices: a fixed random ``fraction`` of the test environment."""
+    perm = np.random.default_rng([split_seed, 1729]).permutation(len(test))
+    n = int(round(fraction * len(test)))
+    return np.sort(test[perm[:n]]), np.sort(test[perm[n:]])
+
+
 def _has_spawrious(path: str) -> bool:
     return any(
         os.path.exists(os.path.join(path, f)) for f in ("spawrious_partition.npz", SPAWRIOUS_EMBEDDINGS, "spawrious224")
@@ -213,8 +220,16 @@ def create_spawrious_federated(
     num_threads: int = 0,
     prefetch_buffer_size: int = 2,
     total: int = SPAWRIOUS_TOTAL,
+    val_source: str = "train_domain",
+    test_holdout_fraction: float = 0.05,
+    split_seed: int = DOMAINBED_SPLIT_SEED,
 ) -> tuple[Any, DatasetSplit, DatasetSplit]:
     """Federated Spawrious ``benchmark`` with official or Beta-skew clients (see the module docstring).
+
+    ``val_source="test_holdout"`` validates on a fixed random ``test_holdout_fraction`` of the test environment (the
+    same for every seed, fixed by ``split_seed``) and removes it from the reported test set. That validation split
+    carries no group ids, so model selection uses its accuracy (Spawrious' metric). The protocol peeks at the test
+    distribution and must be disclosed.
 
     Returns:
         (train_loader, val_split, test_split)
@@ -244,7 +259,14 @@ def create_spawrious_federated(
     groups = (cls * len(SPAWRIOUS_LOCATIONS) + loc).astype(np.int32)
     positions = spawrious_client_indices(split, env_partition, num_clients, alpha, beta, seed, skew_mode)
     client_records = [split.train[p].tolist() for p in positions]
-    val_idx, test_idx = split.val[:max_samples_eval], split.test[:max_samples_eval]
+    val_idx, test_idx, val_groups = split.val, split.test, groups[split.val]
+    if val_source == "test_holdout":
+        val_idx, test_idx = spawrious_test_holdout(split.test, test_holdout_fraction, split_seed)
+        val_groups = None
+    elif val_source != "train_domain":
+        raise ValueError(f"val_source must be 'train_domain' or 'test_holdout', got {val_source!r}")
+    val_idx, test_idx = val_idx[:max_samples_eval], test_idx[:max_samples_eval]
+    val_groups = None if val_groups is None else val_groups[: len(val_idx)]
 
     if mode == "images":
         tag = f"{benchmark}_{env_partition}_{skew_mode}_a{alpha:g}_b{beta:g}_k{num_clients}_s{seed}_t{total}"
@@ -255,7 +277,7 @@ def create_spawrious_federated(
         loader = build_arrayrecord_train_loader(
             bundle, shape, batch_size, num_clients, seed, worker_count, num_threads, prefetch_buffer_size, cache
         )
-        val = load_arrayrecord_split(bundle.train, shape, groups=groups[val_idx], indices=val_idx)
+        val = load_arrayrecord_split(bundle.train, shape, groups=val_groups, indices=val_idx)
         test = load_arrayrecord_split(bundle.train, shape, groups=groups[test_idx], indices=test_idx)
         return loader, val, test
 
@@ -263,7 +285,7 @@ def create_spawrious_federated(
     loader = clients_from_indices(
         x, y, client_records, batch_size, seed, worker_count, num_threads, prefetch_buffer_size
     )
-    val = DatasetSplit(x=x[val_idx], y=y[val_idx], groups=groups[val_idx])
+    val = DatasetSplit(x=x[val_idx], y=y[val_idx], groups=val_groups)
     test = DatasetSplit(x=x[test_idx], y=y[test_idx], groups=groups[test_idx])
     return loader, val, test
 
@@ -282,4 +304,5 @@ __all__ = [
     "resolve_spawrious_dir",
     "spawrious_client_indices",
     "spawrious_selections",
+    "spawrious_test_holdout",
 ]

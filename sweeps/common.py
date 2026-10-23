@@ -63,14 +63,19 @@ def configure_logging() -> None:
 def config_variant(cfg: Any) -> str:
     """Name suffix for settings that make a different experiment beyond dataset / test domain / skew mode.
 
-    CelebA and Spawrious: the input mode (frozen embeddings vs end-to-end images), for Spawrious a non-official
-    client partition, and the selection start (``sel50``). Empty for every other dataset, so existing study and config names are unchanged.
+    CelebA and Spawrious: the input mode (frozen embeddings, or end-to-end images with the model name), for Spawrious
+    a non-official client partition and the test-holdout validation, a loss-based selection metric (``val_loss``) and
+    the selection start (``sel50``). Optuna study names do not otherwise contain the selection metric. Empty for every other dataset, so existing study and config names are unchanged.
     """
     if cfg.dataset not in ("celeba", "spawrious"):
         return ""
-    parts = [cfg.input_mode]
+    parts = [cfg.input_mode if cfg.input_mode == "embeddings" else f"{cfg.input_mode}_{cfg.model}"]
     if cfg.dataset == "spawrious" and cfg.env_partition != "official":
         parts.append(cfg.env_partition)
+    if cfg.val_source == "test_holdout":
+        parts.append(f"testhold{round(100 * cfg.test_holdout_fraction)}")
+    if cfg.model_selection_metric not in ("val_acc", "val_wga"):  # accuracy / WGA runs predate this suffix
+        parts.append(cfg.model_selection_metric)
     if cfg.selection_start_fraction:
         parts.append(f"sel{round(100 * cfg.selection_start_fraction)}")
     return "-".join(parts)

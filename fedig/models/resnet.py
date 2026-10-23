@@ -201,7 +201,8 @@ class ResNet50Backbone(nnx.Module):
     """ImageNet ResNet-50 feature extractor (7x7/s2 stem + maxpool, [3, 4, 6, 3] bottlenecks).
 
     Outputs the 2048-dimensional global-average-pooled embedding (torchvision ``fc = Identity``).
-    Input layout: (B, H, W, C). Used to extract frozen embeddings (``scripts/extract_embeddings.py``).
+    Input layout: (B, H, W, C). Used to extract frozen embeddings (``scripts/extract_embeddings.py``) and, as
+    ``model="resnet50"`` with a linear head, for end-to-end fine-tuning.
     """
 
     def __init__(
@@ -209,12 +210,14 @@ class ResNet50Backbone(nnx.Module):
         in_channels: int = 3,
         norm_type: str = "batch_norm",
         pretrained: bool = False,
+        remat: bool = False,
         *,
         dtype: jnp.dtype = jnp.float32,
         param_dtype: jnp.dtype = jnp.float32,
         rngs: nnx.Rngs,
     ):
         self.emb_dim = 2048
+        self.remat = remat
         conv_kw: dict[str, Any] = dict(use_bias=False, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
         self.conv1 = nnx.Conv(in_channels, 64, (7, 7), strides=(2, 2), padding=((3, 3), (3, 3)), **conv_kw)
         self.norm1 = get_norm_layer(64, norm_type, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
@@ -237,8 +240,13 @@ class ResNet50Backbone(nnx.Module):
     def __call__(self, x: jnp.ndarray) -> jnp.ndarray:
         x = nnx.relu(self.norm1(self.conv1(x)))
         x = nnx.max_pool(x, window_shape=(3, 3), strides=(2, 2), padding=((1, 1), (1, 1)))
+
+        def run_stage(layer: nnx.Module, inp: jnp.ndarray) -> jnp.ndarray:
+            return layer(inp)
+
+        stage_fn = nnx.remat(run_stage) if self.remat else run_stage
         for layer in (self.layer1, self.layer2, self.layer3, self.layer4):
-            x = layer(x)
+            x = stage_fn(layer, x)
         return jnp.mean(x, axis=(1, 2))
 
 

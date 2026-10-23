@@ -154,6 +154,8 @@ def get_federated_data(
         return create_spawrious_federated(
             benchmark=config.test_domain or "o2o_hard",
             env_partition=config.env_partition,
+            val_source=config.val_source,
+            test_holdout_fraction=config.test_holdout_fraction,
             num_clients=config.num_clients,
             image_size=config.image_shape[0],
             batch_size=batch_size,

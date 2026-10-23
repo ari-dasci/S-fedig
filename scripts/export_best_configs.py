@@ -32,6 +32,8 @@ def main() -> None:
             skew_mode=args.skew_mode,
             input_mode=args.input_mode,
             env_partition=args.env_partition,
+            val_source=args.val_source,
+            test_holdout_fraction=args.test_holdout_fraction,
             test_domain=args.test_domain,
         )
 

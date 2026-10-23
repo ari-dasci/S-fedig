@@ -49,6 +49,27 @@ DEFAULT_BEST_CONFIGS = {
 }
 
 
+def _model_of(args: argparse.Namespace, dataset: str) -> str:
+    """--model, else ResNet-50 for CelebA / Spawrious and ResNet-18 otherwise."""
+    return args.model or ("resnet50" if dataset in ("celeba", "spawrious") else "resnet18")
+
+
+def _variant_probe(args: argparse.Namespace, dataset: str, test_domain: str | None) -> ExperimentConfig:
+    """Config carrying the settings that name the tuned-config file (see ``sweeps.common.config_variant``)."""
+    kwargs: dict[str, Any] = dict(
+        dataset=dataset,
+        test_domain=test_domain,
+        model=_model_of(args, dataset),
+        input_mode=args.input_mode,
+        env_partition=args.env_partition,
+        val_source=args.val_source,
+        test_holdout_fraction=args.test_holdout_fraction,
+    )
+    if args.metric is not None:
+        kwargs["model_selection_metric"] = args.metric
+    return ExperimentConfig(**kwargs)
+
+
 def _tuned_params(
     args: argparse.Namespace, defaults: dict[str, Any], method: str, dataset: str, test_domain: str | None
 ) -> dict[str, Any]:
@@ -60,9 +81,7 @@ def _tuned_params(
     if args.config_file:
         candidates = [Path(args.config_file)]
     else:
-        probe = ExperimentConfig(
-            dataset=dataset, test_domain=test_domain, input_mode=args.input_mode, env_partition=args.env_partition
-        )
+        probe = _variant_probe(args, dataset, test_domain)
         candidates = [best_config_path(dataset, test_domain, config_variant(probe), args.skew_mode)]
     for path in candidates:
         if path.is_file():
@@ -102,8 +121,8 @@ def main():
     parser.add_argument(
         "--model",
         type=str,
-        default="resnet18",
-        choices=["simple_cnn", "resnet18", "efficientnet_b0", "efficientnet"],
+        default=None,
+        choices=["simple_cnn", "resnet18", "resnet50", "efficientnet_b0", "efficientnet"],
         help="Backbone architecture",
     )
     parser.add_argument(
@@ -158,6 +177,9 @@ def main():
     )
     parser.add_argument("--input-mode", type=str, default="auto", choices=["auto", "embeddings", "images"])
     parser.add_argument("--env-partition", type=str, default="official", choices=["official", "beta_skew"])
+    parser.add_argument("--val-source", type=str, default="train_domain", choices=["train_domain", "test_holdout"])
+    parser.add_argument("--test-holdout-fraction", type=float, default=0.05)
+    parser.add_argument("--remat", action="store_true", help="Rematerialize ResNet stages to save memory")
     parser.add_argument(
         "--test-domain",
         type=str,
@@ -186,7 +208,7 @@ def main():
     print(f" Methods:   {methods}")
     print(f" Datasets:  {datasets}")
     print(f" Seeds:     {seeds}")
-    print(f" Model:     {args.model} | Rounds: {args.rounds}")
+    print(f" Model:     {args.model or 'per dataset'} | Rounds: {args.rounds}")
     print(f" Precision: {args.precision} | Batch: {args.batch_size} (Eval: {args.eval_batch_size})")
     print("============================================================")
 
@@ -202,7 +224,7 @@ def main():
             n_clients = 5
         default_domain = {"fed_isic2019": "5", "pacs": "cartoon", "vlcs": "VOC2007"}.get(d)
         test_domains = [t.strip() for t in args.test_domain.split(",")] if args.test_domain else [default_domain]
-        model = args.model
+        model = _model_of(args, d)
         if d in ("fed_isic2019", "pacs", "vlcs") and model == "simple_cnn":
             model = "resnet18"
 
@@ -218,9 +240,7 @@ def main():
 
         for m, test_domain in itertools.product(methods, test_domains):
             m_params = _tuned_params(args, best_configs, m, d, test_domain)
-            probe = ExperimentConfig(
-                dataset=d, test_domain=test_domain, input_mode=args.input_mode, env_partition=args.env_partition
-            )
+            probe = _variant_probe(args, d, test_domain)
             variant = f"_{config_variant(probe)}" if config_variant(probe) else ""
             print(f"\n>>> Running evaluation: method={m}, dataset={d}, test={test_domain} across seeds {seeds}...")
             print(f"  {m} hyperparameters: {m_params}")
@@ -251,9 +271,12 @@ def main():
                     "skew_mode": args.skew_mode,
                     "input_mode": args.input_mode,
                     "env_partition": args.env_partition,
+                    "val_source": args.val_source,
+                    "test_holdout_fraction": args.test_holdout_fraction,
+                    "remat": args.remat,
                     "no_log": args.no_log,
                     "wandb_project": args.wandb_project,
-                    "wandb_group": f"{m}_{d}_{test_domain}_{args.model}{variant}",
+                    "wandb_group": f"{m}_{d}_{test_domain}_{model}{variant}",
                     "wandb_name": f"{m}_{d}_{test_domain}_seed_{s}",
                     "wandb_tags": ["best_config", m, d, f"test_{test_domain}", f"seed_{s}"],
                 }

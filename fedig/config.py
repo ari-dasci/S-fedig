@@ -34,7 +34,7 @@ class ExperimentConfig:
 
     # Method & Model
     method: Literal["fedig", "fedavg", "fedsr", "fediir", "vrex"] = "fedig"
-    model: Literal["simple_cnn", "resnet18", "efficientnet_b0", "mlp"] = "simple_cnn"
+    model: Literal["simple_cnn", "resnet18", "resnet50", "efficientnet_b0", "mlp"] = "simple_cnn"
     precision: Literal["float32", "bfloat16"] = "bfloat16"
     pretrained: bool = False
     norm_type: Literal["batch_norm", "group_norm"] = "batch_norm"  # ResNet-18 normalization layers
@@ -62,6 +62,10 @@ class ExperimentConfig:
     input_mode: Literal["auto", "embeddings", "images"] = "auto"
     # Spawrious clients: the two official environments split evenly, or Beta-skewed correlation strength per client
     env_partition: Literal["official", "beta_skew"] = "official"
+    # Spawrious validation: an in-distribution holdout of the training environments, or a fixed, disclosed
+    # ``test_holdout_fraction`` of the test environment (removed from the reported test set; selected on accuracy)
+    val_source: Literal["train_domain", "test_holdout"] = "train_domain"
+    test_holdout_fraction: float = 0.05
     loss_type: Literal["cross_entropy", "focal"] = "cross_entropy"
     num_clients: int | None = None
     batch_size: int = 64
@@ -167,7 +171,18 @@ class ExperimentConfig:
                 self.input_mode = "embeddings"
             if self.dataset == "spawrious" and self.test_domain is None:
                 self.test_domain = "o2o_hard"
-        if self.dataset in ("pacs", "vlcs", "fed_isic2019", "celeba", "spawrious") and self.model == "simple_cnn":
+        if self.val_source == "test_holdout" and self.dataset != "spawrious":
+            raise ValueError(f"val_source='test_holdout' is only defined for spawrious, not {self.dataset}")
+        if self.dataset in ("celeba", "spawrious"):
+            if self.model == "simple_cnn":
+                self.model = "resnet50"  # images mode: fine-tuned ResNet-50 + linear head (embeddings use an MLP)
+            if self.input_mode == "images":
+                # About 128 images per round (Group DRO's batch size), split across clients
+                if self.batch_size == 64:
+                    self.batch_size = max(1, 128 // (self.num_clients or 1))
+                if self.eval_batch_size == 256:
+                    self.eval_batch_size = 128
+        if self.dataset in ("pacs", "vlcs", "fed_isic2019") and self.model == "simple_cnn":
             self.model = "resnet18"
         if self.dataset == "fed_isic2019":
             if self.test_domain is None:

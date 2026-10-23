@@ -44,3 +44,17 @@ def test_resnet50_matches_torchvision():
     got = np.asarray(model(jnp.asarray(x)))
     # Random weights give features up to ~500, so float32 accumulation over 50 layers needs a scale-relative atol.
     np.testing.assert_allclose(got, expected, rtol=1e-4, atol=1e-5 * float(np.abs(expected).max()))
+
+
+def test_resnet50_classifier_and_remat():
+    from fedig.models import create_model
+
+    x = jnp.asarray(np.random.default_rng(0).integers(0, 255, (2, 32, 32, 3)), jnp.float32) / 255.0
+    outs = []
+    for remat in (False, True):
+        model = create_model("resnet50", num_classes=4, remat=remat, rngs=nnx.Rngs(0))
+        assert isinstance(model.classifier, nnx.Linear)  # linear head, no MLP
+        model.eval()
+        outs.append(np.asarray(model(x)))
+    assert outs[0].shape == (2, 4)
+    np.testing.assert_allclose(outs[0], outs[1], rtol=1e-5, atol=1e-5)

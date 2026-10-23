@@ -189,3 +189,44 @@ def test_celeba_groups_as_clients(tmp_path):
     y = next(iter(loader))["y"]
     assert all(len(set(row.tolist())) == 1 for row in y)
     assert sorted(y[:, 0].tolist()) == [0, 0, 1, 1]
+
+
+def test_spawrious_test_holdout(tmp_path):
+    from fedig.data.spawrious import create_spawrious_federated
+    from scripts.convert_spawrious_to_arrayrecord import convert_spawrious
+    from scripts.download_datasets import create_mock_spawrious
+
+    root = tmp_path / "spawrious"
+    create_mock_spawrious(str(root), n_per_folder=10)
+    convert_spawrious(data_dir=str(root), image_size=32, workers=2)
+    kw = dict(image_size=32, batch_size=2, data_dir=str(root), input_mode="images", total=5)
+    _, val_td, test_full = create_spawrious_federated("o2o_easy", "official", 2, **kw)
+    _, val_th, test_th = create_spawrious_federated("o2o_easy", "official", 2, val_source="test_holdout", **kw)
+    _, val_th2, _ = create_spawrious_federated("o2o_easy", "official", 2, val_source="test_holdout", seed=7, **kw)
+
+    n_test = len(test_full.y)
+    assert len(val_th.y) == round(0.05 * n_test) and len(val_th.y) + len(test_th.y) == n_test
+    assert val_th.groups is None and test_th.groups is not None  # holdout selection uses accuracy
+    np.testing.assert_array_equal(val_th.x, val_th2.x)  # fixed across training seeds
+    held = {v.tobytes() for v in val_th.x}
+    assert not any(t.tobytes() in held for t in test_th.x)  # disjoint from the reported test set
+    assert val_td.groups is not None and len(val_td.y) != len(val_th.y)
+
+
+def test_images_mode_defaults_and_names():
+    from fedig.config import ExperimentConfig
+    from sweeps.common import config_variant
+
+    celeba = ExperimentConfig(dataset="celeba", input_mode="images")
+    assert (celeba.model, celeba.batch_size, celeba.eval_batch_size) == ("resnet50", 8, 128)  # 15 clients x 8
+    spaw = ExperimentConfig(dataset="spawrious", input_mode="images", val_source="test_holdout")
+    assert (spaw.model, spaw.batch_size) == ("resnet50", 64)  # 2 clients x 64
+    assert ExperimentConfig(dataset="celeba").batch_size == 64  # embeddings mode unchanged
+    with pytest.raises(ValueError):
+        ExperimentConfig(dataset="celeba", val_source="test_holdout")
+
+    assert config_variant(celeba) == "images_resnet50-sel50"
+    assert config_variant(spaw) == "images_resnet50-testhold5-sel50"
+    loss = ExperimentConfig(dataset="celeba", input_mode="images", model_selection_metric="val_loss")
+    assert config_variant(loss) == "images_resnet50-val_loss-sel50"
+    assert config_variant(ExperimentConfig(dataset="celeba")) == "embeddings-sel50"  # existing studies keep names

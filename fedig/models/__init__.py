@@ -34,7 +34,8 @@ def create_model(
 ) -> StandardClassifier | FedSRModel:
     """Instantiate a complete classification model (Standard or FedSR).
 
-    ``norm_type`` and ``remat`` apply to ResNet-18; EfficientNet-B0 keeps GroupNorm.
+    ``norm_type`` and ``remat`` apply to ResNet-18 / ResNet-50 (always the ImageNet 7x7 stem); EfficientNet-B0
+    keeps GroupNorm.
     For ``mlp``, ``in_channels`` is the input feature dimensionality.
     """
     dt: dict[str, Any] = dict(dtype=dtype, param_dtype=param_dtype, rngs=rngs)
@@ -49,13 +50,17 @@ def create_model(
             remat=remat,
             **dt,
         )
+    elif model_name == "resnet50":
+        backbone = ResNet50Backbone(
+            in_channels=in_channels, norm_type=norm_type, pretrained=pretrained, remat=remat, **dt
+        )
     elif model_name in ("efficientnet_b0", "efficientnet"):
         backbone = EfficientNetB0Backbone(in_channels=in_channels, pretrained=pretrained, **dt)
     elif model_name == "mlp":
         backbone = MLPBackbone(in_features=in_channels, hidden_dim=512, **dt)
     else:
         raise ValueError(
-            f"Unknown model architecture: '{model_name}'. Choose 'simple_cnn', 'resnet18', 'efficientnet_b0', or 'mlp'."
+            f"Unknown model architecture: '{model_name}'. Choose 'simple_cnn', 'resnet18', 'resnet50', 'efficientnet_b0', or 'mlp'."
         )
 
     if is_fedsr:

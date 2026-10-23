@@ -329,6 +329,9 @@ def build_parser(multi: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--skew-mode", type=str, default="unidirectional")
     parser.add_argument("--input-mode", type=str, default="auto", choices=["auto", "embeddings", "images"])
     parser.add_argument("--env-partition", type=str, default="official", choices=["official", "beta_skew"])
+    parser.add_argument("--val-source", type=str, default="train_domain", choices=["train_domain", "test_holdout"])
+    parser.add_argument("--test-holdout-fraction", type=float, default=0.05)
+    parser.add_argument("--remat", action="store_true", help="Rematerialize ResNet stages to save memory")
     parser.add_argument("--storage", type=str, default=DEFAULT_STORAGE)
     parser.add_argument("--metric", type=str, default="val_loss_ema")
     parser.add_argument("--direction", type=str, default=None, choices=["minimize", "maximize"])
@@ -386,6 +389,9 @@ def run_from_args(args: argparse.Namespace, method: str, dataset: str) -> optuna
         skew_mode=args.skew_mode,
         input_mode=args.input_mode,
         env_partition=args.env_partition,
+        val_source=args.val_source,
+        test_holdout_fraction=args.test_holdout_fraction,
+        remat=args.remat,
         test_domain=args.test_domain,
         pretrained=args.pretrained,
         norm_type=args.norm_type,
