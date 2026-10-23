@@ -329,3 +329,36 @@ def test_two_stage_sweep_execution(tmp_path):
     stage2_study = optuna.load_study(study_name=f"{study.study_name}-stage2", storage=f"sqlite:///{db_file}")
     assert len(stage2_study.trials) > 0
     assert stage2_study.trials[0].user_attrs.get("stage") == 2
+
+
+def test_single_stage_sweep_respects_pruner(tmp_path, monkeypatch):
+    """--pruner nop disables Hyperband for single-stage sweeps; the default keeps Hyperband."""
+    import optuna
+
+    import sweeps.sweep as sweep_mod
+
+    seen = []
+    real = sweep_mod.create_study_with_retry
+
+    def spy(**kwargs):
+        seen.append(type(kwargs["pruner"]))
+        return real(**kwargs)
+
+    monkeypatch.setattr(sweep_mod, "create_study_with_retry", spy)
+    for i, pruner in enumerate((None, "nop")):
+        sweep_mod.run_sweep(
+            method="fedavg", dataset="synthetic", model="simple_cnn", clients=2, rounds=1, eval_every=1, n_trials=1,
+            storage=f"sqlite:///{tmp_path}/p{i}.db", no_log=True, metric="val_acc", pruner=pruner,
+        )  # fmt: skip
+    assert seen == [optuna.pruners.HyperbandPruner, optuna.pruners.NopPruner]
+
+
+def test_config_variant_names_selection_start():
+    from fedig.config import ExperimentConfig
+    from sweeps.common import config_variant
+
+    assert config_variant(ExperimentConfig(dataset="celeba")) == "embeddings-sel50"
+    assert (
+        config_variant(ExperimentConfig(dataset="spawrious", env_partition="beta_skew")) == "embeddings-beta_skew-sel50"
+    )
+    assert config_variant(ExperimentConfig(dataset="waterbirds")) == ""

@@ -70,7 +70,9 @@ class EvalTracker:
         )
         self.final.update(val_metrics)
 
-        is_better = self._is_better(val, ema)
+        # Early checkpoints are never selected (see ExperimentConfig.selection_start_fraction).
+        eligible = step >= (self.config.selection_start_fraction or 0.0) * self.config.total_steps
+        is_better = eligible and self._is_better(val, ema)
         test = None
         test_metrics: dict[str, float] = {}
         if is_better or is_last or not has_val or self.config.eval_test_always:

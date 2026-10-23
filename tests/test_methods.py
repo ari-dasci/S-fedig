@@ -264,3 +264,16 @@ def test_focal_loss_and_methods():
     y_cohort = jnp.array([[0, 1, 2, 3], [4, 5, 6, 7]], dtype=jnp.int32)
     _, met = jax.jit(fedig.step_round)(fedig.init_state(), x, y_cohort, RNG)
     assert not jnp.isnan(met["loss_mean"])
+
+
+def test_tracker_ignores_checkpoints_before_selection_start():
+    # CelebA defaults to selection from 50% of training: an early near-chance model with a high WGA is not selected.
+    config = ExperimentConfig(method="fedavg", dataset="celeba", rounds=4, eval_every=1, rounds_per_step=1)
+    assert config.selection_start_fraction == 0.5
+    tracker = EvalTracker(config, "fedavg")
+    test = EvalResult(1.0, 0.9, 0.4, {})
+    for step, wga in enumerate([0.5, 0.2, 0.3, 0.25], start=1):
+        tracker.update(step, step == 4, EvalResult(1.0, 0.9, wga, {}), True, lambda: test)
+    results = tracker.results(4)
+    assert results["best_round"] == 3 and results["best_val_wga"] == 0.3
+    assert ExperimentConfig(dataset="waterbirds").selection_start_fraction == 0.0

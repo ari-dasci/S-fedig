@@ -240,7 +240,7 @@ def run_sweep(
     stage2_seeds: int = 3,
     stage2_top_k: int = 5,
     output_config_file: str | None = None,
-    pruner: str = "nop",
+    pruner: str | None = None,
     **base_kwargs: Any,
 ) -> optuna.Study:
     """Run a Stage-1 Optuna sweep, then (two-stage mode) verify the top configs across seeds."""
@@ -253,12 +253,16 @@ def run_sweep(
     d = SEARCH_SPACES[method].dims[0 if is_two_stage else 1]
 
     sampler = get_tpe_sampler(d=d, seed=base.seed, n_startup_trials=10) if dataset in TPE_DATASETS else None
+    # pruner=None keeps the per-mode default: no pruning for two-stage sweeps, Hyperband for single-stage ones.
     if is_two_stage:
-        active_pruner = get_camelyon_pruner(rounds=steps, pruner_type=pruner)
+        active_pruner = get_camelyon_pruner(rounds=steps, pruner_type=pruner or "nop")
         sampler = sampler or get_camelyon_sampler(d=d, seed=base.seed)
         effective_trials = n_trials if n_trials is not None else 9 * d
     else:
-        active_pruner = optuna.pruners.HyperbandPruner(min_resource=min(6, steps), max_resource=steps)
+        if pruner in (None, "hyperband"):
+            active_pruner = optuna.pruners.HyperbandPruner(min_resource=min(6, steps), max_resource=steps)
+        else:
+            active_pruner = get_camelyon_pruner(rounds=steps, pruner_type=pruner)
         effective_trials = n_trials if n_trials is not None else 20
 
     study = create_study_with_retry(
@@ -333,7 +337,13 @@ def build_parser(multi: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--stage2-seeds", type=int, default=3)
     parser.add_argument("--stage2-top-k", type=int, default=5)
     parser.add_argument("--output-config-file", type=str, default=None)
-    parser.add_argument("--pruner", type=str, default="nop", choices=["nop", "median", "hyperband"])
+    parser.add_argument(
+        "--pruner",
+        type=str,
+        default=None,
+        choices=["nop", "median", "hyperband"],
+        help="Default: hyperband for single-stage sweeps, nop for two-stage",
+    )
     parser.add_argument("--test-domain", type=str, default=None)
     parser.add_argument("--pretrained", action="store_true")
     parser.add_argument("--norm-type", type=str, default="batch_norm", choices=["batch_norm", "group_norm"])

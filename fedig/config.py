@@ -79,6 +79,9 @@ class ExperimentConfig:
     seed: int = 42
     eval_every: int = 5
     model_selection_metric: Literal["val_loss_ema", "val_loss", "val_acc", "val_wga", "val_bal_acc"] = "val_acc"
+    # Only evaluations at step >= fraction * total steps can be selected (None: 0.5 for CelebA / Spawrious, where an
+    # early near-chance model scores ~50% worst-group accuracy and would beat ERM; 0 elsewhere).
+    selection_start_fraction: float | None = None
     val_loss_ema_alpha: float = 0.2
 
     # Optimization
@@ -149,6 +152,8 @@ class ExperimentConfig:
                 self.batch_size = 32
             if self.eval_batch_size == 256:
                 self.eval_batch_size = 64
+        if self.selection_start_fraction is None:
+            self.selection_start_fraction = 0.5 if self.dataset in ("celeba", "spawrious") else 0.0
         if self.dataset in ("celeba", "spawrious"):
             if self.input_mode == "auto":
                 self.input_mode = "embeddings"
