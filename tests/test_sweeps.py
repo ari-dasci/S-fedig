@@ -362,3 +362,37 @@ def test_config_variant_names_selection_start():
         config_variant(ExperimentConfig(dataset="spawrious", env_partition="beta_skew")) == "embeddings-beta_skew-sel50"
     )
     assert config_variant(ExperimentConfig(dataset="waterbirds")) == ""
+
+
+def test_fixed_lr_and_optimizer_are_not_sampled(tmp_path):
+    import json
+
+    import optuna
+
+    from fedig.config import ExperimentConfig
+    from sweeps.common import config_variant
+    from sweeps.sweep import build_parser, export_best_configs, fixed_params_of, run_sweep, suggest_params
+
+    fixed = fixed_params_of(
+        build_parser().parse_args(["--method", "fedig", "--fixed-lr", "5e-5", "--fixed-optimizer", "adam"])
+    )
+    assert fixed == {"optimizer": "adam", "learning_rate": 5e-5}
+    assert fixed_params_of(build_parser().parse_args(["--method", "fedig"])) == {}
+
+    trial = optuna.trial.FixedTrial({"weight_decay": 1e-4, "mu": 0.1, "lambda_min": -1.0, "beta": 0.5})
+    params = suggest_params("fedig", trial, two_stage=False, fixed=fixed)
+    assert params["learning_rate"] == 5e-5 and params["optimizer"] == "adam"
+
+    # Fixed values name the study / config for every dataset; nothing fixed keeps existing names.
+    assert config_variant(ExperimentConfig(dataset="waterbirds"), fixed) == "adam-lr5e-05"
+    assert config_variant(ExperimentConfig(dataset="celeba"), {"learning_rate": 5e-5}) == "embeddings-sel50-lr5e-05"
+    assert config_variant(ExperimentConfig(dataset="celeba"), {}) == "embeddings-sel50"
+
+    storage = f"sqlite:///{tmp_path}/fixed.db"
+    kw = dict(dataset="synthetic", model="simple_cnn", clients=2, rounds=1, eval_every=1, no_log=True, metric="val_acc")
+    study = run_sweep(method="fedavg", n_trials=2, storage=storage, pruner="nop", fixed_params=fixed, **kw)
+    assert all("learning_rate" not in t.params and "optimizer" not in t.params for t in study.trials)
+    out = tmp_path / "best.json"
+    export_best_configs(["fedavg"], storage=storage, output_config_file=str(out), fixed_params=fixed, **kw)
+    best = json.loads(out.read_text())["fedavg"]
+    assert best["learning_rate"] == 5e-5 and best["optimizer"] == "adam"

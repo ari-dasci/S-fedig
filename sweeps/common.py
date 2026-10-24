@@ -60,24 +60,40 @@ def configure_logging() -> None:
     )
 
 
-def config_variant(cfg: Any) -> str:
+def fixed_variant(fixed: dict[str, Any] | None) -> str:
+    """Name suffix for hyperparameters held fixed in a sweep (``--fixed-optimizer`` / ``--fixed-lr``), e.g.
+    ``adam-lr5e-05``. Empty when nothing is fixed."""
+    fixed = fixed or {}
+    parts = []
+    if "optimizer" in fixed:
+        parts.append(str(fixed["optimizer"]))
+    if "learning_rate" in fixed:
+        parts.append(f"lr{fixed['learning_rate']:g}")
+    return "-".join(parts)
+
+
+def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
     """Name suffix for settings that make a different experiment beyond dataset / test domain / skew mode.
 
     CelebA and Spawrious: the input mode (frozen embeddings, or end-to-end images with the model name), for Spawrious
     a non-official client partition and the test-holdout validation, a loss-based selection metric (``val_loss``) and
-    the selection start (``sel50``). Optuna study names do not otherwise contain the selection metric. Empty for every other dataset, so existing study and config names are unchanged.
+    the selection start (``sel50``). Optuna study names do not otherwise contain the selection metric. Every dataset:
+    hyperparameters held fixed in the sweep (:func:`fixed_variant`). Empty for other datasets without fixed
+    hyperparameters, so existing study and config names are unchanged.
     """
-    if cfg.dataset not in ("celeba", "spawrious"):
-        return ""
-    parts = [cfg.input_mode if cfg.input_mode == "embeddings" else f"{cfg.input_mode}_{cfg.model}"]
-    if cfg.dataset == "spawrious" and cfg.env_partition != "official":
-        parts.append(cfg.env_partition)
-    if cfg.val_source == "test_holdout":
-        parts.append(f"testhold{round(100 * cfg.test_holdout_fraction)}")
-    if cfg.model_selection_metric not in ("val_acc", "val_wga"):  # accuracy / WGA runs predate this suffix
-        parts.append(cfg.model_selection_metric)
-    if cfg.selection_start_fraction:
-        parts.append(f"sel{round(100 * cfg.selection_start_fraction)}")
+    parts = []
+    if cfg.dataset in ("celeba", "spawrious"):
+        parts.append(cfg.input_mode if cfg.input_mode == "embeddings" else f"{cfg.input_mode}_{cfg.model}")
+        if cfg.dataset == "spawrious" and cfg.env_partition != "official":
+            parts.append(cfg.env_partition)
+        if cfg.val_source == "test_holdout":
+            parts.append(f"testhold{round(100 * cfg.test_holdout_fraction)}")
+        if cfg.model_selection_metric not in ("val_acc", "val_wga"):  # accuracy / WGA runs predate this suffix
+            parts.append(cfg.model_selection_metric)
+        if cfg.selection_start_fraction:
+            parts.append(f"sel{round(100 * cfg.selection_start_fraction)}")
+    if fixed_variant(fixed):
+        parts.append(fixed_variant(fixed))
     return "-".join(parts)
 
 

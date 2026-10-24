@@ -34,7 +34,7 @@ class ExperimentConfig:
 
     # Method & Model
     method: Literal["fedig", "fedavg", "fedsr", "fediir", "vrex"] = "fedig"
-    model: Literal["simple_cnn", "resnet18", "resnet50", "efficientnet_b0", "mlp"] = "simple_cnn"
+    model: Literal["simple_cnn", "resnet18", "resnet50", "resnet50_v1", "efficientnet_b0", "mlp"] = "simple_cnn"
     precision: Literal["float32", "bfloat16"] = "bfloat16"
     pretrained: bool = False
     norm_type: Literal["batch_norm", "group_norm"] = "batch_norm"  # ResNet-18 normalization layers

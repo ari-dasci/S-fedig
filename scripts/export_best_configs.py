@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from sweeps.sweep import build_parser, export_best_configs  # noqa: E402
+from sweeps.sweep import build_parser, export_best_configs, fixed_params_of  # noqa: E402
 
 
 def main() -> None:
@@ -22,6 +22,7 @@ def main() -> None:
             dataset,
             storage=args.storage,
             output_config_file=args.output_config_file,
+            fixed_params=fixed_params_of(args),
             model=args.model or "simple_cnn",
             clients=args.clients,
             rounds=args.epochs or args.rounds,

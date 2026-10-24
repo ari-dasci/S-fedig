@@ -19,7 +19,7 @@ from fedig.methods.vrex import CentralizedVReX
 from fedig.models import create_model
 
 IMAGENET_NORMALIZED_DATASETS = ("pacs", "vlcs", "fed_isic2019", "camelyon17", "waterbirds", "celeba", "spawrious")
-IMAGENET_NORMALIZED_MODELS = ("resnet18", "resnet50", "efficientnet_b0")
+IMAGENET_NORMALIZED_MODELS = ("resnet18", "resnet50", "resnet50_v1", "efficientnet_b0")
 
 
 def compute_dtype_of(config: ExperimentConfig) -> Any:

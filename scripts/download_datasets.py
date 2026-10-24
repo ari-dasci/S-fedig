@@ -469,15 +469,16 @@ def download_mnist(data_dir: str, unpack: bool = True, force: bool = False, mock
 def _predownload_resnet18(mock: bool, resnet50: bool = False) -> None:
     """Fetch ImageNet ResNet weights while internet is available (compute nodes may be offline).
 
-    ResNet-18 is the fine-tuned backbone; ResNet-50 (``resnet50=True``) is the frozen embedding extractor.
+    ResNet-18 is the fine-tuned backbone; ResNet-50 (``resnet50=True``, V2 and V1 weights) is the frozen embedding
+    extractor and the CelebA / Spawrious fine-tuned backbone.
     """
-    from fedig.models.resnet import RESNET18_SAFETENSORS_URL, RESNET50_SAFETENSORS_URL
+    from fedig.models.resnet import RESNET18_SAFETENSORS_URL, RESNET50_WEIGHTS
 
     weights_dir = os.environ.get("FEDIG_MODELS_DIR") or os.path.expanduser("~/.cache/fedig/models")
     os.makedirs(weights_dir, exist_ok=True)
     wanted = [("resnet18.safetensors", RESNET18_SAFETENSORS_URL)]
     if resnet50:
-        wanted.append(("resnet50_tv2.safetensors", RESNET50_SAFETENSORS_URL))
+        wanted += [(filename, url) for url, filename in RESNET50_WEIGHTS.values()]
     for filename, url in wanted:
         weights_path = os.path.join(weights_dir, filename)
         if not os.path.isfile(weights_path) and not mock:

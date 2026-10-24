@@ -14,6 +14,7 @@ from fedig.config import ExperimentConfig
 from fedig.logging import WandbLogger
 from fedig.training.runner import run_training
 from sweeps.common import best_config_path, config_variant
+from sweeps.sweep import fixed_params_of
 
 # Default tuned hyperparameters matching the paper findings
 DEFAULT_BEST_CONFIGS = {
@@ -82,7 +83,8 @@ def _tuned_params(
         candidates = [Path(args.config_file)]
     else:
         probe = _variant_probe(args, dataset, test_domain)
-        candidates = [best_config_path(dataset, test_domain, config_variant(probe), args.skew_mode)]
+        variant = config_variant(probe, fixed_params_of(args))
+        candidates = [best_config_path(dataset, test_domain, variant, args.skew_mode)]
     for path in candidates:
         if path.is_file():
             configs = json.loads(path.read_text())
@@ -122,7 +124,7 @@ def main():
         "--model",
         type=str,
         default=None,
-        choices=["simple_cnn", "resnet18", "resnet50", "efficientnet_b0", "efficientnet"],
+        choices=["simple_cnn", "resnet18", "resnet50", "resnet50_v1", "efficientnet_b0", "efficientnet"],
         help="Backbone architecture",
     )
     parser.add_argument(
@@ -180,6 +182,10 @@ def main():
     parser.add_argument("--val-source", type=str, default="train_domain", choices=["train_domain", "test_holdout"])
     parser.add_argument("--test-holdout-fraction", type=float, default=0.05)
     parser.add_argument("--remat", action="store_true", help="Rematerialize ResNet stages to save memory")
+    parser.add_argument("--fixed-lr", type=float, default=None, help="Learning rate held fixed in the sweep")
+    parser.add_argument(
+        "--fixed-optimizer", type=str, default=None, choices=["adam", "sgd"], help="Optimizer held fixed in the sweep"
+    )
     parser.add_argument(
         "--test-domain",
         type=str,
@@ -241,7 +247,8 @@ def main():
         for m, test_domain in itertools.product(methods, test_domains):
             m_params = _tuned_params(args, best_configs, m, d, test_domain)
             probe = _variant_probe(args, d, test_domain)
-            variant = f"_{config_variant(probe)}" if config_variant(probe) else ""
+            name = config_variant(probe, fixed_params_of(args))
+            variant = f"_{name}" if name else ""
             print(f"\n>>> Running evaluation: method={m}, dataset={d}, test={test_domain} across seeds {seeds}...")
             print(f"  {m} hyperparameters: {m_params}")
 
@@ -284,6 +291,7 @@ def main():
                     cfg_kwargs["model_selection_metric"] = args.metric
                 # Apply method-specific tuned hyperparameters
                 cfg_kwargs.update(m_params)
+                cfg_kwargs.update(fixed_params_of(args))
                 cfg_kwargs["rounds"] = args.rounds
                 if m == "vrex":
                     cfg_kwargs["epochs"] = args.rounds

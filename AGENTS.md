@@ -77,7 +77,7 @@ All datasets support automatic discovery, disk caching, and configurable paths v
 - **Waterbirds**: Binary classification with spurious correlation background and Beta client skew.
 - **Spurious-correlation benchmarks (CelebA, Spawrious)** share [`fedig/data/spurious.py`](fedig/data/spurious.py). Two input modes (`config.input_mode`, `auto` = `embeddings` for these datasets):
   - *embeddings*: frozen ImageNet ResNet-50 features + MLP head (the Waterbirds protocol), from `scripts/extract_embeddings.py`. It runs in **JAX** (`ResNet50Backbone`, torchvision `IMAGENET1K_V2` weights via `timm/resnet50.tv2_in1k`, parity-tested in `tests/test_resnet50.py`). Never install CUDA torch: it breaks the JAX install; the old torch Waterbirds script is CPU-only.
-  - *images*: fine-tuned `resnet50` (pretrained torchvision V2 weights, linear head, optional `--remat`), about 128 images per round (CelebA 15 x 8, Spawrious 2 x 64); one uint8 ArrayRecord bundle written once by the converter. The seed-dependent client partition is computed at load time and cached as `<prefix>_partition_<tag>.npz` (CSR) next to the bundle; never rewrite records per seed.
+  - *images*: fine-tuned `resnet50` (pretrained torchvision V2 weights, linear head, optional `--remat`; `resnet50_v1` loads the original IMAGENET1K_V1 weights of DomainBed / the Spawrious paper via `timm/resnet50.tv_in1k`, much less robust than V2), about 128 images per round (CelebA 15 x 8, Spawrious 2 x 64); one uint8 ArrayRecord bundle written once by the converter. The seed-dependent client partition is computed at load time and cached as `<prefix>_partition_<tag>.npz` (CSR) next to the bundle; never rewrite records per seed.
   - Clients use `beta_skew_partition` ([`fedig/data/partitioners.py`](fedig/data/partitioners.py)), the group-agnostic version of `partition_waterbirds_indices` (bit-identical for Waterbirds groups).
   - Study / best-config names add `config_variant` (input mode, Spawrious partition, selection start) so embedding and end-to-end runs never share tuned hyperparameters.
   - Model selection only considers evaluations from 50% of training on (`selection_start_fraction`, default 0.5 for these datasets, 0 elsewhere): a near-chance early model scores ~50% WGA on CelebA and would otherwise be selected over ERM.
@@ -87,7 +87,7 @@ All datasets support automatic discovery, disk caching, and configurable paths v
 - **IRM Probabilistic Colored MNIST**: Binary digit classification with inverted environment coloring and 0.25 label noise.
 
 ### Dataset Utilities & Scripts:
-- **Sweeps**: `sweeps/sweep.py` holds one `SearchSpace` per method in `SEARCH_SPACES`; `sweeps/<method>_sweep.py` are thin wrappers kept for existing job scripts.
+- **Sweeps**: `sweeps/sweep.py` holds one `SearchSpace` per method in `SEARCH_SPACES`; `sweeps/<method>_sweep.py` are thin wrappers kept for existing job scripts. `--fixed-lr` / `--fixed-optimizer` hold the learning rate / optimizer constant (e.g. DomainBed's Adam 5e-5) and add `-adam-lr5e-05` to the study, best-config and wandb group names; pass the same flags to `export_best_configs.py` and `run_best_configs.py`.
 - **Dataset Download**: `scripts/download_datasets.py` or `./scripts/download_datasets.sh` (supports `--mock` flag for offline tests and `--to-arrayrecord` to automatically repack).
 - **Repack to Contiguous ArrayRecord**:
   ```bash

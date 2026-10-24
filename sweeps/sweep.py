@@ -78,23 +78,44 @@ SEARCH_SPACES: dict[str, SearchSpace] = {
 }
 
 
-def suggest_params(method: str, trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
-    """Shared optimizer / learning-rate / weight-decay space plus the method-specific space."""
+def suggest_params(
+    method: str, trial: optuna.Trial, two_stage: bool, fixed: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Shared optimizer / learning-rate / weight-decay space plus the method-specific space.
+
+    ``fixed`` (``optimizer`` / ``learning_rate``) holds those values constant instead of sampling them.
+    """
+    fixed = fixed or {}
     params: dict[str, Any] = {}
-    if two_stage:
+    if "optimizer" in fixed:
+        params["optimizer"] = fixed["optimizer"]
+    elif two_stage:
         params["optimizer"] = "adam"
     else:
         params["optimizer"] = trial.suggest_categorical("optimizer", ["adam", "sgd"])
-    params["learning_rate"] = trial.suggest_float("learning_rate", 1e-5, 1e-2, log=True)
+    if "learning_rate" in fixed:
+        params["learning_rate"] = fixed["learning_rate"]
+    else:
+        params["learning_rate"] = trial.suggest_float("learning_rate", 1e-5, 1e-2, log=True)
     # Tuned for every method so no baseline gets an extra regularizer (coupled L2, see build_optimizer).
     params["weight_decay"] = trial.suggest_float("weight_decay", 1e-6, 1e-2, log=True)
     space = SEARCH_SPACES[method]
     return {**params, **space.defaults, **space.suggest(trial, two_stage)}
 
 
-def complete_params(method: str, params: dict[str, Any]) -> dict[str, Any]:
-    """Fill values that are fixed (not sampled) in the two-stage space."""
-    return {"optimizer": "adam", **SEARCH_SPACES[method].defaults, **params}
+def complete_params(method: str, params: dict[str, Any], fixed: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Fill values that are fixed (not sampled) in the two-stage space or by ``--fixed-*``."""
+    return {"optimizer": "adam", **SEARCH_SPACES[method].defaults, **params, **(fixed or {})}
+
+
+def fixed_params_of(args: argparse.Namespace) -> dict[str, Any]:
+    """Hyperparameters held fixed by ``--fixed-optimizer`` / ``--fixed-lr``."""
+    fixed: dict[str, Any] = {}
+    if args.fixed_optimizer is not None:
+        fixed["optimizer"] = args.fixed_optimizer
+    if args.fixed_lr is not None:
+        fixed["learning_rate"] = args.fixed_lr
+    return fixed
 
 
 def base_config(
@@ -124,20 +145,21 @@ def base_config(
     )
 
 
-def _group_suffix(cfg: ExperimentConfig) -> str:
+def _group_suffix(cfg: ExperimentConfig, fixed: dict[str, Any] | None = None) -> str:
     suffix = f"-{cfg.skew_mode}" if cfg.skew_mode != "unidirectional" else ""
-    variant = config_variant(cfg)
+    variant = config_variant(cfg, fixed)
     return suffix + (f"-{cfg.test_domain}" if cfg.test_domain else "") + (f"-{variant}" if variant else "")
 
 
-def _best_config_path(base: ExperimentConfig) -> Path:
-    return best_config_path(base.dataset, base.test_domain, config_variant(base), base.skew_mode)
+def _best_config_path(base: ExperimentConfig, fixed: dict[str, Any] | None = None) -> Path:
+    return best_config_path(base.dataset, base.test_domain, config_variant(base, fixed), base.skew_mode)
 
 
 def make_objective(
     method: str,
     dataset: str = "irm_prob_colored_mnist",
     two_stage: bool = False,
+    fixed_params: dict[str, Any] | None = None,
     **base_kwargs: Any,
 ) -> Callable[[optuna.Trial], float]:
     """Optuna objective training one configuration per trial and returning the validation metric."""
@@ -145,11 +167,11 @@ def make_objective(
     metric = base.model_selection_metric
 
     def objective(trial: optuna.Trial) -> float:
-        params = suggest_params(method, trial, two_stage)
+        params = suggest_params(method, trial, two_stage, fixed_params)
         config = dataclasses.replace(
             base,
             **params,
-            wandb_group=f"{method}-sweep-{dataset}{_group_suffix(base)}",
+            wandb_group=f"{method}-sweep-{dataset}{_group_suffix(base, fixed_params)}",
             wandb_name=f"trial_{trial.number}_lr_{params['learning_rate']:.2e}",
             wandb_tags=["sweep", method, dataset, f"trial_{trial.number}"],
         )
@@ -192,7 +214,7 @@ def make_objective(
     return objective
 
 
-def study_name_of(method: str, base: ExperimentConfig) -> str:
+def study_name_of(method: str, base: ExperimentConfig, fixed: dict[str, Any] | None = None) -> str:
     return build_study_name(
         "vrex-centralized" if method == "vrex" else method,
         base.dataset,
@@ -201,12 +223,17 @@ def study_name_of(method: str, base: ExperimentConfig) -> str:
         skew_mode=base.skew_mode,
         batch_size=base.batch_size,
         test_domain=base.test_domain,
-        variant=config_variant(base),
+        variant=config_variant(base, fixed),
     )
 
 
 def export_best_configs(
-    methods: list[str], dataset: str, storage: str, output_config_file: str | None = None, **base_kwargs: Any
+    methods: list[str],
+    dataset: str,
+    storage: str,
+    output_config_file: str | None = None,
+    fixed_params: dict[str, Any] | None = None,
+    **base_kwargs: Any,
 ) -> dict[str, dict[str, Any]]:
     """Write each method's best Stage-1 trial to ``configs/best_<dataset>_<test_domain>.json`` (single-stage sweeps).
 
@@ -215,15 +242,15 @@ def export_best_configs(
     exported = {}
     for method in methods:
         base = base_config(method, dataset, **base_kwargs)
-        path = output_config_file or _best_config_path(base)
-        name = study_name_of(method, base)
+        path = output_config_file or _best_config_path(base, fixed_params)
+        name = study_name_of(method, base, fixed_params)
         try:
             study = optuna.load_study(study_name=name, storage=storage)
             trial = study.best_trial
         except (KeyError, ValueError) as e:
             print(f"[{method}] no completed study '{name}' in {storage}: {e}")
             continue
-        best = complete_params(method, dict(trial.params))
+        best = complete_params(method, dict(trial.params), fixed_params)
         print(f"[{method}] {name}: trial {trial.number} {base.model_selection_metric}={trial.value:.4f} -> {best}")
         update_best_config_file(path, method, best)
         exported[method] = best
@@ -241,6 +268,7 @@ def run_sweep(
     stage2_top_k: int = 5,
     output_config_file: str | None = None,
     pruner: str | None = None,
+    fixed_params: dict[str, Any] | None = None,
     **base_kwargs: Any,
 ) -> optuna.Study:
     """Run a Stage-1 Optuna sweep, then (two-stage mode) verify the top configs across seeds."""
@@ -249,8 +277,11 @@ def run_sweep(
     metric = base.model_selection_metric
     resolved_direction = direction or get_metric_direction(metric)
     steps = base.total_steps
-    study_name = study_name_of(method, base)
-    d = SEARCH_SPACES[method].dims[0 if is_two_stage else 1]
+    study_name = study_name_of(method, base, fixed_params)
+    # Fixed values are not search dimensions (the optimizer only is in the full space).
+    d = SEARCH_SPACES[method].dims[0 if is_two_stage else 1] - sum(
+        k == "learning_rate" or (k == "optimizer" and not is_two_stage) for k in fixed_params or {}
+    )
 
     sampler = get_tpe_sampler(d=d, seed=base.seed, n_startup_trials=10) if dataset in TPE_DATASETS else None
     # pruner=None keeps the per-mode default: no pruning for two-stage sweeps, Hyperband for single-stage ones.
@@ -272,7 +303,8 @@ def run_sweep(
         sampler=sampler,
         direction=resolved_direction,
     )
-    study.optimize(make_objective(method, dataset, two_stage=is_two_stage, **base_kwargs), n_trials=effective_trials)
+    objective = make_objective(method, dataset, two_stage=is_two_stage, fixed_params=fixed_params, **base_kwargs)
+    study.optimize(objective, n_trials=effective_trials)
     print(f"{method} Stage 1 finished! Best trial metric: {study.best_trial.value:.4f}")
     print(f"Best parameters (Stage 1): {study.best_trial.params}")
 
@@ -281,9 +313,9 @@ def run_sweep(
         def make_cfg(params: dict[str, Any], s: int) -> ExperimentConfig:
             return dataclasses.replace(
                 base,
-                **complete_params(method, params),
+                **complete_params(method, params, fixed_params),
                 seed=s,
-                wandb_group=f"{method}-stage2-{dataset}{_group_suffix(base)}",
+                wandb_group=f"{method}-stage2-{dataset}{_group_suffix(base, fixed_params)}",
                 wandb_name=f"stage2_seed_{s}",
                 wandb_tags=["sweep_stage2", method, dataset, f"seed_{s}"],
             )
@@ -298,10 +330,10 @@ def run_sweep(
             metric=metric,
             direction=resolved_direction,
         )
-        best = complete_params(method, dict(stage2["best_params"]))
+        best = complete_params(method, dict(stage2["best_params"]), fixed_params)
         if method == "vrex":
             best["epochs"] = steps
-        update_best_config_file(output_config_file or _best_config_path(base), method, best)
+        update_best_config_file(output_config_file or _best_config_path(base, fixed_params), method, best)
 
     return study
 
@@ -332,6 +364,10 @@ def build_parser(multi: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--val-source", type=str, default="train_domain", choices=["train_domain", "test_holdout"])
     parser.add_argument("--test-holdout-fraction", type=float, default=0.05)
     parser.add_argument("--remat", action="store_true", help="Rematerialize ResNet stages to save memory")
+    parser.add_argument("--fixed-lr", type=float, default=None, help="Hold the learning rate fixed (not swept)")
+    parser.add_argument(
+        "--fixed-optimizer", type=str, default=None, choices=["adam", "sgd"], help="Hold the optimizer fixed"
+    )
     parser.add_argument("--storage", type=str, default=DEFAULT_STORAGE)
     parser.add_argument("--metric", type=str, default="val_loss_ema")
     parser.add_argument("--direction", type=str, default=None, choices=["minimize", "maximize"])
@@ -375,6 +411,7 @@ def run_from_args(args: argparse.Namespace, method: str, dataset: str) -> optuna
         stage2_top_k=args.stage2_top_k,
         output_config_file=args.output_config_file,
         pruner=args.pruner,
+        fixed_params=fixed_params_of(args),
         model=args.model or "simple_cnn",
         clients=args.clients,
         rounds=args.epochs or args.rounds,
