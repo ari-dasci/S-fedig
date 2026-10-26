@@ -76,7 +76,7 @@ def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
     """Name suffix for settings that make a different experiment beyond dataset / test domain / skew mode.
 
     CelebA and Spawrious: the input mode (frozen embeddings, or end-to-end images with the model name), for Spawrious
-    a non-official client partition and the test-holdout validation, a loss-based selection metric (``val_loss``) and
+    a non-official client partition, label noise and the test-holdout validation, a loss-based selection metric (``val_loss``) and
     the selection start (``sel50``). Optuna study names do not otherwise contain the selection metric. Every dataset:
     hyperparameters held fixed in the sweep (:func:`fixed_variant`). Empty for other datasets without fixed
     hyperparameters, so existing study and config names are unchanged.
@@ -86,6 +86,8 @@ def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
         parts.append(cfg.input_mode if cfg.input_mode == "embeddings" else f"{cfg.input_mode}_{cfg.model}")
         if cfg.dataset == "spawrious" and cfg.env_partition != "official":
             parts.append(cfg.env_partition)
+        if cfg.label_noise:
+            parts.append(f"noise{round(100 * cfg.label_noise)}")
         if cfg.val_source == "test_holdout":
             parts.append(f"testhold{round(100 * cfg.test_holdout_fraction)}")
         if cfg.model_selection_metric not in ("val_acc", "val_wga"):  # accuracy / WGA runs predate this suffix

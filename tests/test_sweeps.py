@@ -396,3 +396,24 @@ def test_fixed_lr_and_optimizer_are_not_sampled(tmp_path):
     export_best_configs(["fedavg"], storage=storage, output_config_file=str(out), fixed_params=fixed, **kw)
     best = json.loads(out.read_text())["fedavg"]
     assert best["learning_rate"] == 5e-5 and best["optimizer"] == "adam"
+
+
+def test_benchmark_args_shared_by_entry_points():
+    import argparse
+
+    from fedig.cli import BENCHMARK_FIELDS, add_benchmark_args, benchmark_kwargs
+    from fedig.cli import build_parser as cli_parser
+    from fedig.config import ExperimentConfig
+    from sweeps.sweep import build_parser
+
+    argv = ["--input-mode", "images", "--val-source", "test_holdout", "--label-noise", "0.25", "--remat"]
+    # Runner CLI, sweep / export parser, and a bare parser as run_best_configs uses.
+    for parser, extra in [
+        (cli_parser(), []),
+        (build_parser(), ["--method", "fedig"]),
+        (add_benchmark_args(argparse.ArgumentParser()), []),
+    ]:
+        kwargs = benchmark_kwargs(parser.parse_args(argv + extra))
+        assert set(kwargs) == set(BENCHMARK_FIELDS)
+        cfg = ExperimentConfig(dataset="spawrious", **kwargs)
+        assert (cfg.input_mode, cfg.val_source, cfg.label_noise, cfg.remat) == ("images", "test_holdout", 0.25, True)

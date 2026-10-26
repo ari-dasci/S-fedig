@@ -137,6 +137,7 @@ def build_arrayrecord_train_loader(
     num_threads: int,
     prefetch_buffer_size: int,
     partition_path: str | None = None,
+    label_map: np.ndarray | None = None,
 ) -> RoundLoader:
     partitioner = PrecomputedCSRPartitioner(partition_path or bundle.partition)
     clients = min(num_clients or partitioner.num_clients, partitioner.num_clients)
@@ -151,6 +152,7 @@ def build_arrayrecord_train_loader(
         seed=seed,
         squeeze_steps=True,
         reader_threads=num_threads or 8,
+        label_map=label_map,
     )
     loader = build_fl_dataloader(source, worker_count=worker_count, worker_buffer_size=prefetch_buffer_size)
     return RoundLoader(loader, clients)

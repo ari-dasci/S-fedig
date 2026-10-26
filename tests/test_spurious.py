@@ -230,3 +230,54 @@ def test_images_mode_defaults_and_names():
     loss = ExperimentConfig(dataset="celeba", input_mode="images", model_selection_metric="val_loss")
     assert config_variant(loss) == "images_resnet50-val_loss-sel50"
     assert config_variant(ExperimentConfig(dataset="celeba")) == "embeddings-sel50"  # existing studies keep names
+
+
+def test_noisy_labels_are_fixed_per_record():
+    from fedig.data.spurious import noisy_labels
+
+    y = np.random.default_rng(0).integers(0, 4, 20000).astype(np.int32)
+    records = np.arange(0, 20000, 2)
+    noisy = noisy_labels(y, records, 0.25, 4, seed=0)
+    changed = noisy != y
+    assert not changed[1::2].any()  # only the given records change
+    assert abs(changed[records].mean() - 0.25) < 0.02 and set(np.unique(noisy)) == set(range(4))
+    np.testing.assert_array_equal(noisy, noisy_labels(y, records, 0.25, 4, seed=0))
+    subset = noisy_labels(y, records[:100], 0.25, 4, seed=0)  # a record's flip does not depend on the subset
+    np.testing.assert_array_equal(subset[records[:100]], noisy[records[:100]])
+    assert not (noisy_labels(y, records, 0.25, 4, seed=1) == noisy).all()
+
+
+def test_spawrious_label_noise(tmp_path):
+    from fedig.config import ExperimentConfig
+    from fedig.data.arrayrecord import load_arrayrecord_split
+    from fedig.data.spawrious import create_spawrious_federated
+    from scripts.convert_spawrious_to_arrayrecord import convert_spawrious
+    from scripts.download_datasets import create_mock_spawrious
+    from sweeps.common import config_variant
+
+    root = tmp_path / "spawrious"
+    create_mock_spawrious(str(root), n_per_folder=10)
+    convert_spawrious(data_dir=str(root), image_size=32, workers=2)
+    kw = dict(image_size=32, batch_size=8, data_dir=str(root), input_mode="images", total=5)
+    _, val, test = create_spawrious_federated("o2o_easy", "official", 2, **kw)
+    loader, val_n, test_n = create_spawrious_federated("o2o_easy", "official", 2, label_noise=0.9, **kw)
+    _, val_h, test_h = create_spawrious_federated(
+        "o2o_easy", "official", 2, label_noise=0.9, val_source="test_holdout", **kw
+    )
+    np.testing.assert_array_equal(test_n.y, test.y)  # test stays clean
+    _, val_hc, _ = create_spawrious_federated("o2o_easy", "official", 2, val_source="test_holdout", **kw)
+    np.testing.assert_array_equal(val_h.y, val_hc.y)  # and so does the test holdout
+    assert (val_n.y != val.y).mean() > 0.6  # the training-environment validation is noisy
+
+    every = load_arrayrecord_split(str(root / "spawrious_train.arrayrecord"), (32, 32, 3))
+    clean = {x.tobytes(): y for x, y in zip(every.x, every.y, strict=True)}
+    batch = next(iter(loader))
+    true = np.array([clean[x.tobytes()] for x in batch["x"].reshape(-1, 32, 32, 3)])
+    assert (batch["y"].reshape(-1) != true).mean() > 0.6  # training rounds carry the noisy labels
+
+    cfg = ExperimentConfig(
+        dataset="spawrious", input_mode="images", label_noise=0.25, model_selection_metric="val_loss"
+    )
+    assert config_variant(cfg) == "images_resnet50-noise25-val_loss-sel50"
+    with pytest.raises(ValueError):
+        ExperimentConfig(dataset="celeba", label_noise=0.25)

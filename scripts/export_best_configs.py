@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from fedig.cli import benchmark_kwargs  # noqa: E402
 from sweeps.sweep import build_parser, export_best_configs, fixed_params_of  # noqa: E402
 
 
@@ -31,10 +32,7 @@ def main() -> None:
             eval_every=args.eval_every,
             rounds_per_step=args.rounds_per_step,
             skew_mode=args.skew_mode,
-            input_mode=args.input_mode,
-            env_partition=args.env_partition,
-            val_source=args.val_source,
-            test_holdout_fraction=args.test_holdout_fraction,
+            **benchmark_kwargs(args),
             test_domain=args.test_domain,
         )
 

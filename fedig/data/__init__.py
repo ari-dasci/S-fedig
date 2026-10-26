@@ -156,6 +156,7 @@ def get_federated_data(
             env_partition=config.env_partition,
             val_source=config.val_source,
             test_holdout_fraction=config.test_holdout_fraction,
+            label_noise=config.label_noise,
             num_clients=config.num_clients,
             image_size=config.image_shape[0],
             batch_size=batch_size,

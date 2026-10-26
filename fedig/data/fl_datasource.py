@@ -55,6 +55,7 @@ class FLRoundDataSource(grain.RandomAccessDataSource):
         seed: int = 0,
         squeeze_steps: bool = False,
         reader_threads: int = 16,
+        label_map: np.ndarray | None = None,
     ) -> None:
         self.array_record_paths = (
             [array_record_paths] if isinstance(array_record_paths, str) else list(array_record_paths)
@@ -68,6 +69,8 @@ class FLRoundDataSource(grain.RandomAccessDataSource):
         self.seed = seed
         self.squeeze_steps = squeeze_steps and (local_steps == 1)
         self.reader_threads = max(1, reader_threads)
+        # Per-record labels replacing the stored ones (e.g. fixed label noise), indexed by global record id.
+        self.label_map = label_map
 
         self._source: grain.ArrayRecordDataSource | None = None
         self._executor: concurrent.futures.ThreadPoolExecutor | None = None
@@ -145,6 +148,8 @@ class FLRoundDataSource(grain.RandomAccessDataSource):
                 reconstructed = unique_arr[inverse_map]
                 feat_dims = unique_arr.shape[1:]
                 batch[k] = np.ascontiguousarray(reconstructed.reshape(*target_shape_prefix, *feat_dims))
+        if self.label_map is not None:
+            batch["y"] = self.label_map[flat_indices].astype(np.int32).reshape(target_shape_prefix)
 
         # 8. Compute client weights for cohort
         all_weights = self.partitioner.get_client_weights()

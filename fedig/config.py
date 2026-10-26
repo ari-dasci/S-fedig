@@ -66,6 +66,9 @@ class ExperimentConfig:
     # ``test_holdout_fraction`` of the test environment (removed from the reported test set; selected on accuracy)
     val_source: Literal["train_domain", "test_holdout"] = "train_domain"
     test_holdout_fraction: float = 0.05
+    # Spawrious: fraction of training-environment labels (train + its validation holdout) flipped to a random other
+    # class, fixed by the split seed; test stays clean. Keeps client risks apart once the clean data is fitted.
+    label_noise: float = 0.0
     loss_type: Literal["cross_entropy", "focal"] = "cross_entropy"
     num_clients: int | None = None
     batch_size: int = 64
@@ -173,6 +176,10 @@ class ExperimentConfig:
                 self.test_domain = "o2o_hard"
         if self.val_source == "test_holdout" and self.dataset != "spawrious":
             raise ValueError(f"val_source='test_holdout' is only defined for spawrious, not {self.dataset}")
+        if not 0.0 <= self.label_noise < 1.0:
+            raise ValueError(f"label_noise must be in [0, 1), got {self.label_noise}")
+        if self.label_noise > 0 and self.dataset != "spawrious":
+            raise ValueError(f"label_noise is only implemented for spawrious, not {self.dataset}")
         if self.dataset in ("celeba", "spawrious"):
             if self.model == "simple_cnn":
                 self.model = "resnet50"  # images mode: fine-tuned ResNet-50 + linear head (embeddings use an MLP)

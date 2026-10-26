@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 import optuna
 
+from fedig.cli import add_benchmark_args, benchmark_kwargs
 from fedig.config import ExperimentConfig
 from fedig.logging import WandbLogger
 from fedig.training.runner import run_training
@@ -359,11 +360,7 @@ def build_parser(multi: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--data-dir", type=str, default=None)
     parser.add_argument("--skew-mode", type=str, default="unidirectional")
-    parser.add_argument("--input-mode", type=str, default="auto", choices=["auto", "embeddings", "images"])
-    parser.add_argument("--env-partition", type=str, default="official", choices=["official", "beta_skew"])
-    parser.add_argument("--val-source", type=str, default="train_domain", choices=["train_domain", "test_holdout"])
-    parser.add_argument("--test-holdout-fraction", type=float, default=0.05)
-    parser.add_argument("--remat", action="store_true", help="Rematerialize ResNet stages to save memory")
+    add_benchmark_args(parser)
     parser.add_argument("--fixed-lr", type=float, default=None, help="Hold the learning rate fixed (not swept)")
     parser.add_argument(
         "--fixed-optimizer", type=str, default=None, choices=["adam", "sgd"], help="Hold the optimizer fixed"
@@ -424,11 +421,7 @@ def run_from_args(args: argparse.Namespace, method: str, dataset: str) -> optuna
         rounds_per_step=args.rounds_per_step,
         data_dir=args.data_dir,
         skew_mode=args.skew_mode,
-        input_mode=args.input_mode,
-        env_partition=args.env_partition,
-        val_source=args.val_source,
-        test_holdout_fraction=args.test_holdout_fraction,
-        remat=args.remat,
+        **benchmark_kwargs(args),
         test_domain=args.test_domain,
         pretrained=args.pretrained,
         norm_type=args.norm_type,

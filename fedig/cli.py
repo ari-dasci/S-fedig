@@ -2,6 +2,7 @@
 
 import argparse
 import typing
+from typing import Any
 
 from fedig.config import ExperimentConfig
 from fedig.logging import WandbLogger
@@ -10,6 +11,27 @@ from fedig.training.runner import run_training
 
 def _choices(field: str) -> list[str]:
     return list(typing.get_args(typing.get_type_hints(ExperimentConfig)[field]))
+
+
+# Benchmark options shared by every entry point (runner, sweeps, export, best-config seeds): add new ones here and to
+# ExperimentConfig only.
+BENCHMARK_FIELDS = ("input_mode", "env_partition", "val_source", "test_holdout_fraction", "label_noise", "remat")
+
+
+def add_benchmark_args(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """CelebA / Spawrious data options (:data:`BENCHMARK_FIELDS`), read back with :func:`benchmark_kwargs`."""
+    p.add_argument("--input-mode", type=str, default="auto", choices=_choices("input_mode"), help="CelebA/Spawrious")
+    p.add_argument("--env-partition", type=str, default="official", choices=_choices("env_partition"))
+    p.add_argument("--val-source", type=str, default="train_domain", choices=_choices("val_source"), help="Spawrious")
+    p.add_argument("--test-holdout-fraction", type=float, default=0.05)
+    p.add_argument("--label-noise", type=float, default=0.0, help="Spawrious: fraction of training labels flipped")
+    p.add_argument("--remat", action="store_true", help="Rematerialize ResNet stages to save memory")
+    return p
+
+
+def benchmark_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    """:class:`ExperimentConfig` keyword arguments for the options added by :func:`add_benchmark_args`."""
+    return {f: getattr(args, f) for f in BENCHMARK_FIELDS}
 
 
 def build_parser(methods: list[str] | None = None) -> argparse.ArgumentParser:
@@ -32,16 +54,12 @@ def build_parser(methods: list[str] | None = None) -> argparse.ArgumentParser:
     p.add_argument("--data-dir", type=str, default=None)
     p.add_argument("--data-workers", type=int, default=0)
     p.add_argument("--skew-mode", type=str, default="unidirectional", choices=_choices("skew_mode"))
-    p.add_argument("--input-mode", type=str, default="auto", choices=_choices("input_mode"), help="CelebA/Spawrious")
-    p.add_argument("--env-partition", type=str, default="official", choices=_choices("env_partition"))
-    p.add_argument("--val-source", type=str, default="train_domain", choices=_choices("val_source"), help="Spawrious")
-    p.add_argument("--test-holdout-fraction", type=float, default=0.05)
+    add_benchmark_args(p)
     p.add_argument("--precision", type=str, default="bfloat16", choices=_choices("precision"))
     p.add_argument("--pretrained", action="store_true", help="Use ImageNet pretrained weights")
     p.add_argument("--norm-type", type=str, default="batch_norm", choices=_choices("norm_type"))
     p.add_argument("--freeze-bn", action="store_true", help="Use BatchNorm running stats during training")
     p.add_argument("--augmentation", type=str, default="auto", choices=_choices("augmentation"))
-    p.add_argument("--remat", action="store_true", help="Rematerialize ResNet stages to save memory")
     p.add_argument("--optimizer", type=str, default="adam", choices=_choices("optimizer"))
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--weight-decay", type=float, default=0.0)
@@ -86,15 +104,11 @@ def config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         data_dir=args.data_dir,
         data_workers=args.data_workers,
         skew_mode=args.skew_mode,
-        input_mode=args.input_mode,
-        env_partition=args.env_partition,
-        val_source=args.val_source,
-        test_holdout_fraction=args.test_holdout_fraction,
+        **benchmark_kwargs(args),
         precision=args.precision,
         pretrained=args.pretrained,
         norm_type=args.norm_type,
         freeze_bn=args.freeze_bn,
-        remat=args.remat,
         augmentation=args.augmentation,
         optimizer=args.optimizer,
         learning_rate=args.lr,

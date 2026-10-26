@@ -10,6 +10,7 @@ from typing import Any
 # Ensure fedig root is on sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from fedig.cli import add_benchmark_args, benchmark_kwargs
 from fedig.config import ExperimentConfig
 from fedig.logging import WandbLogger
 from fedig.training.runner import run_training
@@ -61,10 +62,7 @@ def _variant_probe(args: argparse.Namespace, dataset: str, test_domain: str | No
         dataset=dataset,
         test_domain=test_domain,
         model=_model_of(args, dataset),
-        input_mode=args.input_mode,
-        env_partition=args.env_partition,
-        val_source=args.val_source,
-        test_holdout_fraction=args.test_holdout_fraction,
+        **benchmark_kwargs(args),
     )
     if args.metric is not None:
         kwargs["model_selection_metric"] = args.metric
@@ -177,11 +175,7 @@ def main():
         choices=["unidirectional", "bidirectional", "extreme", "groups"],
         help="Client correlation skew mode for Waterbirds / CelebA / Spawrious beta_skew",
     )
-    parser.add_argument("--input-mode", type=str, default="auto", choices=["auto", "embeddings", "images"])
-    parser.add_argument("--env-partition", type=str, default="official", choices=["official", "beta_skew"])
-    parser.add_argument("--val-source", type=str, default="train_domain", choices=["train_domain", "test_holdout"])
-    parser.add_argument("--test-holdout-fraction", type=float, default=0.05)
-    parser.add_argument("--remat", action="store_true", help="Rematerialize ResNet stages to save memory")
+    add_benchmark_args(parser)
     parser.add_argument("--fixed-lr", type=float, default=None, help="Learning rate held fixed in the sweep")
     parser.add_argument(
         "--fixed-optimizer", type=str, default=None, choices=["adam", "sgd"], help="Optimizer held fixed in the sweep"
@@ -276,11 +270,7 @@ def main():
                     "seed": s,
                     "data_dir": args.data_dir,
                     "skew_mode": args.skew_mode,
-                    "input_mode": args.input_mode,
-                    "env_partition": args.env_partition,
-                    "val_source": args.val_source,
-                    "test_holdout_fraction": args.test_holdout_fraction,
-                    "remat": args.remat,
+                    **benchmark_kwargs(args),
                     "no_log": args.no_log,
                     "wandb_project": args.wandb_project,
                     "wandb_group": f"{m}_{d}_{test_domain}_{model}{variant}",

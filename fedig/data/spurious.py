@@ -120,6 +120,22 @@ def load_bundle_with_partition(
     )
 
 
+def noisy_labels(y: np.ndarray, records: np.ndarray, rate: float, num_classes: int, seed: int) -> np.ndarray:
+    """Copy of ``y`` with each of ``records`` flipped, with probability ``rate``, to a uniformly random other class.
+
+    Flips are drawn for every record and then masked, so a record's noisy label depends only on its index and
+    ``seed`` (not on which subset is passed, the benchmark, the training seed or the method).
+    """
+    rng = np.random.default_rng([seed, 2718])
+    flip = rng.random(len(y)) < rate
+    shift = rng.integers(1, num_classes, size=len(y))
+    mask = np.zeros(len(y), bool)
+    mask[records] = True
+    out = np.asarray(y).astype(np.int32, copy=True)
+    out[flip & mask] = (out[flip & mask] + shift[flip & mask]) % num_classes
+    return out
+
+
 def clients_from_indices(
     x: np.ndarray,
     y: np.ndarray,

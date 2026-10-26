@@ -33,6 +33,7 @@ from fedig.data.spurious import (
     fill_empty_clients,
     find_bundle,
     find_file,
+    noisy_labels,
     resolve_dataset_dir,
     resolve_input_mode,
     synthetic_stand_in,
@@ -222,6 +223,7 @@ def create_spawrious_federated(
     total: int = SPAWRIOUS_TOTAL,
     val_source: str = "train_domain",
     test_holdout_fraction: float = 0.05,
+    label_noise: float = 0.0,
     split_seed: int = DOMAINBED_SPLIT_SEED,
 ) -> tuple[Any, DatasetSplit, DatasetSplit]:
     """Federated Spawrious ``benchmark`` with official or Beta-skew clients (see the module docstring).
@@ -230,6 +232,10 @@ def create_spawrious_federated(
     same for every seed, fixed by ``split_seed``) and removes it from the reported test set. That validation split
     carries no group ids, so model selection uses its accuracy (Spawrious' metric). The protocol peeks at the test
     distribution and must be disclosed.
+
+    ``label_noise`` flips that fraction of the training-environment labels (train and its validation holdout) to a
+    random other class, fixed by ``split_seed`` (same noisy data for every seed and method); test labels, and so the
+    test holdout, stay clean.
 
     Returns:
         (train_loader, val_split, test_split)
@@ -267,6 +273,11 @@ def create_spawrious_federated(
         raise ValueError(f"val_source must be 'train_domain' or 'test_holdout', got {val_source!r}")
     val_idx, test_idx = val_idx[:max_samples_eval], test_idx[:max_samples_eval]
     val_groups = None if val_groups is None else val_groups[: len(val_idx)]
+    y = cls.astype(np.int32) if mode == "images" else meta["y"]  # image records are labelled with the class index
+    y_train = y
+    if label_noise > 0:
+        sources = np.concatenate([split.train, split.val])
+        y_train = noisy_labels(y, sources, label_noise, len(SPAWRIOUS_CLASSES), split_seed)
 
     if mode == "images":
         tag = f"{benchmark}_{env_partition}_{skew_mode}_a{alpha:g}_b{beta:g}_k{num_clients}_s{seed}_t{total}"
@@ -275,17 +286,27 @@ def create_spawrious_federated(
             write_csr_partition(cache, client_records)
         shape = (image_size, image_size, 3)
         loader = build_arrayrecord_train_loader(
-            bundle, shape, batch_size, num_clients, seed, worker_count, num_threads, prefetch_buffer_size, cache
+            bundle,
+            shape,
+            batch_size,
+            num_clients,
+            seed,
+            worker_count,
+            num_threads,
+            prefetch_buffer_size,
+            cache,
+            label_map=y_train if label_noise > 0 else None,
         )
         val = load_arrayrecord_split(bundle.train, shape, groups=val_groups, indices=val_idx)
+        val.y = y_train[val_idx]
         test = load_arrayrecord_split(bundle.train, shape, groups=groups[test_idx], indices=test_idx)
         return loader, val, test
 
-    x, y = meta["x"], meta["y"]
+    x = meta["x"]
     loader = clients_from_indices(
-        x, y, client_records, batch_size, seed, worker_count, num_threads, prefetch_buffer_size
+        x, y_train, client_records, batch_size, seed, worker_count, num_threads, prefetch_buffer_size
     )
-    val = DatasetSplit(x=x[val_idx], y=y[val_idx], groups=val_groups)
+    val = DatasetSplit(x=x[val_idx], y=y_train[val_idx], groups=val_groups)
     test = DatasetSplit(x=x[test_idx], y=y[test_idx], groups=groups[test_idx])
     return loader, val, test
 
