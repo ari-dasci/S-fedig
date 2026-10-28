@@ -11,7 +11,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fedig.cli import add_benchmark_args, benchmark_kwargs
-from fedig.config import ExperimentConfig
+from fedig.config import DEFAULT_TEST_DOMAIN, DOMAINBED_DATASETS, DOMAINBED_NUM_DOMAINS, ExperimentConfig
 from fedig.logging import WandbLogger
 from fedig.training.runner import run_training
 from sweeps.common import best_config_path, config_variant
@@ -218,24 +218,24 @@ def main():
         n_clients = args.clients if args.clients is not None else (None if d in ("celeba", "spawrious") else 3)
         if n_clients is None:
             pass
-        elif d in ("pacs", "vlcs") and n_clients < 3:
-            n_clients = 3
+        elif d in DOMAINBED_DATASETS and n_clients < DOMAINBED_NUM_DOMAINS[d] - 1:
+            n_clients = DOMAINBED_NUM_DOMAINS[d] - 1
         elif d == "fed_isic2019" and n_clients < 5:
             n_clients = 5
-        default_domain = {"fed_isic2019": "5", "pacs": "cartoon", "vlcs": "VOC2007"}.get(d)
+        default_domain = DEFAULT_TEST_DOMAIN.get(d)
         test_domains = [t.strip() for t in args.test_domain.split(",")] if args.test_domain else [default_domain]
         model = _model_of(args, d)
-        if d in ("fed_isic2019", "pacs", "vlcs") and model == "simple_cnn":
+        if (d in DOMAINBED_DATASETS or d == "fed_isic2019") and model == "simple_cnn":
             model = "resnet18"
 
         batch_size = args.batch_size
         if d == "fed_isic2019" and batch_size == 64:
             batch_size = 16
-        elif d in ("pacs", "vlcs") and batch_size == 64:
+        elif d in DOMAINBED_DATASETS and batch_size == 64:
             batch_size = 32
 
         eval_batch_size = args.eval_batch_size
-        if d in ("fed_isic2019", "pacs", "vlcs") and eval_batch_size == 256:
+        if (d in DOMAINBED_DATASETS or d == "fed_isic2019") and eval_batch_size == 256:
             eval_batch_size = 64
 
         for m, test_domain in itertools.product(methods, test_domains):

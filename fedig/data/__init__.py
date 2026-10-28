@@ -37,13 +37,18 @@ from fedig.data.colored_mnist import (
     create_prob_colored_mnist,
     resolve_mnist_dir,
 )
+from fedig.data.covid_cxr import COVID_CXR_SPEC, create_covid_cxr_federated, resolve_covid_cxr_dir
+from fedig.data.domainbed import DomainBedSpec, create_domainbed_federated
 from fedig.data.fed_isic2019 import create_fed_isic2019_federated, resolve_fed_isic2019_dir
 from fedig.data.fl_datasource import FLRoundDataSource, encode_image_record, make_image_decoder
 from fedig.data.loader import H100PrefetchIterator, build_fl_dataloader, get_default_accelerator_device
-from fedig.data.pacs import create_pacs_federated, resolve_pacs_dir
+from fedig.data.pacs import PACS_SPEC, create_pacs_federated, resolve_pacs_dir
 from fedig.data.spawrious import create_spawrious_federated, resolve_spawrious_dir
-from fedig.data.vlcs import create_vlcs_federated, resolve_vlcs_dir
+from fedig.data.vlcs import VLCS_SPEC, create_vlcs_federated, resolve_vlcs_dir
 from fedig.data.waterbirds import create_waterbirds_federated, resolve_waterbirds_dir
+
+# One spec per name in ``fedig.config.DOMAINBED_DATASETS``.
+DOMAINBED_SPECS: dict[str, DomainBedSpec] = {s.name: s for s in (PACS_SPEC, VLCS_SPEC, COVID_CXR_SPEC)}
 
 
 def get_federated_data(
@@ -85,29 +90,11 @@ def get_federated_data(
             num_threads=num_threads,
             prefetch_buffer_size=prefetch_buffer_size,
         )
-    elif dataset == "pacs":
-        test_domain = config.test_domain or "cartoon"
-        img_size = config.image_shape[0]
-        return create_pacs_federated(
-            test_domain=test_domain,
-            image_size=img_size,
-            batch_size=batch_size,
-            num_clients=config.num_clients,
-            data_dir=config.data_dir,
-            max_samples_per_domain=config.samples_per_client,
-            max_samples_eval=config.max_samples_eval,
-            seed=seed,
-            val_fraction=config.val_fraction,
-            worker_count=worker_count,
-            num_threads=num_threads,
-            prefetch_buffer_size=prefetch_buffer_size,
-        )
-    elif dataset == "vlcs":
-        test_domain = config.test_domain or "VOC2007"
-        img_size = config.image_shape[0]
-        return create_vlcs_federated(
-            test_domain=test_domain,
-            image_size=img_size,
+    elif dataset in DOMAINBED_SPECS:
+        return create_domainbed_federated(
+            DOMAINBED_SPECS[dataset],
+            config.test_domain,
+            image_size=config.image_shape[0],
             batch_size=batch_size,
             num_clients=config.num_clients,
             data_dir=config.data_dir,
@@ -240,6 +227,7 @@ def get_federated_data(
 
 __all__ = [
     "ArrayRecordBundle",
+    "DOMAINBED_SPECS",
     "Camelyon17ParquetSource",
     "ClientPartitioner",
     "DatasetSplit",
@@ -264,6 +252,7 @@ __all__ = [
     "create_prob_colored_mnist",
     "create_spawrious_federated",
     "create_vlcs_federated",
+    "create_covid_cxr_federated",
     "create_waterbirds_federated",
     "encode_image_record",
     "find_arrayrecord_bundle",
@@ -280,5 +269,6 @@ __all__ = [
     "resolve_pacs_dir",
     "resolve_spawrious_dir",
     "resolve_vlcs_dir",
+    "resolve_covid_cxr_dir",
     "resolve_waterbirds_dir",
 ]

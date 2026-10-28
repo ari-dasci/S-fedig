@@ -27,7 +27,9 @@ from fedig.training.evaluation import _as_tuple, _eval_kernel, prepare_eval_set
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--dataset", default="vlcs", choices=["pacs", "vlcs", "fed_isic2019", "camelyon17", "celeba", "spawrious"]
+        "--dataset",
+        default="vlcs",
+        choices=["pacs", "vlcs", "covid_cxr", "fed_isic2019", "camelyon17", "celeba", "spawrious"],
     )
     parser.add_argument("--input-mode", default="images", choices=["images", "embeddings"], help="CelebA/Spawrious")
     parser.add_argument("--test-domain", default=None)

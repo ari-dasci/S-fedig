@@ -8,12 +8,19 @@ from typing import Literal
 # the stacked uint8 input block and the prefetch queue).
 MAX_DEFAULT_ROUNDS_PER_STEP = 32
 
+# DomainBed-style image-folder datasets (leave-one-domain-out, training-domain validation, one client per training
+# domain); each has a ``DomainBedSpec`` registered in ``fedig.data.DOMAINBED_SPECS``.
+DOMAINBED_DATASETS = ("pacs", "vlcs", "covid_cxr")
+DOMAINBED_NUM_DOMAINS = {"pacs": 4, "vlcs": 4, "covid_cxr": 5}
+DEFAULT_TEST_DOMAIN = {"pacs": "cartoon", "vlcs": "VOC2007", "covid_cxr": "covid_chestxray", "fed_isic2019": "5"}
+
 
 def get_dataset_metadata(dataset: str) -> tuple[tuple[int, int, int], int]:
     """Return default (image_shape, num_classes) for a dataset."""
     return {
         "pacs": ((224, 224, 3), 7),
         "vlcs": ((224, 224, 3), 5),
+        "covid_cxr": ((224, 224, 3), 2),
         "waterbirds": ((64, 64, 3), 2),
         "camelyon17": ((96, 96, 3), 2),
         "fed_isic2019": ((224, 224, 3), 8),
@@ -47,6 +54,7 @@ class ExperimentConfig:
         "prob_colored_mnist",
         "pacs",
         "vlcs",
+        "covid_cxr",
         "waterbirds",
         "camelyon17",
         "fed_isic2019",
@@ -54,7 +62,8 @@ class ExperimentConfig:
         "spawrious",
         "synthetic",
     ] = "irm_prob_colored_mnist"
-    # Held-out domain, e.g. "cartoon" for PACS, "VOC2007" for VLCS, "2" for Camelyon17, "5" for ISIC; for Spawrious
+    # Held-out domain, e.g. "cartoon" for PACS, "VOC2007" for VLCS, "covid_chestxray" for Covid-CXR, "2" for
+    # Camelyon17, "5" for ISIC; for Spawrious
     # the benchmark ("o2o_hard", "m2m_easy", ...), which defines the test environment.
     test_domain: str | None = None
     # CelebA / Spawrious inputs: frozen ResNet-50 "embeddings" (MLP head) or uint8 "images" (end-to-end);
@@ -77,7 +86,7 @@ class ExperimentConfig:
     image_shape: tuple[int, int, int] = (28, 28, 3)
     normalize_imagenet: bool = True
     # On-device training augmentation (images only; never applied to embeddings); "auto" = domainbed for
-    # PACS/VLCS/Spawrious, flamby_isic for Fed-ISIC2019, else none (CelebA follows Group DRO: no augmentation)
+    # PACS/VLCS/Covid-CXR/Spawrious, flamby_isic for Fed-ISIC2019, else none (CelebA follows Group DRO: no augmentation)
     augmentation: Literal["auto", "none", "domainbed", "flamby_isic"] = "auto"
 
     # Federated / Training Loop
@@ -151,13 +160,14 @@ class ExperimentConfig:
         if self.image_shape == (28, 28, 3) and default_shape != (28, 28, 3):
             self.image_shape = default_shape
         if self.num_clients is None:
-            defaults = {"fed_isic2019": 5, "pacs": 3, "vlcs": 3, "camelyon17": 3}
+            defaults = {"fed_isic2019": 5, "camelyon17": 3}
+            defaults.update({d: n - 1 for d, n in DOMAINBED_NUM_DOMAINS.items()})
             defaults["celeba"] = 4 if self.skew_mode == "groups" else 15
             defaults["spawrious"] = 2 if self.env_partition == "official" else 10
             self.num_clients = defaults.get(self.dataset, 2)
-        if self.dataset in ("pacs", "vlcs"):  # DomainBed leave-one-domain-out benchmarks
+        if self.dataset in DOMAINBED_DATASETS:  # DomainBed leave-one-domain-out benchmarks
             if self.test_domain is None:
-                self.test_domain = {"pacs": "cartoon", "vlcs": "VOC2007"}[self.dataset]
+                self.test_domain = DEFAULT_TEST_DOMAIN[self.dataset]
             if self.batch_size == 64:
                 self.batch_size = 32
             if self.eval_batch_size == 256:
@@ -189,11 +199,11 @@ class ExperimentConfig:
                     self.batch_size = max(1, 128 // (self.num_clients or 1))
                 if self.eval_batch_size == 256:
                     self.eval_batch_size = 128
-        if self.dataset in ("pacs", "vlcs", "fed_isic2019") and self.model == "simple_cnn":
+        if (self.dataset in DOMAINBED_DATASETS or self.dataset == "fed_isic2019") and self.model == "simple_cnn":
             self.model = "resnet18"
         if self.dataset == "fed_isic2019":
             if self.test_domain is None:
-                self.test_domain = "5"
+                self.test_domain = DEFAULT_TEST_DOMAIN["fed_isic2019"]
             if self.loss_type == "cross_entropy":
                 self.loss_type = "focal"
             if self.model_selection_metric == "val_acc":
@@ -205,12 +215,10 @@ class ExperimentConfig:
         if self.dataset in ("irm_prob_colored_mnist", "prob_colored_mnist", "synthetic"):
             self.normalize_imagenet = False
         if self.augmentation == "auto":
-            self.augmentation = {
-                "pacs": "domainbed",
-                "vlcs": "domainbed",
-                "spawrious": "domainbed",
-                "fed_isic2019": "flamby_isic",
-            }.get(self.dataset, "none")
+            if self.dataset in DOMAINBED_DATASETS or self.dataset == "spawrious":
+                self.augmentation = "domainbed"
+            else:
+                self.augmentation = "flamby_isic" if self.dataset == "fed_isic2019" else "none"
 
         if self.rounds_per_step is None:
             self.rounds_per_step = default_rounds_per_step(self.eval_every, self.total_steps)

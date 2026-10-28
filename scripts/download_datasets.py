@@ -5,6 +5,7 @@ Supports downloading and preparing:
 - PACS (Photo, Art Painting, Cartoon, Sketch - 7 classes)
 - VLCS (VOC2007, LabelMe, Caltech101, SUN09 - 5 classes)
 - Waterbirds (Waterbirds with spurious background correlation - Sagawa et al.)
+- Covid-CXR (5 chest X-ray sources, Salaudeen et al.; POLCOVID needs SYNAPSE_AUTH_TOKEN)
 
 Can be used as a standalone CLI tool or imported as a Python module.
 Supports offline/mock generation via --mock for testing and CI.
@@ -57,6 +58,26 @@ CELEBA_SHARDS = {"train": 19, "valid": 3, "test": 3}  # img_align+identity+attr 
 SPAWRIOUS_URL = "https://www.dropbox.com/s/hofkueo8qvaqlp3/spawrious224__entire_dataset.tar.gz?dl=1"
 
 USER_AGENT = "Mozilla/5.0 (compatible; fedig-dataset-downloader/1.0)"
+
+# Covid-CXR (Salaudeen et al.): one entry per source, extracted into <data_dir>/covid_cxr_raw/<domain>.
+COVID_CXR_SOURCES = {
+    "covid_chestxray": ["https://github.com/ieee8023/covid-chestxray-dataset/archive/refs/heads/master.zip"],
+    "covid_gr": ["https://github.com/ari-dasci/OD-covidgr/releases/download/1.0/COVIDGR_1.0.zip"],
+    # Public Kaggle datasets download without credentials.
+    "covid_qu_ex": ["https://www.kaggle.com/api/v1/datasets/download/anasmohammedtahir/covidqu"],
+    # Figshare articles of collection 10.6084/m9.figshare.c.5833484 (PNG + JSON per image, and the tables).
+    "cov_caldas": ["figshare:20152973", "figshare:20154041", "figshare:20152979", "figshare:20152967"],
+    # Synapse syn50877085 (needs SYNAPSE_AUTH_TOKEN): metadata TSVs and the original CXRs of each class.
+    "polcovid": [
+        "synapse:syn50907036",
+        "synapse:syn50907033",
+        "synapse:syn50907031",
+        "synapse:syn50908393",
+        "synapse:syn50908745",
+        "synapse:syn50907664",
+    ],
+}
+SYNAPSE_REPO = "https://repo-prod.prod.sagebase.org"
 
 
 def get_default_data_dir() -> str:
@@ -933,6 +954,104 @@ def download_spawrious(
     return target_dir
 
 
+def _json_request(url: str, token: str | None = None, body: dict | None = None) -> dict:
+    import json
+
+    headers = {"User-Agent": USER_AGENT, "Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    data = json.dumps(body).encode() if body is not None else None
+    with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers), timeout=60) as r:
+        return json.load(r)
+
+
+def _resolve_source(spec: str) -> list[tuple[str, str]]:
+    """``(url, file name)`` pairs of a Covid-CXR source entry (plain URL, ``figshare:<id>`` or ``synapse:<id>``)."""
+    kind, _, ident = spec.partition(":")
+    if kind == "figshare":
+        meta = _json_request(f"https://api.figshare.com/v2/articles/{ident}")
+        return [(f["download_url"], f["name"]) for f in meta["files"]]
+    if kind == "synapse":
+        token = os.environ.get("SYNAPSE_AUTH_TOKEN")
+        if not token:
+            raise PermissionError(
+                "SYNAPSE_AUTH_TOKEN is not set (synapse.org > Account Settings > Personal Access Tokens)"
+            )
+        entity = _json_request(f"{SYNAPSE_REPO}/repo/v1/entity/{ident}", token)
+        batch = _json_request(
+            f"{SYNAPSE_REPO}/file/v1/fileHandle/batch",
+            token,
+            {
+                "requestedFiles": [
+                    {
+                        "fileHandleId": entity["dataFileHandleId"],
+                        "associateObjectId": ident,
+                        "associateObjectType": "FileEntity",
+                    }
+                ],
+                "includePreSignedURLs": True,
+                "includeFileHandles": False,
+            },
+        )
+        return [(batch["requestedFiles"][0]["preSignedURL"], entity["name"])]
+    return [(spec, spec.rstrip("/").split("/")[-1].split("?")[0] + ("" if spec.endswith(".zip") else ".zip"))]
+
+
+def download_covid_cxr(
+    data_dir: str,
+    force: bool = False,
+    to_arrayrecord: bool = False,
+    image_size: int = 224,
+    test_domain: str = "covid_chestxray,covid_qu_ex",
+) -> str:
+    """Download the five Covid-CXR sources, normalize them (scripts/prepare_covid_cxr.py) and optionally pack them.
+
+    Raw downloads go to ``<data_dir>/covid_cxr_raw/<domain>`` and the prepared folders to ``<data_dir>/covid_cxr``.
+    POLCOVID needs ``SYNAPSE_AUTH_TOKEN``; a source that cannot be fetched is reported and skipped.
+    """
+    from scripts.prepare_covid_cxr import prepare_covid_cxr
+
+    raw_dir = os.path.join(data_dir, "covid_cxr_raw")
+    target_dir = os.path.join(data_dir, "covid_cxr")
+    for domain, specs in COVID_CXR_SOURCES.items():
+        dest = os.path.join(raw_dir, domain)
+        if os.path.isdir(dest) and os.listdir(dest) and not force:
+            print(f"[covid_cxr] {domain} already downloaded in {dest}. Skipping.")
+            continue
+        archive_dir = os.path.join(raw_dir, "_archives", domain)
+        try:
+            files = [f for spec in specs for f in _resolve_source(spec)]
+        except (PermissionError, urllib.error.URLError, KeyError) as e:
+            print(f"[covid_cxr] WARNING: skipping {domain}: {e}")
+            continue
+        archives = []
+        for url, name in files:
+            path = os.path.join(archive_dir, name)
+            if not (os.path.isfile(path) and not force) and not _download_file(url, path, timeout=300):
+                raise RuntimeError(f"Failed to download {name} for {domain}")
+            archives.append(path)
+        os.makedirs(dest, exist_ok=True)
+        for path in archives:
+            if zipfile.is_zipfile(path):
+                # One folder per archive: Cov-Caldas keeps its label only in the archive name ("POSITIVE - MIDS")
+                sub = os.path.join(dest, os.path.splitext(os.path.basename(path))[0])
+                print(f"[covid_cxr] Extracting {os.path.basename(path)} into {sub}...")
+                with zipfile.ZipFile(path) as zf:
+                    zf.extractall(sub)
+            else:
+                shutil.copy(path, dest)  # metadata tables
+        shutil.rmtree(archive_dir)
+
+    prepare_covid_cxr(raw_dir, target_dir)
+    if to_arrayrecord:
+        from scripts.convert_covid_cxr_to_arrayrecord import convert_covid_cxr_bundles
+
+        convert_covid_cxr_bundles(target_dir, test_domain.split(","), image_size=image_size)
+    _predownload_resnet18(False)
+    print(f"Covid-CXR ready at: {target_dir}")
+    return target_dir
+
+
 def download_all(
     data_dir: str,
     unpack: bool = True,
@@ -996,7 +1115,18 @@ def main():
         "--dataset",
         type=str,
         default="all",
-        choices=["all", "mnist", "pacs", "vlcs", "waterbirds", "camelyon17", "fed_isic2019", "celeba", "spawrious"],
+        choices=[
+            "all",
+            "mnist",
+            "pacs",
+            "vlcs",
+            "covid_cxr",
+            "waterbirds",
+            "camelyon17",
+            "fed_isic2019",
+            "celeba",
+            "spawrious",
+        ],
         help="Dataset to download, or 'all' for all benchmarks",
     )
     parser.add_argument(
@@ -1087,6 +1217,14 @@ def main():
             to_arrayrecord=args.to_arrayrecord,
             image_size=224 if args.image_size == 64 else args.image_size,
             test_domain=args.test_domain or "all",
+        )
+    elif args.dataset == "covid_cxr":
+        download_covid_cxr(
+            target_data_dir,
+            force=args.force,
+            to_arrayrecord=args.to_arrayrecord,
+            image_size=224 if args.image_size == 64 else args.image_size,
+            test_domain=args.test_domain or "covid_chestxray,covid_qu_ex",
         )
     elif args.dataset == "waterbirds":
         download_waterbirds(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)

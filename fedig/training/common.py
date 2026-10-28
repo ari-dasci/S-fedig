@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import optax
 from flax import nnx
 
-from fedig.config import ExperimentConfig
+from fedig.config import DOMAINBED_DATASETS, ExperimentConfig
 from fedig.data.augment import Augmentation, get_augmentation
 from fedig.methods.base import IMAGENET_MEAN, IMAGENET_STD, BaseFederatedMethod, TrainState
 from fedig.methods.fedavg import FedAvg
@@ -18,7 +18,7 @@ from fedig.methods.fedsr import FedSR
 from fedig.methods.vrex import CentralizedVReX
 from fedig.models import create_model
 
-IMAGENET_NORMALIZED_DATASETS = ("pacs", "vlcs", "fed_isic2019", "camelyon17", "waterbirds", "celeba", "spawrious")
+IMAGENET_NORMALIZED_DATASETS = (*DOMAINBED_DATASETS, "fed_isic2019", "camelyon17", "waterbirds", "celeba", "spawrious")
 IMAGENET_NORMALIZED_MODELS = ("resnet18", "resnet50", "resnet50_v1", "efficientnet_b0")
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# DomainBed leave-one-domain-out pipeline for DATASET=pacs|vlcs, one held-out test domain at a time:
+# DomainBed leave-one-domain-out pipeline for DATASET=pacs|vlcs|covid_cxr, one held-out test domain at a time:
 #   convert  ArrayRecord bundle <dataset>_<domain>_*       (scripts/convert_<dataset>_to_arrayrecord.py)
 #   sweep    Optuna sweeps of every method                 (study <method>-sweep-<dataset>-domain-<domain>-..., own DB)
 #   export   best trial per method -> configs/best_<dataset>_<domain>.json
@@ -21,7 +21,8 @@ DATASET=${DATASET:-pacs}
 case $DATASET in
     pacs) DEFAULT_DOMAINS="art_painting cartoon photo sketch" ;;
     vlcs) DEFAULT_DOMAINS="Caltech101 LabelMe SUN09 VOC2007" ;;
-    *) echo "DATASET must be pacs or vlcs, got '$DATASET'" >&2; exit 1 ;;
+    covid_cxr) DEFAULT_DOMAINS="covid_chestxray covid_qu_ex" ;;  # the two inverse-line sources (Salaudeen et al.)
+    *) echo "DATASET must be pacs, vlcs or covid_cxr, got '$DATASET'" >&2; exit 1 ;;
 esac
 DOMAINS=${DOMAINS:-$DEFAULT_DOMAINS}
 STAGES=${STAGES:-"convert sweep export seeds"}

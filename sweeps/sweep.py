@@ -15,7 +15,7 @@ import numpy as np
 import optuna
 
 from fedig.cli import add_benchmark_args, benchmark_kwargs
-from fedig.config import ExperimentConfig
+from fedig.config import DOMAINBED_DATASETS, ExperimentConfig
 from fedig.logging import WandbLogger
 from fedig.training.runner import run_training
 from sweeps.common import (
@@ -34,7 +34,7 @@ from sweeps.common import (
 )
 
 TWO_STAGE_DATASETS = ("camelyon17", "fed_isic2019")
-TPE_DATASETS = ("fed_isic2019", "pacs", "vlcs")
+TPE_DATASETS = ("fed_isic2019", *DOMAINBED_DATASETS)
 
 
 @dataclass(frozen=True)

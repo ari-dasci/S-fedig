@@ -28,6 +28,11 @@ embeddings = [
     "torch>=2.0.0",
     "torchvision>=0.15.0",
 ]
+prep = [
+    "pydicom>=2.4",  # scripts/prepare_covid_cxr.py: POLCOVID DICOMs
+    "pylibjpeg>=2.0",  # JPEG-Lossless compressed DICOMs
+    "pylibjpeg-libjpeg>=2.1",
+]
 
 [dependency-groups]
 dev = [
