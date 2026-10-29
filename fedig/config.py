@@ -172,6 +172,8 @@ class ExperimentConfig:
                 self.batch_size = 32
             if self.eval_batch_size == 256:
                 self.eval_batch_size = 64
+            if self.input_mode == "auto":
+                self.input_mode = "images"  # "embeddings": frozen ImageNet ResNet-18 features + MLP head
         if self.skew_mode == "groups":
             if self.dataset != "celeba":
                 raise ValueError(f"skew_mode='groups' is only defined for celeba, not {self.dataset}")

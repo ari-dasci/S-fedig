@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # DomainBed leave-one-domain-out pipeline for DATASET=pacs|vlcs|covid_cxr, one held-out test domain at a time:
 #   convert  ArrayRecord bundle <dataset>_<domain>_*       (scripts/convert_<dataset>_to_arrayrecord.py)
+#   extract  frozen ResNet-18 features of that bundle      (INPUT_MODE=embeddings only; scripts/extract_embeddings.py)
 #   sweep    Optuna sweeps of every method                 (study <method>-sweep-<dataset>-domain-<domain>-..., own DB)
 #   export   best trial per method -> configs/best_<dataset>_<domain>.json
 #   seeds    best configs over SEEDS                       (wandb group <method>_<dataset>_<domain>_resnet18)
@@ -10,6 +11,8 @@
 #   DATASET=vlcs ./scripts/run_domainbed_loo.sh
 #   DATA_DIR=/raid/data/PACS PARALLEL=2 ./scripts/run_domainbed_loo.sh
 #   DOMAINS="sketch photo" STAGES="export seeds" ./scripts/run_domainbed_loo.sh
+#   DATASET=covid_cxr INPUT_MODE=embeddings ./scripts/run_domainbed_loo.sh   (frozen ResNet-18 + MLP head; studies,
+#                                    configs and wandb groups get an "embeddings" suffix, so they never mix)
 #
 # Each domain writes its own Optuna DB (sqlite:///${STORAGE_PREFIX}_<domain>.db), so domains can run
 # in parallel without SQLite lock contention, and a rerun resumes the same studies instead of mixing
@@ -25,7 +28,13 @@ case $DATASET in
     *) echo "DATASET must be pacs, vlcs or covid_cxr, got '$DATASET'" >&2; exit 1 ;;
 esac
 DOMAINS=${DOMAINS:-$DEFAULT_DOMAINS}
-STAGES=${STAGES:-"convert sweep export seeds"}
+INPUT_MODE=${INPUT_MODE:-images}  # images (fine-tuned ResNet-18) | embeddings (frozen ResNet-18 + MLP head)
+case $INPUT_MODE in
+    images) DEFAULT_STAGES="convert sweep export seeds" ;;
+    embeddings) DEFAULT_STAGES="convert extract sweep export seeds" ;;
+    *) echo "INPUT_MODE must be images or embeddings, got '$INPUT_MODE'" >&2; exit 1 ;;
+esac
+STAGES=${STAGES:-$DEFAULT_STAGES}
 SEEDS=${SEEDS:-0,1,2,3,4,5,6,7,8,9}
 ROUNDS=${ROUNDS:-5120}
 EVAL_EVERY=${EVAL_EVERY:-64}
@@ -36,13 +45,14 @@ TRIALS=${TRIALS:-30}
 BASELINES=${BASELINES:-fedavg,fedsr,fediir,vrex}
 STORAGE_PREFIX=${STORAGE_PREFIX:-optuna_${DATASET}_v2}
 PARALLEL=${PARALLEL:-1}  # domains run concurrently (the H100 is far from saturated by one run)
-LOG_DIR=${LOG_DIR:-logs/${DATASET}_loo}
+LOG_DIR=${LOG_DIR:-logs/${DATASET}_loo$([[ $INPUT_MODE == embeddings ]] && echo _embeddings)}
 read -r -a extra_args <<<"${EXTRA_ARGS:-}"  # passed to every training command, e.g. EXTRA_ARGS="--no-log"
 
 data_args=()
 [[ -n "${DATA_DIR:-}" ]] && data_args=(--data-dir "$DATA_DIR")
 # Options that define the study names, so sweep and export must agree on them.
-study_args=(--datasets "$DATASET" --model resnet18 --rounds "$ROUNDS" --eval-every "$EVAL_EVERY" --metric "$METRIC")
+study_args=(--datasets "$DATASET" --model resnet18 --rounds "$ROUNDS" --eval-every "$EVAL_EVERY" --metric "$METRIC"
+    --input-mode "$INPUT_MODE")
 train_args=(--pretrained --rounds-per-step "$ROUNDS_PER_STEP" ${data_args[@]+"${data_args[@]}"}
     ${extra_args[@]+"${extra_args[@]}"})
 
@@ -68,17 +78,22 @@ run_domain() {
         echo "[$domain] best configs over seeds $SEEDS"
         uv run python scripts/run_best_configs.py --datasets "$DATASET" --model resnet18 "${train_args[@]}" \
             --methods "fedig,$BASELINES" --test-domain "$domain" --seeds "$SEEDS" \
-            --rounds "$ROUNDS" --eval-every "$EVAL_EVERY" --metric "$METRIC"
+            --rounds "$ROUNDS" --eval-every "$EVAL_EVERY" --metric "$METRIC" --input-mode "$INPUT_MODE"
     fi
 }
 
 mkdir -p "$LOG_DIR"
 if has_stage convert; then
     for domain in $DOMAINS; do
-        echo "[$domain] converting ArrayRecord bundle"
+		echo "[$domain] converting ArrayRecord bundle"
         uv run python scripts/convert_"${DATASET}"_to_arrayrecord.py --test-domain "$domain" \
             ${data_args[@]+"${data_args[@]}"} 2>&1 | tee "$LOG_DIR/convert_${domain}.log"
     done
+fi
+if has_stage extract; then
+    echo "[$DOMAINS] extracting frozen ResNet-18 features"
+    uv run python scripts/extract_embeddings.py --dataset "$DATASET" --test-domain "${DOMAINS// /,}" \
+        ${data_args[@]+"${data_args[@]}"} 2>&1 | tee "$LOG_DIR/extract.log"
 fi
 
 failed=0

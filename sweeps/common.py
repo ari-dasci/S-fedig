@@ -8,6 +8,8 @@ from typing import Any
 import numpy as np
 import optuna
 
+from fedig.config import DOMAINBED_DATASETS
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -77,7 +79,8 @@ def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
 
     CelebA and Spawrious: the input mode (frozen embeddings, or end-to-end images with the model name), for Spawrious
     a non-official client partition, label noise and the test-holdout validation, a loss-based selection metric (``val_loss``) and
-    the selection start (``sel50``). Optuna study names do not otherwise contain the selection metric. Every dataset:
+    the selection start (``sel50``). DomainBed datasets: ``embeddings`` for the frozen ResNet-18 features (fine-tuned
+    images add nothing). Optuna study names do not otherwise contain the selection metric. Every dataset:
     hyperparameters held fixed in the sweep (:func:`fixed_variant`). Empty for other datasets without fixed
     hyperparameters, so existing study and config names are unchanged.
     """
@@ -94,6 +97,8 @@ def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
             parts.append(cfg.model_selection_metric)
         if cfg.selection_start_fraction:
             parts.append(f"sel{round(100 * cfg.selection_start_fraction)}")
+    if cfg.dataset in DOMAINBED_DATASETS and cfg.input_mode == "embeddings":
+        parts.append("embeddings")
     if fixed_variant(fixed):
         parts.append(fixed_variant(fixed))
     return "-".join(parts)

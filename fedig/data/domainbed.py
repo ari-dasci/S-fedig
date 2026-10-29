@@ -22,6 +22,8 @@ from fedig.data.base import DatasetSplit, VectorizedClientDataLoader
 DOMAINBED_PROTOCOL = "domainbed_train_domain_val"
 DOMAINBED_VAL_FRACTION = 0.2
 DOMAINBED_SPLIT_SEED = 0
+# Frozen ImageNet backbone of the ``embeddings`` input mode (``<name>_<test>_resnet18.npz`` next to the bundle).
+DOMAINBED_EMBEDDING_BACKBONE = "resnet18"
 
 _ENV_VARS = ("DATA_DIR", "FEDIG_DATA_DIR", "FEDDACI_DATA_DIR")
 
@@ -46,6 +48,9 @@ class DomainBedSpec:
 
     def bundle_prefix(self, test_domain: str) -> str:
         return f"{self.name}_{self.canonical_domain(test_domain).lower()}"
+
+    def embeddings_file(self, test_domain: str) -> str:
+        return f"{self.bundle_prefix(test_domain)}_{DOMAINBED_EMBEDDING_BACKBONE}.npz"
 
 
 def _find_domain_dir(base: str, domains: tuple[str, ...], max_depth: int = 2) -> str | None:
@@ -171,6 +176,7 @@ def create_domainbed_federated(
     seed: int = 42,
     val_fraction: float = DOMAINBED_VAL_FRACTION,
     split_seed: int = DOMAINBED_SPLIT_SEED,
+    input_mode: str = "images",
     worker_count: int = 0,
     num_threads: int = 0,
     prefetch_buffer_size: int = 2,
@@ -179,12 +185,28 @@ def create_domainbed_federated(
 
     Uses a precomputed ArrayRecord bundle when one matching the protocol, test domain, image size and
     split exists (see :func:`convert_domainbed_to_arrayrecord`); otherwise loads domain folders in memory.
+    ``input_mode="embeddings"`` loads the frozen ResNet-18 features of that bundle instead
+    (``scripts/extract_embeddings.py``), the same split as float32 vectors.
 
     Returns:
         (train_loader, val_split, test_split)
     """
     test_domain = spec.canonical_domain(test_domain)
     resolved_dir = resolve_domainbed_dir(spec, data_dir)
+    if input_mode == "embeddings":
+        return load_domainbed_embeddings(
+            spec,
+            test_domain,
+            [data_dir, resolved_dir],
+            batch_size=batch_size,
+            max_samples_eval=max_samples_eval,
+            seed=seed,
+            val_fraction=val_fraction,
+            split_seed=split_seed,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
+        )
 
     bundle = find_arrayrecord_bundle(
         [data_dir, resolved_dir],
@@ -247,6 +269,47 @@ def create_domainbed_federated(
         prefetch_buffer_size=prefetch_buffer_size,
     )
     return train_loader, val_split, test_split
+
+
+def load_domainbed_embeddings(
+    spec: DomainBedSpec,
+    test_domain: str,
+    dirs: list[str | None],
+    batch_size: int,
+    max_samples_eval: int | None,
+    seed: int,
+    val_fraction: float,
+    split_seed: int,
+    worker_count: int = 0,
+    num_threads: int = 0,
+    prefetch_buffer_size: int = 2,
+) -> tuple[VectorizedClientDataLoader, DatasetSplit, DatasetSplit]:
+    """Frozen-backbone features of a bundle: one client per training domain (the bundle's CSR offsets)."""
+    name = spec.embeddings_file(test_domain)
+    path = next((os.path.join(d, name) for d in dirs if d and os.path.isfile(os.path.join(d, name))), None)
+    if path is None:
+        raise FileNotFoundError(
+            f"input_mode='embeddings' but {name} not found; run scripts/extract_embeddings.py --dataset {spec.name}"
+        )
+    meta = np.load(path)
+    expected = {"protocol": DOMAINBED_PROTOCOL, "test_domain": test_domain, "val_fraction": val_fraction}
+    expected["split_seed"] = split_seed
+    stale = {k: meta[k].item() for k, v in expected.items() if meta[k].item() != v}
+    if stale:
+        raise ValueError(f"{path} was extracted from another split ({stale}); re-extract it")
+    off = meta["offsets"]
+    x, y = meta["train_x"], meta["train_y"]
+    loader = VectorizedClientDataLoader(
+        [(x[a:b], y[a:b]) for a, b in zip(off[:-1], off[1:])],
+        batch_size=batch_size,
+        seed=seed,
+        worker_count=worker_count,
+        num_threads=num_threads,
+        prefetch_buffer_size=prefetch_buffer_size,
+    )
+    val = DatasetSplit(x=meta["val_x"][:max_samples_eval], y=meta["val_y"][:max_samples_eval])
+    test = DatasetSplit(x=meta["test_x"][:max_samples_eval], y=meta["test_y"][:max_samples_eval])
+    return loader, val, test
 
 
 # ----------------------------------------------------------------------------- ArrayRecord conversion
@@ -351,6 +414,7 @@ def convert_domainbed_to_arrayrecord(
 
 
 __all__ = [
+    "DOMAINBED_EMBEDDING_BACKBONE",
     "DOMAINBED_PROTOCOL",
     "DOMAINBED_SPLIT_SEED",
     "DOMAINBED_VAL_FRACTION",
@@ -361,6 +425,7 @@ __all__ = [
     "domainbed_holdout",
     "list_domain_files",
     "load_domain_images",
+    "load_domainbed_embeddings",
     "read_domain_records",
     "resolve_domainbed_dir",
 ]

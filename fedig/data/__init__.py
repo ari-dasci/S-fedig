@@ -102,6 +102,7 @@ def get_federated_data(
             max_samples_eval=config.max_samples_eval,
             seed=seed,
             val_fraction=config.val_fraction,
+            input_mode=config.input_mode,
             worker_count=worker_count,
             num_threads=num_threads,
             prefetch_buffer_size=prefetch_buffer_size,

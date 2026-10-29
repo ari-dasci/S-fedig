@@ -20,7 +20,13 @@ BENCHMARK_FIELDS = ("input_mode", "env_partition", "val_source", "test_holdout_f
 
 def add_benchmark_args(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
     """CelebA / Spawrious data options (:data:`BENCHMARK_FIELDS`), read back with :func:`benchmark_kwargs`."""
-    p.add_argument("--input-mode", type=str, default="auto", choices=_choices("input_mode"), help="CelebA/Spawrious")
+    p.add_argument(
+        "--input-mode",
+        type=str,
+        default="auto",
+        choices=_choices("input_mode"),
+        help="CelebA/Spawrious; PACS/VLCS/Covid-CXR: 'embeddings' = frozen ResNet-18 + MLP head",
+    )
     p.add_argument("--env-partition", type=str, default="official", choices=_choices("env_partition"))
     p.add_argument("--val-source", type=str, default="train_domain", choices=_choices("val_source"), help="Spawrious")
     p.add_argument("--test-holdout-fraction", type=float, default=0.05)

@@ -140,3 +140,26 @@ def test_arrayrecord_bundle_matches_in_memory_split(tmp_path):
     _, val_m, test_m = get_federated_data(ExperimentConfig(data_dir=str(root), **kw))
     np.testing.assert_array_equal(np.asarray(test_b.y), np.asarray(test_m.y))
     np.testing.assert_array_equal(np.asarray(val_b.y), np.asarray(val_m.y))
+
+
+def test_embeddings_mode_matches_bundle_split(tmp_path):
+    from scripts.extract_embeddings import extract_domainbed, make_feature_fn
+    from sweeps.common import config_variant
+
+    root = _prepared(tmp_path)
+    out = tmp_path / "bundle"
+    convert_domainbed_to_arrayrecord(
+        COVID_CXR_SPEC, read_domain_records(COVID_CXR_SPEC, str(root)), str(out), "polcovid", 32
+    )
+    [(path, arrays)] = extract_domainbed("covid_cxr", ["POLCOVID"], str(out), 8, make_feature_fn(False, "resnet18"))
+    assert path == str(out / "covid_cxr_polcovid_resnet18.npz") and arrays["train_x"].shape[1] == 512
+    np.savez(path, **arrays)
+
+    kw = dict(dataset="covid_cxr", test_domain="polcovid", data_dir=str(out), image_shape=(32, 32, 3), batch_size=4)
+    emb = ExperimentConfig(input_mode="embeddings", **kw)
+    loader, val, test = get_federated_data(emb)
+    _, val_img, test_img = get_federated_data(ExperimentConfig(**kw))
+    assert loader.num_clients == 4 and next(iter(loader))["x"].shape == (4, 4, 512)
+    np.testing.assert_array_equal(np.asarray(val.y), np.asarray(val_img.y))
+    np.testing.assert_array_equal(np.asarray(test.y), np.asarray(test_img.y))
+    assert (config_variant(emb), config_variant(ExperimentConfig(**kw))) == ("embeddings", "")
