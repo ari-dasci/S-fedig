@@ -920,6 +920,24 @@ def download_celeba(
     return target_dir
 
 
+def download_civil_comments(data_dir: str, force: bool = False) -> str:
+    """Download the WILDS CivilComments parquet (HF ``pietrolesci/civilcomments-wilds``, ~115 MB) into data_dir.
+
+    The DistilBERT embeddings are extracted separately on the GPU:
+    ``uv run --extra text python scripts/extract_embeddings.py --dataset civil_comments``.
+    """
+    from fedig.data.civil_comments import CIVIL_COMMENTS_HF_REPO, parquet_files
+
+    target_dir = os.path.join(data_dir, "civil_comments")
+    os.makedirs(target_dir, exist_ok=True)
+    if (force or not parquet_files(target_dir)) and not _hf_download(
+        CIVIL_COMMENTS_HF_REPO, target_dir, allow_patterns="data/*.parquet"
+    ):
+        raise RuntimeError(f"Failed to download {CIVIL_COMMENTS_HF_REPO}")
+    print(f"CivilComments ready at: {target_dir}")
+    return target_dir
+
+
 def download_spawrious(
     data_dir: str,
     force: bool = False,
@@ -1121,6 +1139,7 @@ def main():
             "pacs",
             "vlcs",
             "covid_cxr",
+            "civil_comments",
             "waterbirds",
             "camelyon17",
             "fed_isic2019",
@@ -1226,6 +1245,8 @@ def main():
             image_size=224 if args.image_size == 64 else args.image_size,
             test_domain=args.test_domain or "covid_chestxray,covid_qu_ex",
         )
+    elif args.dataset == "civil_comments":
+        download_civil_comments(target_data_dir, force=args.force)
     elif args.dataset == "waterbirds":
         download_waterbirds(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
     elif args.dataset == "camelyon17":

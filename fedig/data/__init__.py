@@ -32,6 +32,7 @@ from fedig.data.camelyon17 import (
     resolve_camelyon17_dir,
 )
 from fedig.data.celeba import create_celeba_federated, resolve_celeba_dir
+from fedig.data.civil_comments import create_civil_comments_federated
 from fedig.data.colored_mnist import (
     create_irm_prob_colored_mnist,
     create_prob_colored_mnist,
@@ -103,6 +104,19 @@ def get_federated_data(
             seed=seed,
             val_fraction=config.val_fraction,
             input_mode=config.input_mode,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
+        )
+    elif dataset == "civil_comments":
+        return create_civil_comments_federated(
+            config.test_domain,
+            batch_size=batch_size,
+            num_clients=config.num_clients,
+            data_dir=config.data_dir,
+            max_samples_eval=config.max_samples_eval,
+            seed=seed,
+            val_fraction=config.val_fraction,
             worker_count=worker_count,
             num_threads=num_threads,
             prefetch_buffer_size=prefetch_buffer_size,

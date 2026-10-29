@@ -9,6 +9,7 @@ Images stay uint8 up to the device; /255 + ImageNet normalization run inside the
     uv run python scripts/extract_embeddings.py --dataset spawrious   # every Spawrious image (all benchmarks)
     uv run python scripts/extract_embeddings.py --dataset waterbirds  # from metadata.csv + images (JAX re-extraction)
     uv run python scripts/extract_embeddings.py --dataset covid_cxr   # ResNet-18, every DomainBed bundle found
+    uv run --extra text python scripts/extract_embeddings.py --dataset civil_comments  # DistilBERT [CLS]
 
 Outputs (next to the source data unless ``--output``):
   * celeba / waterbirds: ``<name>_resnet50.npz`` with ``{train,val,test}_{x,y,groups}`` (the Waterbirds layout)
@@ -16,6 +17,8 @@ Outputs (next to the source data unless ``--output``):
   * pacs / vlcs / covid_cxr: ``<name>_<test>_resnet18.npz`` per leave-one-domain-out bundle, with
     ``{train,val,test}_{x,y}``, the client ``offsets`` and the bundle's split metadata (ImageNet torchvision
     ResNet-18 weights, eval-mode BatchNorm: the frozen-backbone / linear-probe setting of Salaudeen et al.)
+  * civil_comments: ``civil_comments_distilbert.npz`` with ``x`` (768-d [CLS] of ``distilbert-base-uncased``, at most
+    512 tokens), ``y``, ``group`` (the 16 identity x toxicity groups) and ``id`` of the single-identity comments
 """
 
 import argparse
@@ -198,22 +201,85 @@ def extract_domainbed(
     return outputs
 
 
+TEXT_BUCKETS = (64, 128, 256, 512)  # token lengths; one compilation each, the padding mask keeps [CLS] unchanged
+
+
+def extract_civil_comments(
+    data_dir: str | None, batch_size: int, max_samples: int | None = None
+) -> tuple[str, dict[str, np.ndarray]]:
+    """Frozen DistilBERT [CLS] embeddings of the single-identity CivilComments comments (Salaudeen et al.)."""
+    from fedig.data.civil_comments import (
+        CIVIL_COMMENTS_EMBEDDINGS,
+        CIVIL_COMMENTS_GROUPS,
+        CIVIL_COMMENTS_PROTOCOL,
+        parquet_files,
+        read_civil_comments,
+        resolve_civil_comments_dir,
+    )
+    from fedig.models.distilbert import DistilBertEncoder, load_distilbert_tokenizer, load_pretrained_distilbert_weights
+
+    root = resolve_civil_comments_dir(data_dir)
+    if root is None or not parquet_files(root):
+        raise FileNotFoundError("CivilComments parquet not found; run download_datasets.py --dataset civil_comments")
+    data = read_civil_comments(root)
+    if max_samples is not None and max_samples < len(data["y"]):  # smoke tests: a random subset of every group
+        keep = np.sort(np.random.default_rng(0).permutation(len(data["y"]))[:max_samples])
+        data = {k: v[keep] for k, v in data.items()}
+    for g, name in enumerate(CIVIL_COMMENTS_GROUPS):
+        print(f"  Env {g:2d} {name:<26} {int(np.sum(data['group'] == g)):6d} comments")
+
+    tokens = [e.ids for e in load_distilbert_tokenizer(TEXT_BUCKETS[-1]).encode_batch(list(data["text"]))]
+    model = DistilBertEncoder(rngs=nnx.Rngs(0))
+    load_pretrained_distilbert_weights(model)
+    graphdef, state = nnx.split(model)
+
+    @jax.jit
+    def forward(state, packed):  # (B, 2, T): token ids and attention mask
+        return nnx.merge(graphdef, state)(packed[:, 0], packed[:, 1])
+
+    feature_fn = lambda packed: np.asarray(forward(state, jnp.asarray(packed)))  # noqa: E731
+    lengths = np.array([len(t) for t in tokens])
+    bucket_of = np.searchsorted(TEXT_BUCKETS, lengths)
+    x = np.empty((len(tokens), 768), np.float32)
+    for b, width in enumerate(TEXT_BUCKETS):
+        rows = np.flatnonzero(bucket_of == b)
+        print(f"  {len(rows)} comments with <= {width} tokens")
+
+        def get_batch(start: int, stop: int, rows=rows, width=width) -> tuple[np.ndarray, np.ndarray]:
+            packed = np.zeros((stop - start, 2, width), np.int32)
+            for i, r in enumerate(rows[start:stop]):
+                packed[i, 0, : lengths[r]] = tokens[r]
+                packed[i, 1, : lengths[r]] = 1
+            return packed, data["y"][rows[start:stop]]
+
+        if len(rows):
+            x[rows] = extract(len(rows), get_batch, feature_fn, batch_size)[0]
+    arrays = {k: data[k] for k in ("y", "group", "id")}
+    arrays.update(x=x, protocol=CIVIL_COMMENTS_PROTOCOL, groups=np.array(CIVIL_COMMENTS_GROUPS), max_tokens=512)
+    return os.path.join(root, CIVIL_COMMENTS_EMBEDDINGS), arrays
+
+
 EXTRACTORS = {"celeba": extract_celeba, "spawrious": extract_spawrious, "waterbirds": extract_waterbirds}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Extract frozen ImageNet ResNet embeddings in JAX.")
-    parser.add_argument("--dataset", required=True, choices=sorted([*EXTRACTORS, *DOMAINBED_DATASETS]))
+    parser.add_argument(
+        "--dataset", required=True, choices=sorted([*EXTRACTORS, *DOMAINBED_DATASETS, "civil_comments"])
+    )
     parser.add_argument("--data-dir", type=str, default=None)
     parser.add_argument("--output", type=str, default=None, help="Output .npz (default: next to the data).")
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument(
         "--test-domain", type=str, default="all", help="DomainBed datasets: held-out domains, comma-separated or all"
     )
+    parser.add_argument("--max-samples", type=int, default=None, help="civil_comments: random subset (smoke tests)")
     args = parser.parse_args()
 
     print(f"JAX devices: {jax.devices()}")
-    if args.dataset in DOMAINBED_DATASETS:
+    if args.dataset == "civil_comments":
+        outputs = [extract_civil_comments(args.data_dir, args.batch_size, args.max_samples)]
+    elif args.dataset in DOMAINBED_DATASETS:
         from fedig.data import DOMAINBED_SPECS
         from fedig.data.domainbed import DOMAINBED_EMBEDDING_BACKBONE
 

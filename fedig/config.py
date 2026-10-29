@@ -12,7 +12,13 @@ MAX_DEFAULT_ROUNDS_PER_STEP = 32
 # domain); each has a ``DomainBedSpec`` registered in ``fedig.data.DOMAINBED_SPECS``.
 DOMAINBED_DATASETS = ("pacs", "vlcs", "covid_cxr")
 DOMAINBED_NUM_DOMAINS = {"pacs": 4, "vlcs": 4, "covid_cxr": 5}
-DEFAULT_TEST_DOMAIN = {"pacs": "cartoon", "vlcs": "VOC2007", "covid_cxr": "covid_chestxray", "fed_isic2019": "5"}
+DEFAULT_TEST_DOMAIN = {
+    "pacs": "cartoon",
+    "vlcs": "VOC2007",
+    "covid_cxr": "covid_chestxray",
+    "fed_isic2019": "5",
+    "civil_comments": "male_nontoxic",  # Env 1 of Salaudeen et al. (inverse line, R = -0.47)
+}
 
 
 def get_dataset_metadata(dataset: str) -> tuple[tuple[int, int, int], int]:
@@ -55,6 +61,7 @@ class ExperimentConfig:
         "pacs",
         "vlcs",
         "covid_cxr",
+        "civil_comments",
         "waterbirds",
         "camelyon17",
         "fed_isic2019",
@@ -160,7 +167,7 @@ class ExperimentConfig:
         if self.image_shape == (28, 28, 3) and default_shape != (28, 28, 3):
             self.image_shape = default_shape
         if self.num_clients is None:
-            defaults = {"fed_isic2019": 5, "camelyon17": 3}
+            defaults = {"fed_isic2019": 5, "camelyon17": 3, "civil_comments": 15}
             defaults.update({d: n - 1 for d, n in DOMAINBED_NUM_DOMAINS.items()})
             defaults["celeba"] = 4 if self.skew_mode == "groups" else 15
             defaults["spawrious"] = 2 if self.env_partition == "official" else 10
@@ -174,6 +181,16 @@ class ExperimentConfig:
                 self.eval_batch_size = 64
             if self.input_mode == "auto":
                 self.input_mode = "images"  # "embeddings": frozen ImageNet ResNet-18 features + MLP head
+        if self.dataset == "civil_comments":  # frozen DistilBERT embeddings + MLP head, 16 groups leave-one-out
+            if self.input_mode == "images":
+                raise ValueError("civil_comments only has (DistilBERT) embeddings")
+            self.input_mode = "embeddings"
+            if self.test_domain is None:
+                self.test_domain = DEFAULT_TEST_DOMAIN["civil_comments"]
+            if self.model == "simple_cnn":
+                self.model = "mlp"
+            if self.batch_size == 64:
+                self.batch_size = 32
         if self.skew_mode == "groups":
             if self.dataset != "celeba":
                 raise ValueError(f"skew_mode='groups' is only defined for celeba, not {self.dataset}")

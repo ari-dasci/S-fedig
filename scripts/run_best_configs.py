@@ -52,8 +52,10 @@ DEFAULT_BEST_CONFIGS = {
 
 
 def _model_of(args: argparse.Namespace, dataset: str) -> str:
-    """--model, else ResNet-50 for CelebA / Spawrious and ResNet-18 otherwise."""
-    return args.model or ("resnet50" if dataset in ("celeba", "spawrious") else "resnet18")
+    """--model, else ResNet-50 for CelebA / Spawrious, the MLP head for CivilComments and ResNet-18 otherwise."""
+    return args.model or {"celeba": "resnet50", "spawrious": "resnet50", "civil_comments": "mlp"}.get(
+        dataset, "resnet18"
+    )
 
 
 def _variant_probe(args: argparse.Namespace, dataset: str, test_domain: str | None) -> ExperimentConfig:
@@ -122,7 +124,7 @@ def main():
         "--model",
         type=str,
         default=None,
-        choices=["simple_cnn", "resnet18", "resnet50", "resnet50_v1", "efficientnet_b0", "efficientnet"],
+        choices=["simple_cnn", "resnet18", "resnet50", "resnet50_v1", "efficientnet_b0", "efficientnet", "mlp"],
         help="Backbone architecture",
     )
     parser.add_argument(

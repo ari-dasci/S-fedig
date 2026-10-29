@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# DomainBed leave-one-domain-out pipeline for DATASET=pacs|vlcs|covid_cxr, one held-out test domain at a time:
+# DomainBed leave-one-domain-out pipeline for DATASET=pacs|vlcs|covid_cxr|civil_comments, one held-out domain at a time:
 #   convert  ArrayRecord bundle <dataset>_<domain>_*       (scripts/convert_<dataset>_to_arrayrecord.py)
 #   extract  frozen ResNet-18 features of that bundle      (INPUT_MODE=embeddings only; scripts/extract_embeddings.py)
+#            civil_comments: DistilBERT features of every comment, once (it has no bundles, nothing to convert)
 #   sweep    Optuna sweeps of every method                 (study <method>-sweep-<dataset>-domain-<domain>-..., own DB)
 #   export   best trial per method -> configs/best_<dataset>_<domain>.json
-#   seeds    best configs over SEEDS                       (wandb group <method>_<dataset>_<domain>_resnet18)
+#   seeds    best configs over SEEDS                       (wandb group <method>_<dataset>_<domain>_<model>)
 #
 # Usage (from anywhere; every setting below can be overridden through the environment):
 #   ./scripts/run_domainbed_loo.sh                       (PACS; ./scripts/run_pacs_loo.sh is the same)
@@ -13,6 +14,7 @@
 #   DOMAINS="sketch photo" STAGES="export seeds" ./scripts/run_domainbed_loo.sh
 #   DATASET=covid_cxr INPUT_MODE=embeddings ./scripts/run_domainbed_loo.sh   (frozen ResNet-18 + MLP head; studies,
 #                                    configs and wandb groups get an "embeddings" suffix, so they never mix)
+#   DATASET=civil_comments ./scripts/run_domainbed_loo.sh  (16 identity x toxicity groups; DistilBERT + MLP head)
 #
 # Each domain writes its own Optuna DB (sqlite:///${STORAGE_PREFIX}_<domain>.db), so domains can run
 # in parallel without SQLite lock contention, and a rerun resumes the same studies instead of mixing
@@ -25,13 +27,17 @@ case $DATASET in
     pacs) DEFAULT_DOMAINS="art_painting cartoon photo sketch" ;;
     vlcs) DEFAULT_DOMAINS="Caltech101 LabelMe SUN09 VOC2007" ;;
     covid_cxr) DEFAULT_DOMAINS="covid_chestxray covid_qu_ex" ;;  # the two inverse-line sources (Salaudeen et al.)
-    *) echo "DATASET must be pacs, vlcs or covid_cxr, got '$DATASET'" >&2; exit 1 ;;
+    # Env 1 (the paper's inverse-line headline, R = -0.47) and its positive counterpart Env 0 (R = +0.28)
+    civil_comments) DEFAULT_DOMAINS="male_nontoxic male_toxic" INPUT_MODE=embeddings MODEL=${MODEL:-mlp} ;;
+    *) echo "DATASET must be pacs, vlcs, covid_cxr or civil_comments, got '$DATASET'" >&2; exit 1 ;;
 esac
 DOMAINS=${DOMAINS:-$DEFAULT_DOMAINS}
+MODEL=${MODEL:-resnet18}
 INPUT_MODE=${INPUT_MODE:-images}  # images (fine-tuned ResNet-18) | embeddings (frozen ResNet-18 + MLP head)
-case $INPUT_MODE in
-    images) DEFAULT_STAGES="convert sweep export seeds" ;;
-    embeddings) DEFAULT_STAGES="convert extract sweep export seeds" ;;
+case $DATASET/$INPUT_MODE in
+    civil_comments/*) DEFAULT_STAGES="extract sweep export seeds" ;;
+    */images) DEFAULT_STAGES="convert sweep export seeds" ;;
+    */embeddings) DEFAULT_STAGES="convert extract sweep export seeds" ;;
     *) echo "INPUT_MODE must be images or embeddings, got '$INPUT_MODE'" >&2; exit 1 ;;
 esac
 STAGES=${STAGES:-$DEFAULT_STAGES}
@@ -45,13 +51,13 @@ TRIALS=${TRIALS:-30}
 BASELINES=${BASELINES:-fedavg,fedsr,fediir,vrex}
 STORAGE_PREFIX=${STORAGE_PREFIX:-optuna_${DATASET}_v2}
 PARALLEL=${PARALLEL:-1}  # domains run concurrently (the H100 is far from saturated by one run)
-LOG_DIR=${LOG_DIR:-logs/${DATASET}_loo$([[ $INPUT_MODE == embeddings ]] && echo _embeddings)}
+LOG_DIR=${LOG_DIR:-logs/${DATASET}_loo$([[ $INPUT_MODE == embeddings && $DATASET != civil_comments ]] && echo _embeddings)}
 read -r -a extra_args <<<"${EXTRA_ARGS:-}"  # passed to every training command, e.g. EXTRA_ARGS="--no-log"
 
 data_args=()
 [[ -n "${DATA_DIR:-}" ]] && data_args=(--data-dir "$DATA_DIR")
 # Options that define the study names, so sweep and export must agree on them.
-study_args=(--datasets "$DATASET" --model resnet18 --rounds "$ROUNDS" --eval-every "$EVAL_EVERY" --metric "$METRIC"
+study_args=(--datasets "$DATASET" --model "$MODEL" --rounds "$ROUNDS" --eval-every "$EVAL_EVERY" --metric "$METRIC"
     --input-mode "$INPUT_MODE")
 train_args=(--pretrained --rounds-per-step "$ROUNDS_PER_STEP" ${data_args[@]+"${data_args[@]}"}
     ${extra_args[@]+"${extra_args[@]}"})
@@ -76,7 +82,7 @@ run_domain() {
     fi
     if has_stage seeds; then
         echo "[$domain] best configs over seeds $SEEDS"
-        uv run python scripts/run_best_configs.py --datasets "$DATASET" --model resnet18 "${train_args[@]}" \
+        uv run python scripts/run_best_configs.py --datasets "$DATASET" --model "$MODEL" "${train_args[@]}" \
             --methods "fedig,$BASELINES" --test-domain "$domain" --seeds "$SEEDS" \
             --rounds "$ROUNDS" --eval-every "$EVAL_EVERY" --metric "$METRIC" --input-mode "$INPUT_MODE"
     fi
@@ -90,7 +96,11 @@ if has_stage convert; then
             ${data_args[@]+"${data_args[@]}"} 2>&1 | tee "$LOG_DIR/convert_${domain}.log"
     done
 fi
-if has_stage extract; then
+if has_stage extract && [[ $DATASET == civil_comments ]]; then
+    echo "extracting DistilBERT features of every comment"
+    uv run --extra text python scripts/extract_embeddings.py --dataset civil_comments \
+        ${data_args[@]+"${data_args[@]}"} 2>&1 | tee "$LOG_DIR/extract.log"
+elif has_stage extract; then
     echo "[$DOMAINS] extracting frozen ResNet-18 features"
     uv run python scripts/extract_embeddings.py --dataset "$DATASET" --test-domain "${DOMAINS// /,}" \
         ${data_args[@]+"${data_args[@]}"} 2>&1 | tee "$LOG_DIR/extract.log"
