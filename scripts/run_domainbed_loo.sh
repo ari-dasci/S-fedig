@@ -21,6 +21,7 @@
 # them with older sweeps. Logs go to ${LOG_DIR}/<domain>.log.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export PYTHONUNBUFFERED=1  # stream progress through tee and into the logs instead of block-buffering it
 
 DATASET=${DATASET:-pacs}
 case $DATASET in
@@ -51,7 +52,9 @@ TRIALS=${TRIALS:-30}
 BASELINES=${BASELINES:-fedavg,fedsr,fediir,vrex}
 STORAGE_PREFIX=${STORAGE_PREFIX:-optuna_${DATASET}_v2}
 PARALLEL=${PARALLEL:-1}  # domains run concurrently (the H100 is far from saturated by one run)
-LOG_DIR=${LOG_DIR:-logs/${DATASET}_loo$([[ $INPUT_MODE == embeddings && $DATASET != civil_comments ]] && echo _embeddings)}
+log_suffix=""
+[[ $INPUT_MODE == embeddings && $DATASET != civil_comments ]] && log_suffix=_embeddings  # never mix with fine-tuned logs
+LOG_DIR=${LOG_DIR:-logs/${DATASET}_loo${log_suffix}}
 read -r -a extra_args <<<"${EXTRA_ARGS:-}"  # passed to every training command, e.g. EXTRA_ARGS="--no-log"
 
 data_args=()
