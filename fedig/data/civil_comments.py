@@ -114,7 +114,9 @@ def create_civil_comments_federated(
         raise ValueError(f"{path} was built with protocol {data['protocol'].item()!r}; re-extract it")
     x, y, group = data["x"], data["y"], data["group"]
 
-    train_groups = [g for g in CIVIL_COMMENTS_GROUPS if g != test_domain][:num_clients]
+    train_groups = [g for g in CIVIL_COMMENTS_GROUPS if g != test_domain]
+    if num_clients is not None and num_clients != len(train_groups):
+        raise ValueError(f"civil_comments has one client per training group ({len(train_groups)}), not {num_clients}")
     clients, val_idx = [], []
     for g in train_groups:
         gi = CIVIL_COMMENTS_GROUPS.index(g)

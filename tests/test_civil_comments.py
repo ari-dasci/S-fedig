@@ -1,5 +1,10 @@
 """CivilComments (Salaudeen et al.): single-identity groups and the leave-one-group-out federated split."""
 
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -62,3 +67,33 @@ def test_leave_one_group_out(tmp_path):
     assert len(val.y) == 15 * 2 and set(val.groups) == set(range(16)) - {1}
     with pytest.raises(ValueError):
         ExperimentConfig(dataset="civil_comments", input_mode="images")
+    # A client count that does not cover every training group must fail, not silently drop groups.
+    with pytest.raises(ValueError, match="one client per training group"):
+        get_federated_data(ExperimentConfig(dataset="civil_comments", data_dir=str(tmp_path), num_clients=3))
+
+
+def test_seed_runs_use_the_sweep_client_count(tmp_path, monkeypatch):
+    """run_best_configs without --clients resolves the same per-dataset count as the sweeps (15, not 3)."""
+    spec = importlib.util.spec_from_file_location(
+        "run_best_configs", Path(__file__).resolve().parent.parent / "scripts" / "run_best_configs.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    configs = []
+
+    def fake_run_training(config, logger=None):
+        configs.append(config)
+        return {"test_acc": 0.5, "test_bal_acc": 0.5, "best_val_acc": 0.5}
+
+    best = tmp_path / "best.json"
+    best.write_text(json.dumps({"fedavg": {"optimizer": "adam", "learning_rate": 1e-3}}))
+    monkeypatch.setattr(module, "run_training", fake_run_training)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["run_best_configs", "--datasets", "civil_comments", "--methods", "fedavg", "--seeds", "0"]
+        + ["--test-domain", "male_toxic", "--config-file", str(best), "--no-log"],
+    )
+    module.main()
+    assert [c.num_clients for c in configs] == [15]

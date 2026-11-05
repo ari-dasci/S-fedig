@@ -134,7 +134,7 @@ def main():
         help="Comma-separated list of integer seeds",
     )
     parser.add_argument(
-        "--clients", type=int, default=None, help="Number of clients (default: 3; per dataset for CelebA/Spawrious)"
+        "--clients", type=int, default=None, help="Number of clients (default: per dataset, as in the sweeps)"
     )
     parser.add_argument("--rounds", type=int, default=200, help="Communication rounds / epochs")
     parser.add_argument("--batch-size", type=int, default=64, help="Batch size")
@@ -217,7 +217,7 @@ def main():
     summary_records = []
 
     for d in datasets:
-        n_clients = args.clients if args.clients is not None else (None if d in ("celeba", "spawrious") else 3)
+        n_clients = args.clients
         if n_clients is None:
             pass
         elif d in DOMAINBED_DATASETS and n_clients < DOMAINBED_NUM_DOMAINS[d] - 1:
