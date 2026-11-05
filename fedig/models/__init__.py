@@ -14,7 +14,7 @@ from fedig.models.resnet import (
     load_pretrained_resnet18_weights,
     load_pretrained_resnet50_weights,
 )
-from fedig.models.simple_cnn import SimpleCNNBackbone, StandardClassifier
+from fedig.models.simple_cnn import FlatCNNBackbone, SimpleCNNBackbone, StandardClassifier
 
 
 def create_model(
@@ -41,6 +41,10 @@ def create_model(
     dt: dict[str, Any] = dict(dtype=dtype, param_dtype=param_dtype, rngs=rngs)
     if model_name == "simple_cnn":
         backbone = SimpleCNNBackbone(in_channels=in_channels, hidden_dim=32, emb_dim=64, **dt)
+    elif model_name == "flat_cnn":
+        backbone = FlatCNNBackbone(
+            in_channels=in_channels, hidden_dim=32, emb_dim=64, image_size=image_size or 28, **dt
+        )
     elif model_name == "resnet18":
         backbone = ResNet18Backbone(
             in_channels=in_channels,
@@ -65,7 +69,7 @@ def create_model(
         backbone = MLPBackbone(in_features=in_channels, hidden_dim=512, **dt)
     else:
         raise ValueError(
-            f"Unknown model architecture: '{model_name}'. Choose 'simple_cnn', 'resnet18', 'resnet50', 'resnet50_v1', 'efficientnet_b0', or 'mlp'."
+            f"Unknown model architecture: '{model_name}'. Choose 'simple_cnn', 'flat_cnn', 'resnet18','resnet50', 'resnet50_v1', 'efficientnet_b0', or 'mlp'."
         )
 
     if is_fedsr:
@@ -76,6 +80,7 @@ def create_model(
 __all__ = [
     "EfficientNetB0Backbone",
     "FedSRModel",
+    "FlatCNNBackbone",
     "MLPBackbone",
     "ResNet18Backbone",
     "ResNet50Backbone",

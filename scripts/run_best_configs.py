@@ -52,10 +52,15 @@ DEFAULT_BEST_CONFIGS = {
 
 
 def _model_of(args: argparse.Namespace, dataset: str) -> str:
-    """--model, else ResNet-50 for CelebA / Spawrious, the MLP head for CivilComments and ResNet-18 otherwise."""
-    return args.model or {"celeba": "resnet50", "spawrious": "resnet50", "civil_comments": "mlp"}.get(
-        dataset, "resnet18"
-    )
+    """--model, else ResNet-50 for CelebA / Spawrious, the MLP head for CivilComments, the small CNN for Colored MNIST
+    (the sweeps' default) and ResNet-18 otherwise."""
+    return args.model or {
+        "celeba": "resnet50",
+        "spawrious": "resnet50",
+        "civil_comments": "mlp",
+        "irm_prob_colored_mnist": "simple_cnn",
+        "prob_colored_mnist": "simple_cnn",
+    }.get(dataset, "resnet18")
 
 
 def _variant_probe(args: argparse.Namespace, dataset: str, test_domain: str | None) -> ExperimentConfig:
@@ -124,7 +129,16 @@ def main():
         "--model",
         type=str,
         default=None,
-        choices=["simple_cnn", "resnet18", "resnet50", "resnet50_v1", "efficientnet_b0", "efficientnet", "mlp"],
+        choices=[
+            "simple_cnn",
+            "flat_cnn",
+            "resnet18",
+            "resnet50",
+            "resnet50_v1",
+            "efficientnet_b0",
+            "efficientnet",
+            "mlp",
+        ],
         help="Backbone architecture",
     )
     parser.add_argument(
@@ -326,7 +340,7 @@ def main():
     for r in summary_records:
         wga_str = f" | Test WGA: {r['test_wga']:.4f}" if r.get("test_wga") is not None else ""
         print(
-            f"  {r['method']:<10} | {r['dataset']:<14} | test {r['test_domain']:<10} | Seed {r['seed']} | "
+            f"  {r['method']:<10} | {r['dataset']:<14} | test {r['test_domain']!s:<10} | Seed {r['seed']} | "
             f"Test Acc: {r['test_acc']:.4f} | Test Bal Acc: {r['test_bal_acc']:.4f}{wga_str}"
         )
 

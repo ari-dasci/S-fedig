@@ -100,34 +100,23 @@ def load_mnist_raw(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Find and load raw MNIST numpy arrays (train_x, train_y, test_x, test_y)."""
     resolved = resolve_mnist_dir(data_dir)
-    if resolved is not None:
-        tr_x_p = _find_idx_file(resolved, "train-images-idx3-ubyte")
-        tr_y_p = _find_idx_file(resolved, "train-labels-idx1-ubyte")
-        te_x_p = _find_idx_file(resolved, "t10k-images-idx3-ubyte")
-        te_y_p = _find_idx_file(resolved, "t10k-labels-idx1-ubyte")
-        if tr_x_p and tr_y_p:
-            train_x = _read_idx_file(tr_x_p)
-            train_y = _read_idx_file(tr_y_p)
-            test_x = _read_idx_file(te_x_p) if te_x_p else train_x[:10000]
-            test_y = _read_idx_file(te_y_p) if te_y_p else train_y[:10000]
-            return train_x, train_y, test_x, test_y
+    for base in ([resolved] if resolved is not None else []) + (search_paths or []):
+        tr_x_p = _find_idx_file(base, "train-images-idx3-ubyte")
+        tr_y_p = _find_idx_file(base, "train-labels-idx1-ubyte")
+        if not (tr_x_p and tr_y_p):
+            continue
+        te_x_p = _find_idx_file(base, "t10k-images-idx3-ubyte")
+        te_y_p = _find_idx_file(base, "t10k-labels-idx1-ubyte")
+        if not (te_x_p and te_y_p):  # testing on training digits would be leakage
+            raise FileNotFoundError(f"MNIST test files (t10k-*-ubyte) are missing from {base}")
+        return tuple(_read_idx_file(p) for p in (tr_x_p, tr_y_p, te_x_p, te_y_p))
 
-    if search_paths:
-        for base in search_paths:
-            if not os.path.isdir(base):
-                continue
-            tr_x_p = _find_idx_file(base, "train-images-idx3-ubyte")
-            tr_y_p = _find_idx_file(base, "train-labels-idx1-ubyte")
-            te_x_p = _find_idx_file(base, "t10k-images-idx3-ubyte")
-            te_y_p = _find_idx_file(base, "t10k-labels-idx1-ubyte")
-            if tr_x_p and tr_y_p:
-                train_x = _read_idx_file(tr_x_p)
-                train_y = _read_idx_file(tr_y_p)
-                test_x = _read_idx_file(te_x_p) if te_x_p else train_x[:10000]
-                test_y = _read_idx_file(te_y_p) if te_y_p else train_y[:10000]
-                return train_x, train_y, test_x, test_y
-
-    # Fallback to generating reproducible synthetic MNIST-like digit patterns for tests
+    # Random digits only when explicitly allowed (tests): an experiment must never train on them by accident.
+    if not os.environ.get("FEDIG_ALLOW_SYNTHETIC_MNIST"):
+        raise FileNotFoundError(
+            "MNIST IDX files not found; pass --data-dir or set DATA_DIR (searched e.g. ./data/MNIST/raw). "
+            "Run scripts/download_datasets.py, or set FEDIG_ALLOW_SYNTHETIC_MNIST=1 to use random digits in tests."
+        )
     rng = np.random.default_rng(0)
     train_x = rng.integers(0, 255, size=(1000, 28, 28), dtype=np.uint8)
     train_y = rng.integers(0, 10, size=(1000,), dtype=np.uint8)
@@ -191,6 +180,9 @@ def create_irm_prob_colored_mnist(
     data_dir: str | None = None,
     seed: int = 42,
     val_fraction: float = 0.2,
+    val_source: str = "train_domain",
+    test_holdout_fraction: float = 0.05,
+    split_seed: int = 0,
     worker_count: int = 0,
     num_threads: int = 0,
     prefetch_buffer_size: int = 2,
@@ -200,7 +192,15 @@ def create_irm_prob_colored_mnist(
     Environment 0: e = 0.2 (delta = 0.8), flip = 0.25
     Environment 1: e = 0.1 (delta = 0.9), flip = 0.25
     Test Environment: e = 0.9 (delta = 0.1), flip = 0.25
+
+    Validation groups 0 / 1 are the env 0 / 1 holdouts. ``val_source="test_holdout"`` adds a fixed
+    ``test_holdout_fraction`` of the test environment (removed from the reported test set) as group 2. Worst-group
+    selection then rejects both colour models (holdout ~10%) and inverted-colour models (train envs ~15%): only a
+    shape-based predictor scores near the 75% ceiling on all three. Without it, test is untouched, but every
+    train-only metric prefers colour (mean accuracy 85% vs 75%, worst environment 80% vs 75%).
     """
+    if val_source not in ("train_domain", "test_holdout"):
+        raise ValueError(f"val_source must be 'train_domain' or 'test_holdout', got {val_source!r}")
     train_x, train_y, test_x, test_y = load_mnist_raw(data_dir=data_dir)
     half = len(train_x) // 2
 
@@ -221,6 +221,18 @@ def create_irm_prob_colored_mnist(
     te_x, te_y = colorize_images_vectorized(test_x, test_y, delta=0.1, label_flip_prob=0.25, seed=seed + 2)
 
     client_data, val_split = holdout_validation([(c0_x, c0_y), (c1_x, c1_y)], val_fraction, seed)
+    env_sizes = [half - len(client_data[0][1]), half - len(client_data[1][1])]
+    val_split = DatasetSplit(x=val_split.x, y=val_split.y, groups=np.repeat(np.arange(2, dtype=np.int32), env_sizes))
+    if val_source == "test_holdout":
+        perm = np.random.default_rng(split_seed).permutation(len(te_y))
+        n_holdout = int(round(test_holdout_fraction * len(te_y)))
+        hold, rest = perm[:n_holdout], perm[n_holdout:]
+        val_split = DatasetSplit(
+            x=np.concatenate([val_split.x, te_x[hold]]),
+            y=np.concatenate([val_split.y, te_y[hold]]),
+            groups=np.repeat(np.arange(3, dtype=np.int32), [*env_sizes, n_holdout]),
+        )
+        te_x, te_y = te_x[rest], te_y[rest]
     train_loader = VectorizedClientDataLoader(
         client_data=client_data,
         batch_size=batch_size,

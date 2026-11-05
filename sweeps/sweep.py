@@ -34,7 +34,8 @@ from sweeps.common import (
 )
 
 TWO_STAGE_DATASETS = ("camelyon17", "fed_isic2019")
-TPE_DATASETS = ("fed_isic2019", "civil_comments", *DOMAINBED_DATASETS)
+CMNIST = "irm_prob_colored_mnist"
+TPE_DATASETS = ("fed_isic2019", "civil_comments", CMNIST, *DOMAINBED_DATASETS)
 
 
 @dataclass(frozen=True)
@@ -79,28 +80,50 @@ SEARCH_SPACES: dict[str, SearchSpace] = {
 }
 
 
+def _cmnist_fedig_space(trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
+    # mu = 1 / (8 w) gives FedIG the client weights of V-REx at weight w (K = 2); same strength range as V-REx below.
+    # Cancelling the pull towards colour needs lambda near (4, -3), so lambda_min above about -3 can never remove it.
+    return {
+        "mu": trial.suggest_float("mu", 4e-5, 1.25e-3, log=True),
+        "lambda_min": trial.suggest_float("lambda_min", -20.0, -5.0),
+        "beta": trial.suggest_categorical("beta", [0.9, 0.99]),
+    }
+
+
+# Colored MNIST only: below w ~ 100 the colour logit stays strong enough to decide predictions, i.e. FedAvg behaviour.
+CMNIST_SEARCH_SPACES: dict[str, SearchSpace] = {
+    "fedig": SearchSpace(_cmnist_fedig_space, (5, 5), {"use_projection": True}),
+    "vrex": SearchSpace(
+        lambda t, _: {"variance_weight": t.suggest_float("variance_weight", 100.0, 3000.0, log=True)}, (3, 3)
+    ),
+}
+
+
 def suggest_params(
-    method: str, trial: optuna.Trial, two_stage: bool, fixed: dict[str, Any] | None = None
+    method: str, trial: optuna.Trial, two_stage: bool, fixed: dict[str, Any] | None = None, dataset: str | None = None
 ) -> dict[str, Any]:
     """Shared optimizer / learning-rate / weight-decay space plus the method-specific space.
 
-    ``fixed`` (``optimizer`` / ``learning_rate``) holds those values constant instead of sampling them.
+    ``fixed`` (``optimizer`` / ``learning_rate``) holds those values constant instead of sampling them. Colored MNIST
+    sweeps every method with Adam and a narrower learning rate, because penalty gradients scale with the client weights.
     """
     fixed = fixed or {}
+    cmnist = dataset == CMNIST
     params: dict[str, Any] = {}
     if "optimizer" in fixed:
         params["optimizer"] = fixed["optimizer"]
-    elif two_stage:
+    elif two_stage or cmnist:
         params["optimizer"] = "adam"
     else:
         params["optimizer"] = trial.suggest_categorical("optimizer", ["adam", "sgd"])
     if "learning_rate" in fixed:
         params["learning_rate"] = fixed["learning_rate"]
     else:
-        params["learning_rate"] = trial.suggest_float("learning_rate", 1e-5, 1e-2, log=True)
+        low, high = (1e-4, 3e-3) if cmnist else (1e-5, 1e-2)
+        params["learning_rate"] = trial.suggest_float("learning_rate", low, high, log=True)
     # Tuned for every method so no baseline gets an extra regularizer (coupled L2, see build_optimizer).
     params["weight_decay"] = trial.suggest_float("weight_decay", 1e-6, 1e-2, log=True)
-    space = SEARCH_SPACES[method]
+    space = (CMNIST_SEARCH_SPACES.get(method) if cmnist else None) or SEARCH_SPACES[method]
     return {**params, **space.defaults, **space.suggest(trial, two_stage)}
 
 
@@ -168,7 +191,7 @@ def make_objective(
     metric = base.model_selection_metric
 
     def objective(trial: optuna.Trial) -> float:
-        params = suggest_params(method, trial, two_stage, fixed_params)
+        params = suggest_params(method, trial, two_stage, fixed_params, dataset)
         config = dataclasses.replace(
             base,
             **params,
@@ -291,6 +314,8 @@ def run_sweep(
         sampler = sampler or get_camelyon_sampler(d=d, seed=base.seed)
         effective_trials = n_trials if n_trials is not None else 9 * d
     else:
+        if pruner is None and dataset == CMNIST:
+            pruner = "nop"  # shape only appears late in training, so early evaluations cannot rank trials
         if pruner in (None, "hyperband"):
             active_pruner = optuna.pruners.HyperbandPruner(min_resource=min(6, steps), max_resource=steps)
         else:

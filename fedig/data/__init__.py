@@ -73,6 +73,8 @@ def get_federated_data(
             data_dir=config.data_dir,
             seed=seed,
             val_fraction=config.val_fraction,
+            val_source=config.val_source,
+            test_holdout_fraction=config.test_holdout_fraction,
             worker_count=worker_count,
             num_threads=num_threads,
             prefetch_buffer_size=prefetch_buffer_size,

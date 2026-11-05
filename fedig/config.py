@@ -47,7 +47,9 @@ class ExperimentConfig:
 
     # Method & Model
     method: Literal["fedig", "fedavg", "fedsr", "fediir", "vrex"] = "fedig"
-    model: Literal["simple_cnn", "resnet18", "resnet50", "resnet50_v1", "efficientnet_b0", "mlp"] = "simple_cnn"
+    model: Literal["simple_cnn", "flat_cnn", "resnet18", "resnet50", "resnet50_v1", "efficientnet_b0", "mlp"] = (
+        "simple_cnn"
+    )
     precision: Literal["float32", "bfloat16"] = "bfloat16"
     pretrained: bool = False
     norm_type: Literal["batch_norm", "group_norm"] = "batch_norm"  # ResNet-18 normalization layers
@@ -203,8 +205,18 @@ class ExperimentConfig:
                 self.input_mode = "embeddings"
             if self.dataset == "spawrious" and self.test_domain is None:
                 self.test_domain = "o2o_hard"
-        if self.val_source == "test_holdout" and self.dataset != "spawrious":
-            raise ValueError(f"val_source='test_holdout' is only defined for spawrious, not {self.dataset}")
+        if self.val_source == "test_holdout":
+            if self.dataset not in ("spawrious", "irm_prob_colored_mnist"):
+                raise ValueError(f"val_source='test_holdout' is not defined for {self.dataset}")
+            # Colored MNIST validates on the worst of (env 0, env 1, test holdout); the sweep objective must be that
+            # too, because val_acc would rank trials by pooled accuracy, which colour models win.
+            if self.dataset == "irm_prob_colored_mnist":
+                if self.model_selection_metric not in ("val_acc", "val_wga"):
+                    raise ValueError(
+                        "Colored MNIST with val_source='test_holdout' selects on val_wga, "
+                        f"not {self.model_selection_metric}"
+                    )
+                self.model_selection_metric = "val_wga"
         if not 0.0 <= self.label_noise < 1.0:
             raise ValueError(f"label_noise must be in [0, 1), got {self.label_noise}")
         if self.label_noise > 0 and self.dataset != "spawrious":

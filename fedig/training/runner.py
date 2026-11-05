@@ -49,8 +49,10 @@ class EvalTracker:
             return val.loss < self.best["val_loss"]
         if metric == "val_bal_acc":
             return val.bal_acc > self.best["val_bal_acc"]
-        # val_acc / val_wga: use worst-group accuracy when groups exist (Sagawa et al.), else accuracy.
-        if val.wga is not None:
+        # val_acc / val_wga: use worst-group accuracy when groups exist (Sagawa et al.), else accuracy. Colored MNIST
+        # compares the two as separate selection protocols, so there val_acc stays the mean accuracy.
+        mean_acc = metric == "val_acc" and self.config.dataset == "irm_prob_colored_mnist"
+        if val.wga is not None and not mean_acc:
             return val.wga > self.best["val_wga"]
         return val.acc > self.best["val_acc"]
 
