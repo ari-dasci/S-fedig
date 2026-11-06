@@ -199,7 +199,7 @@ def get_tpe_sampler(
     """High-performance TPESampler for vision and clinical benchmarks (Fed-ISIC-2019, PACS, Camelyon17).
 
     Features:
-      - n_startup_trials: Default 10 quasi-random exploration trials (ideal for 25-30 trial sweeps).
+      - n_startup_trials: Default 10 random exploration trials (ideal for 25-30 trial sweeps).
       - multivariate=True: Models joint hyperparameter covariances (e.g. lr vs regularization / dual multipliers).
       - group=True: Decomposes and models joint parameter subspaces in modern Optuna.
       - constant_liar=True: Penalizes running trials to avoid concurrent cluster workers sampling duplicate points.
@@ -212,6 +212,14 @@ def get_tpe_sampler(
         constant_liar=constant_liar,
         seed=seed,
     )
+
+
+def get_sobol_sampler(seed: int = 42) -> optuna.samplers.QMCSampler:
+    """Scrambled Sobol (quasi-Monte Carlo) sampler: covers the search space more evenly than independent random draws.
+
+    Optuna draws the first trial at random to learn the search space; Sobol points start from the second.
+    """
+    return optuna.samplers.QMCSampler(qmc_type="sobol", scramble=True, seed=seed, warn_independent_sampling=False)
 
 
 def get_camelyon_sampler(d: int, seed: int = 42) -> optuna.samplers.TPESampler:

@@ -398,6 +398,43 @@ def test_fixed_lr_and_optimizer_are_not_sampled(tmp_path):
     assert best["learning_rate"] == 5e-5 and best["optimizer"] == "adam"
 
 
+def test_sobol_trials_explore_before_tpe_and_are_not_repeated_on_resume(monkeypatch, tmp_path):
+    import numpy as np
+
+    from sweeps import sweep as sweep_mod
+
+    samplers = []
+
+    def fake_make_objective(method, dataset, two_stage=False, fixed_params=None, **kw):
+        def objective(trial):
+            samplers.append(type(trial.study.sampler).__name__)
+            return sum(sweep_mod.suggest_params(method, trial, two_stage).get(k, 0.0) for k in ("lambda_min", "mu"))
+
+        return objective
+
+    monkeypatch.setattr(sweep_mod, "make_objective", fake_make_objective)
+    kw = dict(dataset="pacs", rounds=1, eval_every=1, no_log=True, metric="val_acc", pruner="nop")
+    storage = f"sqlite:///{tmp_path}/sobol.db"
+
+    study = sweep_mod.run_sweep(method="fedig", n_trials=36, sobol_trials=33, storage=storage, **kw)
+    assert samplers == ["QMCSampler"] * 33 + ["TPESampler"] * 3
+    # All dimensions are explored, including the categorical ones.
+    params = [t.params for t in study.trials[:33]]
+    assert {p["optimizer"] for p in params} == {"adam", "sgd"}
+    assert {p["beta"] for p in params} == {0.0, 0.5, 0.9, 0.99}
+    # The 32 points after the first form one balanced Sobol block: each half of a range holds exactly half of them.
+    mu = np.log10([p["mu"] for p in params[1:]])
+    assert np.sum(mu < (np.log10(1e-3) + np.log10(10.0)) / 2) == 16
+
+    samplers.clear()
+    assert len(sweep_mod.run_sweep(method="fedig", n_trials=2, sobol_trials=33, storage=storage, **kw).trials) == 38
+    assert samplers == ["TPESampler"] * 2
+
+    samplers.clear()
+    sweep_mod.run_sweep(method="fedig", n_trials=2, storage=storage, **dict(kw, rounds=2))  # default: TPE only
+    assert samplers == ["TPESampler"] * 2
+
+
 def test_benchmark_args_shared_by_entry_points():
     import argparse
 

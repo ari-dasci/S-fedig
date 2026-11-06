@@ -28,6 +28,7 @@ from sweeps.common import (
     get_camelyon_pruner,
     get_camelyon_sampler,
     get_metric_direction,
+    get_sobol_sampler,
     get_tpe_sampler,
     run_stage2_verification,
     update_best_config_file,
@@ -272,9 +273,14 @@ def run_sweep(
     output_config_file: str | None = None,
     pruner: str | None = None,
     fixed_params: dict[str, Any] | None = None,
+    sobol_trials: int = 0,
     **base_kwargs: Any,
 ) -> optuna.Study:
-    """Run a Stage-1 Optuna sweep, then (two-stage mode) verify the top configs across seeds."""
+    """Run a Stage-1 Optuna sweep, then (two-stage mode) verify the top configs across seeds.
+
+    The first ``sobol_trials`` trials of the study use a Sobol sampler; the rest of this call's ``n_trials`` use TPE,
+    which models every earlier trial. Rerunning a study that already has them only adds TPE trials.
+    """
     is_two_stage = dataset in TWO_STAGE_DATASETS if two_stage is None else two_stage
     base = base_config(method, dataset, **base_kwargs)
     metric = base.model_selection_metric
@@ -307,7 +313,14 @@ def run_sweep(
         direction=resolved_direction,
     )
     objective = make_objective(method, dataset, two_stage=is_two_stage, fixed_params=fixed_params, **base_kwargs)
-    study.optimize(objective, n_trials=effective_trials)
+    sobol_left = min(max(0, sobol_trials - len(study.trials)), effective_trials)
+    if sobol_left:
+        model_sampler = study.sampler
+        study.sampler = get_sobol_sampler(seed=base.seed)
+        study.optimize(objective, n_trials=sobol_left)
+        study.sampler = model_sampler
+    if effective_trials > sobol_left:
+        study.optimize(objective, n_trials=effective_trials - sobol_left)
     print(f"{method} Stage 1 finished! Best trial metric: {study.best_trial.value:.4f}")
     print(f"Best parameters (Stage 1): {study.best_trial.params}")
 
@@ -359,6 +372,12 @@ def build_parser(multi: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--eval-every", type=int, default=2)
     parser.add_argument("--rounds-per-step", type=int, default=None)
     parser.add_argument("--n-trials", type=int, default=None)
+    parser.add_argument(
+        "--sobol-trials",
+        type=int,
+        default=0,
+        help="Explore with this many Sobol trials before TPE; they count towards --n-trials (default: TPE only)",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--data-dir", type=str, default=None)
     parser.add_argument("--skew-mode", type=str, default="unidirectional")
@@ -411,6 +430,7 @@ def run_from_args(args: argparse.Namespace, method: str, dataset: str) -> optuna
         output_config_file=args.output_config_file,
         pruner=args.pruner,
         fixed_params=fixed_params_of(args),
+        sobol_trials=args.sobol_trials,
         model=args.model or "simple_cnn",
         clients=args.clients,
         rounds=args.epochs or args.rounds,
