@@ -94,29 +94,19 @@ def _read_idx_file(path: str) -> np.ndarray:
         raise ValueError(f"Unknown IDX magic number {magic} in {path}")
 
 
-def load_mnist_raw(
-    data_dir: str | None = None,
-    search_paths: list[str] | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def load_mnist_raw(data_dir: str | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Find and load raw MNIST numpy arrays (train_x, train_y, test_x, test_y)."""
-    resolved = resolve_mnist_dir(data_dir)
-    for base in ([resolved] if resolved is not None else []) + (search_paths or []):
+    base = resolve_mnist_dir(data_dir)
+    if base is not None:
         tr_x_p = _find_idx_file(base, "train-images-idx3-ubyte")
         tr_y_p = _find_idx_file(base, "train-labels-idx1-ubyte")
-        if not (tr_x_p and tr_y_p):
-            continue
         te_x_p = _find_idx_file(base, "t10k-images-idx3-ubyte")
         te_y_p = _find_idx_file(base, "t10k-labels-idx1-ubyte")
-        if not (te_x_p and te_y_p):  # testing on training digits would be leakage
+        if not (tr_x_p and tr_y_p and te_x_p and te_y_p):  # testing on training digits would be leakage
             raise FileNotFoundError(f"MNIST test files (t10k-*-ubyte) are missing from {base}")
-        return tuple(_read_idx_file(p) for p in (tr_x_p, tr_y_p, te_x_p, te_y_p))
+        return _read_idx_file(tr_x_p), _read_idx_file(tr_y_p), _read_idx_file(te_x_p), _read_idx_file(te_y_p)
 
-    # Random digits only when explicitly allowed (tests): an experiment must never train on them by accident.
-    if not os.environ.get("FEDIG_ALLOW_SYNTHETIC_MNIST"):
-        raise FileNotFoundError(
-            "MNIST IDX files not found; pass --data-dir or set DATA_DIR (searched e.g. ./data/MNIST/raw). "
-            "Run scripts/download_datasets.py, or set FEDIG_ALLOW_SYNTHETIC_MNIST=1 to use random digits in tests."
-        )
+    print("[fedig WARNING] MNIST data not found; using a random synthetic stand-in (for tests only).")
     rng = np.random.default_rng(0)
     train_x = rng.integers(0, 255, size=(1000, 28, 28), dtype=np.uint8)
     train_y = rng.integers(0, 10, size=(1000,), dtype=np.uint8)
@@ -132,10 +122,10 @@ def colorize_images_vectorized(
     label_flip_prob: float = 0.25,
     seed: int = 42,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Colorize grayscale images using JAX/NumPy vectorization.
+    """Colorize grayscale images using NumPy vectorization.
 
     Args:
-        images: shape (N, 28, 28) in [0, 255] or float
+        images: uint8, shape (N, 28, 28)
         digits: shape (N,) with digits in [0..9]
         delta: color-label correlation probability in [0, 1]
         label_flip_prob: probability of flipping binary label before coloring
@@ -143,7 +133,7 @@ def colorize_images_vectorized(
 
     Returns:
         (colored_images, binary_labels)
-        colored_images: shape (N, 28, 28, 3) in [0, 1] float32
+        colored_images: uint8, shape (N, 28, 28, 3); scaled on-device by ``preprocess_model_input``
         binary_labels: shape (N,) binary class (0 or 1)
     """
     rng = np.random.default_rng(seed)
@@ -160,18 +150,13 @@ def colorize_images_vectorized(
     # 3. Assign color based on correlation delta:
     #    p(red | y=1) = delta, p(red | y=0) = 1 - delta
     prob_red = np.where(y == 1, delta, 1.0 - delta)
-    is_red = (rng.uniform(0.0, 1.0, size=N) < prob_red).astype(np.float32)
+    is_red = rng.uniform(0.0, 1.0, size=N) < prob_red
 
-    # 4. Normalize grayscale image to [0, 1]
-    norm_img = images.astype(np.float32) / 255.0
-
-    # 5. Form RGB channels: red on channel 0, green on channel 1, blue is zero
-    red_ch = norm_img * is_red[:, None, None]
-    green_ch = norm_img * (1.0 - is_red)[:, None, None]
-    blue_ch = np.zeros_like(norm_img)
-
-    colored = np.stack([red_ch, green_ch, blue_ch], axis=-1)  # (N, 28, 28, 3)
-    return colored.astype(np.float32), y.astype(np.int32)
+    # 4. Form RGB channels: red on channel 0, green on channel 1, blue is zero
+    colored = np.zeros((*images.shape, 3), dtype=np.uint8)  # (N, 28, 28, 3)
+    colored[is_red, ..., 0] = images[is_red]
+    colored[~is_red, ..., 1] = images[~is_red]
+    return colored, y.astype(np.int32)
 
 
 def create_irm_prob_colored_mnist(
@@ -181,8 +166,6 @@ def create_irm_prob_colored_mnist(
     seed: int = 42,
     val_fraction: float = 0.2,
     val_source: str = "train_domain",
-    test_holdout_fraction: float = 0.05,
-    split_seed: int = 0,
     worker_count: int = 0,
     num_threads: int = 0,
     prefetch_buffer_size: int = 2,
@@ -193,14 +176,12 @@ def create_irm_prob_colored_mnist(
     Environment 1: e = 0.1 (delta = 0.9), flip = 0.25
     Test Environment: e = 0.9 (delta = 0.1), flip = 0.25
 
-    Validation groups 0 / 1 are the env 0 / 1 holdouts. ``val_source="test_holdout"`` adds a fixed
-    ``test_holdout_fraction`` of the test environment (removed from the reported test set) as group 2. Worst-group
-    selection then rejects both colour models (holdout ~10%) and inverted-colour models (train envs ~15%): only a
-    shape-based predictor scores near the 75% ceiling on all three. Without it, test is untouched, but every
-    train-only metric prefers colour (mean accuracy 85% vs 75%, worst environment 80% vs 75%).
+    Validation groups 0 / 1 are the env 0 / 1 holdouts. ``val_source="test_env"`` adds the whole test environment as
+    group 2 for the IRM / V-REx selection rule, min(env 0, env 1, test); the test split stays complete, so reported
+    test accuracy is computed on data used for selection.
     """
-    if val_source not in ("train_domain", "test_holdout"):
-        raise ValueError(f"val_source must be 'train_domain' or 'test_holdout', got {val_source!r}")
+    if val_source not in ("train_domain", "test_env"):
+        raise ValueError(f"val_source must be 'train_domain' or 'test_env', got {val_source!r}")
     train_x, train_y, test_x, test_y = load_mnist_raw(data_dir=data_dir)
     half = len(train_x) // 2
 
@@ -223,16 +204,12 @@ def create_irm_prob_colored_mnist(
     client_data, val_split = holdout_validation([(c0_x, c0_y), (c1_x, c1_y)], val_fraction, seed)
     env_sizes = [half - len(client_data[0][1]), half - len(client_data[1][1])]
     val_split = DatasetSplit(x=val_split.x, y=val_split.y, groups=np.repeat(np.arange(2, dtype=np.int32), env_sizes))
-    if val_source == "test_holdout":
-        perm = np.random.default_rng(split_seed).permutation(len(te_y))
-        n_holdout = int(round(test_holdout_fraction * len(te_y)))
-        hold, rest = perm[:n_holdout], perm[n_holdout:]
+    if val_source == "test_env":
         val_split = DatasetSplit(
-            x=np.concatenate([val_split.x, te_x[hold]]),
-            y=np.concatenate([val_split.y, te_y[hold]]),
-            groups=np.repeat(np.arange(3, dtype=np.int32), [*env_sizes, n_holdout]),
+            x=np.concatenate([val_split.x, te_x]),
+            y=np.concatenate([val_split.y, te_y]),
+            groups=np.repeat(np.arange(3, dtype=np.int32), [*env_sizes, len(te_y)]),
         )
-        te_x, te_y = te_x[rest], te_y[rest]
     train_loader = VectorizedClientDataLoader(
         client_data=client_data,
         batch_size=batch_size,

@@ -27,8 +27,9 @@ INF = float("inf")
 class EvalTracker:
     """Validation-based model selection and the bookkeeping of best / final val and test metrics.
 
-    Test is never used for selection: it is evaluated when validation improves, at the final step,
-    when there is no validation split, or every eval when ``eval_test_always`` is set.
+    The test split is evaluated when validation improves, at the final step, when there is no validation split, or
+    every eval when ``eval_test_always`` is set. It is never used for selection, except that Colored MNIST with
+    ``val_source="test_env"`` puts the test environment inside validation by design.
     """
 
     def __init__(self, config: ExperimentConfig, prefix: str):
@@ -39,6 +40,7 @@ class EvalTracker:
         self.best.update(test_acc=-1.0, test_wga=-1.0, test_bal_acc=-1.0, test_loss=INF)
         self.final = {"val_acc": -1.0, "val_wga": -1.0, "val_bal_acc": -1.0, "val_loss": INF, "val_loss_ema": INF}
         self.final.update(test_acc=-1.0, test_wga=-1.0, test_bal_acc=-1.0, test_loss=INF)
+        self.final_group_accs: dict[int, float] = {}
         self.best_round = -1
 
     def _is_better(self, val: EvalResult, val_loss_ema: float) -> bool:
@@ -49,10 +51,8 @@ class EvalTracker:
             return val.loss < self.best["val_loss"]
         if metric == "val_bal_acc":
             return val.bal_acc > self.best["val_bal_acc"]
-        # val_acc / val_wga: use worst-group accuracy when groups exist (Sagawa et al.), else accuracy. Colored MNIST
-        # compares the two as separate selection protocols, so there val_acc stays the mean accuracy.
-        mean_acc = metric == "val_acc" and self.config.dataset == "irm_prob_colored_mnist"
-        if val.wga is not None and not mean_acc:
+        # val_acc / val_wga: use worst-group accuracy when groups exist (Sagawa et al.), else accuracy.
+        if val.wga is not None:
             return val.wga > self.best["val_wga"]
         return val.acc > self.best["val_acc"]
 
@@ -71,6 +71,7 @@ class EvalTracker:
             val_loss_ema=ema,
         )
         self.final.update(val_metrics)
+        self.final_group_accs = val.group_accs
 
         # Early checkpoints are never selected (see ExperimentConfig.selection_start_fraction).
         eligible = step >= (self.config.selection_start_fraction or 0.0) * self.config.total_steps
@@ -164,6 +165,7 @@ class EvalTracker:
             "final_val_wga": pos(f["val_wga"]),
             "final_val_loss": finite(f["val_loss"]),
             "final_val_loss_ema": finite(f["val_loss_ema"]),
+            "final_group_accs": self.final_group_accs,
             "final_test_acc": f["test_acc"],
             "final_test_wga": pos(f["test_wga"]),
             "final_test_bal_acc": pos(f["test_bal_acc"]),

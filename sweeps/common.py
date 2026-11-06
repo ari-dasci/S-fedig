@@ -80,8 +80,8 @@ def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
     CelebA and Spawrious: the input mode (frozen embeddings, or end-to-end images with the model name), for Spawrious
     a non-official client partition, label noise and the test-holdout validation, a loss-based selection metric (``val_loss``) and
     the selection start (``sel50``). DomainBed datasets: ``embeddings`` for the frozen ResNet-18 features (fine-tuned
-    images add nothing). Colored MNIST: the model, and the test holdout (always selected on ``val_wga``) or else the
-    selection metric. Optuna study names do not otherwise contain the selection metric. Every dataset:
+    images add nothing). Colored MNIST: ``testenv`` for the IRM / V-REx selection, else a loss-based selection metric.
+    Optuna study names do not otherwise contain the selection metric. Every dataset:
     hyperparameters held fixed in the sweep (:func:`fixed_variant`). Empty for other datasets without fixed
     hyperparameters, so existing study and config names are unchanged.
     """
@@ -101,10 +101,9 @@ def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
     if cfg.dataset in DOMAINBED_DATASETS and cfg.input_mode == "embeddings":
         parts.append("embeddings")
     if cfg.dataset == "irm_prob_colored_mnist":
-        parts.append(cfg.model)
-        if cfg.val_source == "test_holdout":
-            parts.append(f"testhold{round(100 * cfg.test_holdout_fraction)}")
-        else:
+        if cfg.val_source == "test_env":
+            parts.append("testenv")
+        elif cfg.model_selection_metric not in ("val_acc", "val_wga"):
             parts.append(cfg.model_selection_metric)
     if fixed_variant(fixed):
         parts.append(fixed_variant(fixed))

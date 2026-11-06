@@ -47,9 +47,7 @@ class ExperimentConfig:
 
     # Method & Model
     method: Literal["fedig", "fedavg", "fedsr", "fediir", "vrex"] = "fedig"
-    model: Literal["simple_cnn", "flat_cnn", "resnet18", "resnet50", "resnet50_v1", "efficientnet_b0", "mlp"] = (
-        "simple_cnn"
-    )
+    model: Literal["simple_cnn", "resnet18", "resnet50", "resnet50_v1", "efficientnet_b0", "mlp"] = "simple_cnn"
     precision: Literal["float32", "bfloat16"] = "bfloat16"
     pretrained: bool = False
     norm_type: Literal["batch_norm", "group_norm"] = "batch_norm"  # ResNet-18 normalization layers
@@ -81,8 +79,9 @@ class ExperimentConfig:
     # Spawrious clients: the two official environments split evenly, or Beta-skewed correlation strength per client
     env_partition: Literal["official", "beta_skew"] = "official"
     # Spawrious validation: an in-distribution holdout of the training environments, or a fixed, disclosed
-    # ``test_holdout_fraction`` of the test environment (removed from the reported test set; selected on accuracy)
-    val_source: Literal["train_domain", "test_holdout"] = "train_domain"
+    # ``test_holdout_fraction`` of the test environment (removed from the reported test set; selected on accuracy).
+    # Colored MNIST "test_env": the IRM / V-REx protocol, selecting on min(env 0, env 1, whole test environment)
+    val_source: Literal["train_domain", "test_holdout", "test_env"] = "train_domain"
     test_holdout_fraction: float = 0.05
     # Spawrious: fraction of training-environment labels (train + its validation holdout) flipped to a random other
     # class, fixed by the split seed; test stays clean. Keeps client risks apart once the clean data is fitted.
@@ -205,18 +204,17 @@ class ExperimentConfig:
                 self.input_mode = "embeddings"
             if self.dataset == "spawrious" and self.test_domain is None:
                 self.test_domain = "o2o_hard"
-        if self.val_source == "test_holdout":
-            if self.dataset not in ("spawrious", "irm_prob_colored_mnist"):
-                raise ValueError(f"val_source='test_holdout' is not defined for {self.dataset}")
-            # Colored MNIST validates on the worst of (env 0, env 1, test holdout); the sweep objective must be that
-            # too, because val_acc would rank trials by pooled accuracy, which colour models win.
-            if self.dataset == "irm_prob_colored_mnist":
-                if self.model_selection_metric not in ("val_acc", "val_wga"):
-                    raise ValueError(
-                        "Colored MNIST with val_source='test_holdout' selects on val_wga, "
-                        f"not {self.model_selection_metric}"
-                    )
-                self.model_selection_metric = "val_wga"
+        if self.val_source == "test_holdout" and self.dataset != "spawrious":
+            raise ValueError(f"val_source='test_holdout' is only defined for spawrious, not {self.dataset}")
+        if self.val_source == "test_env":
+            if self.dataset != "irm_prob_colored_mnist":
+                raise ValueError(
+                    f"val_source='test_env' is only defined for irm_prob_colored_mnist, not {self.dataset}"
+                )
+            # The sweep objective must be the protocol's score too: val_acc would rank trials by pooled accuracy.
+            if self.model_selection_metric not in ("val_acc", "val_wga"):
+                raise ValueError(f"val_source='test_env' selects on val_wga, not {self.model_selection_metric}")
+            self.model_selection_metric = "val_wga"
         if not 0.0 <= self.label_noise < 1.0:
             raise ValueError(f"label_noise must be in [0, 1), got {self.label_noise}")
         if self.label_noise > 0 and self.dataset != "spawrious":

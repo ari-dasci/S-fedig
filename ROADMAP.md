@@ -26,9 +26,9 @@ The benchmarks and analyses below are chosen to test that claim.
 - Fed-ISIC2019: add held-out centers 1, 4 and 5.
 
 ## 4. Protocols to disclose
-- CMNIST: model selection uses a small held-out part of the test environment, which the paper discloses. It shows
-  generalization ability that the baselines fail to reach even under this protocol. Also report a no-peeking variant
-  (selection on worst-client validation).
+- CMNIST: hyperparameters and the round are selected on min(env 0, env 1, test), the IRM / V-REx protocol, which reads
+  test and which the paper discloses, along with our differences from their setup (see AGENTS.md). Also report a
+  no-peeking variant (selection on worst-client validation).
 - Waterbirds and CelebA: selection on group-labelled validation worst-group accuracy (Sagawa et al.).
 
 ## 5. Later

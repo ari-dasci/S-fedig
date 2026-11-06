@@ -28,7 +28,13 @@ def add_benchmark_args(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
         help="CelebA/Spawrious; PACS/VLCS/Covid-CXR: 'embeddings' = frozen ResNet-18 + MLP head",
     )
     p.add_argument("--env-partition", type=str, default="official", choices=_choices("env_partition"))
-    p.add_argument("--val-source", type=str, default="train_domain", choices=_choices("val_source"), help="Spawrious")
+    p.add_argument(
+        "--val-source",
+        type=str,
+        default="train_domain",
+        choices=_choices("val_source"),
+        help="Spawrious: test_holdout; Colored MNIST: test_env (select on min(env 0, env 1, test), as IRM / V-REx)",
+    )
     p.add_argument("--test-holdout-fraction", type=float, default=0.05)
     p.add_argument("--label-noise", type=float, default=0.0, help="Spawrious: fraction of training labels flipped")
     p.add_argument("--remat", action="store_true", help="Rematerialize ResNet stages to save memory")

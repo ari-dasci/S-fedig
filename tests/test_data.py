@@ -37,13 +37,14 @@ def test_colorize_images_vectorized():
 
     # For delta=1.0, y=1 is purely red (channel 0 == 1, channel 1 == 0)
     idx_1 = np.where(binary_labels == 1)[0]
-    assert np.all(colored[idx_1, :, :, 0] == 1.0)
-    assert np.all(colored[idx_1, :, :, 1] == 0.0)
+    assert colored.dtype == np.uint8
+    assert np.all(colored[idx_1, :, :, 0] == 255)
+    assert np.all(colored[idx_1, :, :, 1] == 0)
 
-    # y=0 is purely green (channel 0 == 0, channel 1 == 1)
+    # y=0 is purely green (channel 0 == 0, channel 1 == 255)
     idx_0 = np.where(binary_labels == 0)[0]
-    assert np.all(colored[idx_0, :, :, 0] == 0.0)
-    assert np.all(colored[idx_0, :, :, 1] == 1.0)
+    assert np.all(colored[idx_0, :, :, 0] == 0)
+    assert np.all(colored[idx_0, :, :, 1] == 255)
 
 
 def test_irm_prob_colored_mnist_loader():

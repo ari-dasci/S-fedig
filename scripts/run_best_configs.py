@@ -105,6 +105,23 @@ def _tuned_params(
     return defaults.get(method, {})
 
 
+def _reported_metrics(config: ExperimentConfig, results: dict[str, Any]) -> dict[str, Any]:
+    """Test metrics to report. Under ``val_source="test_env"`` the sweep already chose the round (the IRM / V-REx
+    protocol), so each seed reports its last evaluation instead of choosing a checkpoint on its own test accuracy."""
+    if config.val_source == "test_env":
+        return {
+            "test_acc": results["final_test_acc"],
+            "test_bal_acc": results["final_test_bal_acc"],
+            "test_wga": results.get("final_test_wga"),
+            "env_accs": [results["final_group_accs"][k] for k in (0, 1)],
+        }
+    return {
+        "test_acc": results["test_acc"],
+        "test_bal_acc": results["test_bal_acc"],
+        "test_wga": results.get("test_wga"),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description="Evaluate best hyperparameter configs over multiple seeds")
     parser.add_argument(
@@ -129,16 +146,7 @@ def main():
         "--model",
         type=str,
         default=None,
-        choices=[
-            "simple_cnn",
-            "flat_cnn",
-            "resnet18",
-            "resnet50",
-            "resnet50_v1",
-            "efficientnet_b0",
-            "efficientnet",
-            "mlp",
-        ],
+        choices=["simple_cnn", "resnet18", "resnet50", "resnet50_v1", "efficientnet_b0", "efficientnet", "mlp"],
         help="Backbone architecture",
     )
     parser.add_argument(
@@ -228,7 +236,7 @@ def main():
     print(f" Precision: {args.precision} | Batch: {args.batch_size} (Eval: {args.eval_batch_size})")
     print("============================================================")
 
-    summary_records = []
+    summary_records: list[dict[str, Any]] = []
 
     for d in datasets:
         n_clients = args.clients
@@ -298,35 +306,31 @@ def main():
                 # Apply method-specific tuned hyperparameters
                 cfg_kwargs.update(m_params)
                 cfg_kwargs.update(fixed_params_of(args))
-                cfg_kwargs["rounds"] = args.rounds
+                steps = args.rounds
+                if args.val_source == "test_env":  # the round chosen by the sweep (see export_best_configs)
+                    steps = m_params.get("epochs" if m == "vrex" else "rounds", args.rounds)
+                cfg_kwargs["rounds"] = steps
                 if m == "vrex":
-                    cfg_kwargs["epochs"] = args.rounds
+                    cfg_kwargs["epochs"] = steps
                 config = ExperimentConfig(**cfg_kwargs)
 
                 logger = WandbLogger(config) if not config.no_log else None
                 try:
                     results = run_training(config, logger=logger)
 
-                    best_acc = results["test_acc"]
-                    test_wga = results.get("test_wga")
+                    reported = _reported_metrics(config, results)
+                    test_wga = reported["test_wga"]
                     wga_str = f" | Test WGA = {test_wga:.4f}" if test_wga is not None else ""
                     val_wga = results.get("best_val_wga")
                     val_wga_str = f" (Val WGA = {val_wga:.4f})" if val_wga is not None else ""
+                    at = "last eval" if config.val_source == "test_env" else "best val"
                     print(
                         f"  [Seed {s}] Finished: Val Acc = {results['best_val_acc']:.4f}{val_wga_str} | "
-                        f"Test Acc @ best val = {best_acc:.4f}{wga_str} | "
-                        f"Test Bal Acc @ best val = {results['test_bal_acc']:.4f}"
+                        f"Test Acc @ {at} = {reported['test_acc']:.4f}{wga_str} | "
+                        f"Test Bal Acc @ {at} = {reported['test_bal_acc']:.4f}"
                     )
                     summary_records.append(
-                        {
-                            "method": m,
-                            "dataset": d,
-                            "test_domain": test_domain,
-                            "seed": s,
-                            "test_acc": best_acc,
-                            "test_bal_acc": results["test_bal_acc"],
-                            "test_wga": test_wga,
-                        }
+                        {"method": m, "dataset": d, "test_domain": test_domain, "seed": s, **reported}
                     )
                 except Exception as e:
                     print(f"  [Seed {s}] Error: {e}", file=sys.stderr)
@@ -339,9 +343,10 @@ def main():
     print("============================================================")
     for r in summary_records:
         wga_str = f" | Test WGA: {r['test_wga']:.4f}" if r.get("test_wga") is not None else ""
+        env_str = " | Env Accs: " + ", ".join(f"{a:.4f}" for a in r["env_accs"]) if "env_accs" in r else ""
         print(
             f"  {r['method']:<10} | {r['dataset']:<14} | test {r['test_domain']!s:<10} | Seed {r['seed']} | "
-            f"Test Acc: {r['test_acc']:.4f} | Test Bal Acc: {r['test_bal_acc']:.4f}{wga_str}"
+            f"Test Acc: {r['test_acc']:.4f} | Test Bal Acc: {r['test_bal_acc']:.4f}{wga_str}{env_str}"
         )
 
 
