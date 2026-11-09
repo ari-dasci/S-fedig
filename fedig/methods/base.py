@@ -99,6 +99,7 @@ class TrainState(NamedTuple):
     model_state: Any  # Non-Param model variables (BatchNorm running stats); empty for stateless models.
     opt_state: Any
     method_state: Any
+    step: Any  # Rounds applied so far (int32 scalar); drives penalty annealing.
 
 
 def split_model_state(module: nnx.Module) -> Any:
@@ -130,8 +131,10 @@ class BaseFederatedMethod(ABC):
         normalize_mean: jnp.ndarray | None = None,
         normalize_std: jnp.ndarray | None = None,
         freeze_bn: bool = False,
+        penalty_anneal_rounds: int = 0,
     ):
         self.num_clients = num_clients
+        self.penalty_anneal_rounds = penalty_anneal_rounds
         self.num_classes = num_classes
         self.compute_dtype = compute_dtype
         self.loss_type = loss_type
@@ -155,7 +158,17 @@ class BaseFederatedMethod(ABC):
 
     def init_state(self) -> TrainState:
         params = self._init_params
-        return TrainState(params, self._init_model_state, self.optimizer.init(params), self.init_method_state())
+        return TrainState(
+            params,
+            self._init_model_state,
+            self.optimizer.init(params),
+            self.init_method_state(),
+            jnp.zeros((), dtype=jnp.int32),
+        )
+
+    def penalty_on(self, state: TrainState) -> jnp.ndarray:
+        """Whether the invariance penalty is active this round (False during ``penalty_anneal_rounds``)."""
+        return jnp.asarray(state.step) >= self.penalty_anneal_rounds
 
     def preprocess(self, x: jnp.ndarray) -> jnp.ndarray:
         return preprocess_model_input(x, self.compute_dtype, self.normalize_mean, self.normalize_std)
@@ -204,7 +217,7 @@ class BaseFederatedMethod(ABC):
         """Apply the aggregated gradient and average the clients' model state (BN running stats)."""
         updates, opt_state = self.optimizer.update(grad, state.opt_state, state.params)
         params = optax.apply_updates(state.params, updates)
-        return TrainState(params, mean_over_clients(client_model_states), opt_state, method_state)
+        return TrainState(params, mean_over_clients(client_model_states), opt_state, method_state, state.step + 1)
 
     @abstractmethod
     def step_round(

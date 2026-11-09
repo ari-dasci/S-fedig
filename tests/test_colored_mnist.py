@@ -146,9 +146,10 @@ def test_trial_objective_is_the_rule():
 
 def test_study_names_separate_the_protocol():
     name = lambda **kw: config_variant(ExperimentConfig(dataset=CMNIST, **kw))  # noqa: E731
-    assert name() == ""
-    assert name(model_selection_metric="val_loss") == "val_loss"
-    assert name(val_source="test_env") == "testenv"
+    assert name(lr_schedule="constant") == ""
+    assert name(lr_schedule="constant", model_selection_metric="val_loss") == "val_loss"
+    assert name(lr_schedule="constant", val_source="test_env") == "testenv"
+    assert name(val_source="test_env") == "testenv-cos"
 
 
 def _stored_study(method: str, storage: str, best_round: int) -> None:
@@ -181,7 +182,8 @@ def test_seeds_stop_at_the_exported_round_and_report_the_last_evaluation(
     best = tmp_path / "best.json"
     _stored_study(method, storage, best_round=10)
     export_best_configs([method], CMNIST, storage, output_config_file=str(best), **SWEEP_KWARGS)
-    assert json.loads(best.read_text())[method][steps_key] == 10
+    exported = json.loads(best.read_text())[method]
+    assert exported[steps_key] == 10 and exported["lr_decay_rounds"] == 20  # the sweep run's horizon
 
     module = _run_best_configs()
     configs = []
@@ -203,7 +205,7 @@ def test_seeds_stop_at_the_exported_round_and_report_the_last_evaluation(
     argv += ["--val-source", "test_env", "--metric", "val_wga"]
     monkeypatch.setattr(sys, "argv", argv)
     module.main()
-    assert configs[0].total_steps == 10
+    assert configs[0].total_steps == 10 and configs[0].lr_horizon == 20
     summary = capsys.readouterr().out.split("Evaluation Summary")[1]
     assert "Test Acc: 0.6100" in summary and "Test Bal Acc: 0.6200" in summary
     assert "Env Accs: 0.7100, 0.7200" in summary

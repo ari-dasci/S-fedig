@@ -16,6 +16,7 @@ from fedig.training.common import (
     build_method,
     build_model,
     compute_dtype_of,
+    learning_rate_schedule,
     make_train_step,
     normalization_stats,
 )
@@ -271,6 +272,7 @@ def run_training(
             train_loader, buffer_size=max(1, config.data_prefetch), device=device, rounds_per_step=rps
         )
 
+    lr_schedule = learning_rate_schedule(config)
     train_iter = new_iter()
     try:
         for block_start in range(0, total, rps):
@@ -296,6 +298,8 @@ def run_training(
                 payload["train/loss"] = round_metrics.get("loss_vrex", round_metrics["loss_mean"])
                 if "loss_std" in round_metrics:
                     payload["train/loss_std"] = round_metrics["loss_std"]
+                # Learning rate of this round's update (optax counts from 0).
+                payload["train/lr"] = float(lr_schedule(step - 1)) if callable(lr_schedule) else lr_schedule
 
                 is_last = step == total
                 if step % config.eval_every == 0 or is_last:

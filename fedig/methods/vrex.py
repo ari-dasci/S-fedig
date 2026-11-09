@@ -54,13 +54,25 @@ class CentralizedVReX(BaseFederatedMethod):
             self.client_loss, state.params, state.model_state, x_envs, y_envs
         )
 
+        # Penalty annealing as in the IRM / V-REx code: weight 1 before penalty_anneal_rounds, then the full weight
+        # with the objective divided by it (when > 1) to keep the gradient scale. Without annealing the objective
+        # is not rescaled, as in the earlier tuned runs.
+        penalty_on = self.penalty_on(state)
+        weight = jnp.where(penalty_on, self.variance_weight, 1.0)
+        scale = jnp.maximum(weight, 1.0) if self.penalty_anneal_rounds > 0 else 1.0
+
         # d objective / d R_e gives the per-environment weights of the chain rule.
         def objective_fn(losses):
-            objective, mean_risk, var_risk = vrex_objective(losses, self.variance_weight, self.ddof)
-            return objective, (objective, mean_risk, var_risk)
+            objective, mean_risk, var_risk = vrex_objective(losses, weight, self.ddof)
+            return objective / scale, (objective, mean_risk, var_risk)
 
         env_weights, (objective, mean_risk, var_risk) = jax.grad(objective_fn, has_aux=True)(env_losses)
         grad = weighted_grad(env_weights)
         new_state = self.server_update(state, grad, env_model_states, state.method_state)
-        metrics = {"loss_vrex": objective, "loss_mean": mean_risk, "loss_variance": var_risk}
+        metrics = {
+            "loss_vrex": objective,
+            "loss_mean": mean_risk,
+            "loss_variance": var_risk,
+            "penalty_active": penalty_on.astype(jnp.float32),
+        }
         return new_state, metrics

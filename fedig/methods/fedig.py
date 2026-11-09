@@ -67,6 +67,10 @@ class FedIG(BaseFederatedMethod):
         lambdas = apply_lambda_momentum(
             state.method_state.lambdas, cand_lambdas, self.beta, self.lambda_min, self.use_projection
         )
+        # Penalty annealing (IRM / V-REx): uniform weights (FedAvg) before penalty_anneal_rounds. The stored
+        # momentum state stays uniform too, so the momentum starts from 1/K when the penalty switches on.
+        penalty_on = self.penalty_on(state)
+        lambdas = jnp.where(penalty_on, lambdas, jnp.full_like(lambdas, 1.0 / self.num_clients))
 
         # 3. Backward pass with cotangent lambda == sum_k lambda_k * grad ell_k
         grad = weighted_grad(lambdas)
@@ -78,5 +82,6 @@ class FedIG(BaseFederatedMethod):
             "lambda_max_val": jnp.max(lambdas),
             "lambda_std": jnp.std(lambdas),
             "lambda_extrapolation": jnp.sum(lambdas < 0.0),
+            "penalty_active": penalty_on.astype(jnp.float32),
         }
         return new_state, metrics

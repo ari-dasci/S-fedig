@@ -264,6 +264,8 @@ def export_best_configs(
         best = complete_params(method, dict(trial.params), fixed_params)
         if base.val_source == "test_env":  # IRM / V-REx: the round is a hyperparameter, chosen once with the others
             best["epochs" if method == "vrex" else "rounds"] = trial.user_attrs["best_round"]
+            # Seeds stop at best_round but must follow the sweep run's learning-rate schedule.
+            best["lr_decay_rounds"] = base.lr_horizon
         print(f"[{method}] {name}: trial {trial.number} {base.model_selection_metric}={trial.value:.4f} -> {best}")
         update_best_config_file(path, method, best)
         exported[method] = best

@@ -13,13 +13,25 @@ def _choices(field: str) -> list[str]:
     return list(typing.get_args(typing.get_type_hints(ExperimentConfig)[field]))
 
 
-# Benchmark options shared by every entry point (runner, sweeps, export, best-config seeds): add new ones here and to
-# ExperimentConfig only.
-BENCHMARK_FIELDS = ("input_mode", "env_partition", "val_source", "test_holdout_fraction", "label_noise", "remat")
+# Options shared by every entry point (runner, sweeps, export, best-config seeds): add new ones here and to
+# ExperimentConfig only. Those that change the experiment also name its studies (sweeps.common.config_variant).
+BENCHMARK_FIELDS = (
+    "input_mode",
+    "env_partition",
+    "val_source",
+    "test_holdout_fraction",
+    "label_noise",
+    "remat",
+    "lr_schedule",
+    "warmup_rounds",
+    "lr_decay_rounds",
+    "grad_clip_norm",
+    "penalty_anneal_rounds",
+)
 
 
 def add_benchmark_args(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
-    """CelebA / Spawrious data options (:data:`BENCHMARK_FIELDS`), read back with :func:`benchmark_kwargs`."""
+    """Shared data / training-schedule options (:data:`BENCHMARK_FIELDS`), read back with :func:`benchmark_kwargs`."""
     p.add_argument(
         "--input-mode",
         type=str,
@@ -38,6 +50,24 @@ def add_benchmark_args(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
     p.add_argument("--test-holdout-fraction", type=float, default=0.05)
     p.add_argument("--label-noise", type=float, default=0.0, help="Spawrious: fraction of training labels flipped")
     p.add_argument("--remat", action="store_true", help="Rematerialize ResNet stages to save memory")
+    p.add_argument(
+        "--lr-schedule",
+        type=str,
+        default="cosine",
+        choices=_choices("lr_schedule"),
+        help="cosine: decay to 0 over --lr-decay-rounds; constant: the schedule of runs tuned before Nov 2026",
+    )
+    p.add_argument("--warmup-rounds", type=int, default=0, help="Linear learning-rate warmup from 0")
+    p.add_argument(
+        "--lr-decay-rounds", type=int, default=None, help="Learning-rate schedule horizon (default: all rounds)"
+    )
+    p.add_argument("--grad-clip-norm", type=float, default=None, help="Clip the aggregated gradient's global norm")
+    p.add_argument(
+        "--penalty-anneal-rounds",
+        type=int,
+        default=0,
+        help="FedIG / V-REx: train without the penalty (uniform weights / weight 1) for this many rounds",
+    )
     return p
 
 

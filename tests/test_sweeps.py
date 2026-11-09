@@ -357,11 +357,11 @@ def test_config_variant_names_selection_start():
     from fedig.config import ExperimentConfig
     from sweeps.common import config_variant
 
-    assert config_variant(ExperimentConfig(dataset="celeba")) == "embeddings-sel50"
-    assert (
-        config_variant(ExperimentConfig(dataset="spawrious", env_partition="beta_skew")) == "embeddings-beta_skew-sel50"
-    )
-    assert config_variant(ExperimentConfig(dataset="waterbirds")) == ""
+    const = dict(lr_schedule="constant")
+    assert config_variant(ExperimentConfig(dataset="celeba", **const)) == "embeddings-sel50"
+    spawrious = ExperimentConfig(dataset="spawrious", env_partition="beta_skew", **const)
+    assert config_variant(spawrious) == "embeddings-beta_skew-sel50"
+    assert config_variant(ExperimentConfig(dataset="waterbirds", **const)) == ""
 
 
 def test_fixed_lr_and_optimizer_are_not_sampled(tmp_path):
@@ -384,9 +384,12 @@ def test_fixed_lr_and_optimizer_are_not_sampled(tmp_path):
     assert params["learning_rate"] == 5e-5 and params["optimizer"] == "adam"
 
     # Fixed values name the study / config for every dataset; nothing fixed keeps existing names.
-    assert config_variant(ExperimentConfig(dataset="waterbirds"), fixed) == "adam-lr5e-05"
-    assert config_variant(ExperimentConfig(dataset="celeba"), {"learning_rate": 5e-5}) == "embeddings-sel50-lr5e-05"
-    assert config_variant(ExperimentConfig(dataset="celeba"), {}) == "embeddings-sel50"
+    const = dict(lr_schedule="constant")
+    assert config_variant(ExperimentConfig(dataset="waterbirds", **const), fixed) == "adam-lr5e-05"
+    celeba = ExperimentConfig(dataset="celeba", **const)
+    assert config_variant(celeba, {"learning_rate": 5e-5}) == "embeddings-sel50-lr5e-05"
+    assert config_variant(celeba, {}) == "embeddings-sel50"
+    assert config_variant(ExperimentConfig(dataset="waterbirds"), fixed) == "cos-adam-lr5e-05"
 
     storage = f"sqlite:///{tmp_path}/fixed.db"
     kw = dict(dataset="synthetic", model="simple_cnn", clients=2, rounds=1, eval_every=1, no_log=True, metric="val_acc")
@@ -454,3 +457,24 @@ def test_benchmark_args_shared_by_entry_points():
         assert set(kwargs) == set(BENCHMARK_FIELDS)
         cfg = ExperimentConfig(dataset="spawrious", **kwargs)
         assert (cfg.input_mode, cfg.val_source, cfg.label_noise, cfg.remat) == ("images", "test_holdout", 0.25, True)
+
+
+def test_schedule_options_name_studies_and_reach_every_entry_point():
+    import argparse
+
+    import pytest
+
+    from fedig.cli import add_benchmark_args, benchmark_kwargs
+    from fedig.config import ExperimentConfig
+    from sweeps.common import config_variant
+
+    argv = ["--warmup-rounds", "10", "--grad-clip-norm", "0.5", "--penalty-anneal-rounds", "100"]
+    kwargs = benchmark_kwargs(add_benchmark_args(argparse.ArgumentParser()).parse_args(argv))
+    assert kwargs["lr_schedule"] == "cosine" and kwargs["penalty_anneal_rounds"] == 100
+    cfg = ExperimentConfig(dataset="waterbirds", rounds=500, eval_every=50, **kwargs)
+    assert config_variant(cfg) == "cos-wu10-clip0.5-anneal100"
+    assert config_variant(ExperimentConfig(dataset="waterbirds", lr_schedule="constant")) == ""
+    with pytest.raises(ValueError, match="warmup"):
+        ExperimentConfig(rounds=10, eval_every=5, warmup_rounds=10)
+    with pytest.raises(ValueError, match="grad_clip_norm"):
+        ExperimentConfig(grad_clip_norm=0.0)

@@ -40,6 +40,14 @@ The original PyTorch implementation suffered from severe I/O and orchestration b
 
 Weight decay is applied by `build_optimizer` for every method as coupled L2 (`2 * weight_decay * params` added to the aggregated gradient before the optimizer).
 
+**Schedule, clipping, annealing** (shared options in `fedig/cli.py`, one optimizer update per round):
+- `--lr-schedule` defaults to `cosine`: linear warmup from 0 over `--warmup-rounds`, then decay to 0 at `--lr-decay-rounds`, which defaults to all rounds. `constant` with no warmup is exactly the old constant-LR optimizer. Every study and best config tuned before Nov 2026 used it.
+- `--grad-clip-norm` clips the aggregated gradient's global norm before weight decay.
+- `--penalty-anneal-rounds N` (FedIG, V-REx) trains without the penalty for N rounds, as the IRM / V-REx code does. FedIG uses uniform lambdas (exactly FedAvg), with the momentum state kept uniform. V-REx uses weight 1, then the full weight with the objective divided by it.
+- `TrainState.step` counts rounds.
+- These settings name studies and best configs (`schedule_variant` in `sweeps/common.py`: `cos`, `wu<N>`, `dec<N>`, `clip<v>`, `anneal<N>`). A constant LR adds nothing, so older configs are found only with `--lr-schedule constant`.
+- Colored MNIST `test_env` export writes `lr_decay_rounds` (the sweep's horizon) next to the truncated `rounds`, so seeds stop at `best_round` on the sweep's schedule.
+
 ### Models
 - **ResNet-18** uses BatchNorm by default (`norm_type="group_norm"` available); `freeze_bn` keeps running statistics during training (DomainBed style). Pretrained loading maps conv kernels and BN affine + running stats. The ImageNet 7x7/s2 + maxpool stem is used when pretrained or `image_size >= 128`; smaller inputs use a 3x3/s1 stem. `remat` is opt-in.
 

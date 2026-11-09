@@ -277,3 +277,100 @@ def test_tracker_ignores_checkpoints_before_selection_start():
     results = tracker.results(4)
     assert results["best_round"] == 3 and results["best_val_wga"] == 0.3
     assert ExperimentConfig(dataset="waterbirds").selection_start_fraction == 0.0
+
+
+def _sgd_lrs(cfg, steps):
+    """Learning rate of each update: SGD's update on a unit gradient of a zero parameter is -lr."""
+    opt = build_optimizer(cfg)
+    params, grad = {"w": jnp.zeros(())}, {"w": jnp.ones(())}
+    opt_state, lrs = opt.init(params), []
+    for _ in range(steps):
+        upd, opt_state = opt.update(grad, opt_state, params)
+        lrs.append(-float(upd["w"]))
+    return np.array(lrs)
+
+
+def test_cosine_schedule_warms_up_and_decays_to_zero():
+    cfg = ExperimentConfig(optimizer="sgd", learning_rate=0.1, rounds=20, eval_every=5, warmup_rounds=4)
+    lrs = _sgd_lrs(cfg, 21)
+    assert lrs[0] == 0.0 and np.isclose(lrs[4], 0.1)  # linear warmup from 0
+    assert np.all(np.diff(lrs[4:]) <= 1e-9) and np.isclose(lrs[20], 0.0, atol=1e-8)
+    # An explicit horizon keeps the sweep's schedule when a run stops early (Colored MNIST seeds).
+    stop = ExperimentConfig(optimizer="sgd", learning_rate=0.1, rounds=10, eval_every=5, lr_decay_rounds=20)
+    full = ExperimentConfig(optimizer="sgd", learning_rate=0.1, rounds=20, eval_every=5)
+    assert np.allclose(_sgd_lrs(stop, 10), _sgd_lrs(full, 10))
+
+
+def test_constant_schedule_matches_plain_adam_and_warms_up():
+    cfg = ExperimentConfig(lr_schedule="constant", learning_rate=1e-2)
+    params = {"w": jnp.array([1.0, -2.0])}
+    opt, ref = build_optimizer(cfg), optax.adam(1e-2)
+    s, rs = opt.init(params), ref.init(params)
+    for g in ([0.5, -0.1], [0.2, 0.3]):
+        upd, s = opt.update({"w": jnp.array(g)}, s, params)
+        ref_upd, rs = ref.update({"w": jnp.array(g)}, rs, params)
+        assert jnp.array_equal(upd["w"], ref_upd["w"])
+    warm = ExperimentConfig(optimizer="sgd", lr_schedule="constant", learning_rate=0.1, warmup_rounds=2)
+    assert np.allclose(_sgd_lrs(warm, 4), [0.0, 0.05, 0.1, 0.1])
+
+
+def test_gradient_clipping_caps_the_aggregated_norm_before_weight_decay():
+    cfg = ExperimentConfig(optimizer="sgd", lr_schedule="constant", learning_rate=1.0, grad_clip_norm=1.0)
+    params = {"a": jnp.zeros(3), "b": jnp.zeros(4)}
+    grad = {"a": jnp.full(3, 10.0), "b": jnp.full(4, -10.0)}
+    opt = build_optimizer(cfg)
+    upd, _ = opt.update(grad, opt.init(params), params)
+    assert np.isclose(float(optax.tree.norm(upd)), 1.0, atol=1e-6)
+    decayed = ExperimentConfig(**{**cfg.__dict__, "weight_decay": 0.5})
+    ones = {"a": jnp.ones(3), "b": jnp.ones(4)}
+    opt = build_optimizer(decayed)
+    upd, _ = opt.update(grad, opt.init(ones), ones)
+    clipped, _ = build_optimizer(cfg).update(grad, build_optimizer(cfg).init(ones), ones)
+    assert _tree_allclose(upd, jax.tree.map(lambda c, p: c - p, clipped, ones))  # L2 term (2 * 0.5 * p) not clipped
+
+
+def test_step_counts_rounds():
+    method = FedAvg(_cnn(), 3, num_classes=2)
+    x, y = _cohort()
+    state = method.init_state()
+    for i in range(3):
+        assert int(state.step) == i
+        state, _ = jax.jit(method.step_round)(state, x, y, RNG)
+
+
+def test_fedig_penalty_annealing_uses_uniform_weights_then_kkt():
+    method = FedIG(_cnn(), 3, num_classes=2, mu=1e-3, lambda_min=-5.0, beta=0.0, penalty_anneal_rounds=2)
+    step = jax.jit(method.step_round)
+    state = method.init_state()
+    for i in range(3):
+        state, metrics = step(state, *_cohort(seed=i), RNG)
+        uniform = jnp.allclose(state.method_state.lambdas, 1.0 / 3)
+        assert bool(uniform) == (i < 2) and float(metrics["penalty_active"]) == float(i >= 2)
+
+    # During annealing FedIG is exactly FedAvg.
+    fedig = FedIG(_cnn(), 3, num_classes=2, mu=1e-3, lambda_min=-5.0, penalty_anneal_rounds=5)
+    fedavg = FedAvg(_cnn(), 3, num_classes=2)
+    x, y = _cohort()
+    a, _ = jax.jit(fedig.step_round)(fedig.init_state(), x, y, RNG)
+    b, _ = jax.jit(fedavg.step_round)(fedavg.init_state(), x, y, RNG)
+    assert _tree_allclose(a.params, b.params)
+
+
+def test_vrex_penalty_annealing_follows_irm_rule():
+    """Weight 1 during annealing, then the full weight with the objective divided by it (IRM / V-REx code)."""
+    x, y = _cohort()
+    opt = optax.sgd(1.0)
+
+    def grads_at(method, step):
+        state = method.init_state()._replace(step=jnp.asarray(step, jnp.int32))
+        new, metrics = jax.jit(method.step_round)(state, x, y, RNG)
+        return jax.tree.map(lambda p, q: p - q, state.params, new.params), metrics
+
+    annealed = CentralizedVReX(_cnn(), 3, variance_weight=100.0, optimizer=opt, penalty_anneal_rounds=5)
+    weight_one = CentralizedVReX(_cnn(), 3, variance_weight=1.0, optimizer=opt)
+    g, metrics = grads_at(annealed, 0)
+    assert _tree_allclose(g, grads_at(weight_one, 0)[0]) and float(metrics["penalty_active"]) == 0.0
+
+    full = CentralizedVReX(_cnn(), 3, variance_weight=100.0, optimizer=opt)
+    g_on, _ = grads_at(annealed, 5)
+    assert _tree_allclose(g_on, jax.tree.map(lambda v: v / 100.0, grads_at(full, 5)[0]), rtol=1e-4)

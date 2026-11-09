@@ -162,4 +162,4 @@ def test_embeddings_mode_matches_bundle_split(tmp_path):
     assert loader.num_clients == 4 and next(iter(loader))["x"].shape == (4, 4, 512)
     np.testing.assert_array_equal(np.asarray(val.y), np.asarray(val_img.y))
     np.testing.assert_array_equal(np.asarray(test.y), np.asarray(test_img.y))
-    assert (config_variant(emb), config_variant(ExperimentConfig(**kw))) == ("embeddings", "")
+    assert (config_variant(emb), config_variant(ExperimentConfig(**kw))) == ("embeddings-cos", "cos")

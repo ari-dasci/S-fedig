@@ -225,11 +225,12 @@ def test_images_mode_defaults_and_names():
     with pytest.raises(ValueError):
         ExperimentConfig(dataset="celeba", val_source="test_holdout")
 
-    assert config_variant(celeba) == "images_resnet50-sel50"
-    assert config_variant(spaw) == "images_resnet50-testhold5-sel50"
+    assert config_variant(celeba) == "images_resnet50-sel50-cos"
+    assert config_variant(spaw) == "images_resnet50-testhold5-sel50-cos"
     loss = ExperimentConfig(dataset="celeba", input_mode="images", model_selection_metric="val_loss")
-    assert config_variant(loss) == "images_resnet50-val_loss-sel50"
-    assert config_variant(ExperimentConfig(dataset="celeba")) == "embeddings-sel50"  # existing studies keep names
+    assert config_variant(loss) == "images_resnet50-val_loss-sel50-cos"
+    # Existing (constant learning rate) studies keep their names
+    assert config_variant(ExperimentConfig(dataset="celeba", lr_schedule="constant")) == "embeddings-sel50"
 
 
 def test_noisy_labels_are_fixed_per_record():
@@ -278,6 +279,6 @@ def test_spawrious_label_noise(tmp_path):
     cfg = ExperimentConfig(
         dataset="spawrious", input_mode="images", label_noise=0.25, model_selection_metric="val_loss"
     )
-    assert config_variant(cfg) == "images_resnet50-noise25-val_loss-sel50"
+    assert config_variant(cfg) == "images_resnet50-noise25-val_loss-sel50-cos"
     with pytest.raises(ValueError):
         ExperimentConfig(dataset="celeba", label_noise=0.25)

@@ -82,9 +82,10 @@ def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
     a non-official client partition, label noise and the test-holdout validation, a loss-based selection metric (``val_loss``) and
     the selection start (``sel50``). DomainBed datasets: ``embeddings`` for the frozen ResNet-18 features (fine-tuned
     images add nothing). Colored MNIST: ``testenv`` for the IRM / V-REx selection, else a loss-based selection metric.
-    Optuna study names do not otherwise contain the selection metric. Every dataset:
-    hyperparameters held fixed in the sweep (:func:`fixed_variant`). Empty for other datasets without fixed
-    hyperparameters, so existing study and config names are unchanged.
+    Optuna study names do not otherwise contain the selection metric. Every dataset: the training schedule
+    (:func:`schedule_variant`, e.g. ``cos`` for the default cosine learning rate) and hyperparameters held fixed in
+    the sweep (:func:`fixed_variant`). Empty with a constant learning rate and nothing else set, so studies and
+    configs from before the schedule options are found with ``--lr-schedule constant``.
     """
     parts = []
     if cfg.dataset in ("celeba", "spawrious"):
@@ -108,9 +109,30 @@ def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
             parts.append(cfg.model_selection_metric)
         if os.environ.get("FEDIG_CMNIST_HOTPATCH") == "1":  # HOTPATCH: separate study / best config for the new ranges
             parts.append("hotpatch")
+    parts.extend(schedule_variant(cfg))
     if fixed_variant(fixed):
         parts.append(fixed_variant(fixed))
     return "-".join(parts)
+
+
+def schedule_variant(cfg: Any) -> list[str]:
+    """Name parts for the training schedule: ``cos`` (cosine learning rate), ``wu<N>`` (warmup), ``dec<N>`` (explicit
+    decay horizon), ``clip<v>`` (gradient clipping) and ``anneal<N>`` (FedIG / V-REx penalty annealing).
+
+    Empty for a constant learning rate without the others, the setting of every study before these options existed.
+    """
+    parts = []
+    if cfg.lr_schedule != "constant":
+        parts.append("cos")
+    if cfg.warmup_rounds:
+        parts.append(f"wu{cfg.warmup_rounds}")
+    if cfg.lr_decay_rounds is not None:
+        parts.append(f"dec{cfg.lr_decay_rounds}")
+    if cfg.grad_clip_norm is not None:
+        parts.append(f"clip{cfg.grad_clip_norm:g}")
+    if cfg.penalty_anneal_rounds:
+        parts.append(f"anneal{cfg.penalty_anneal_rounds}")
+    return parts
 
 
 def build_study_name(

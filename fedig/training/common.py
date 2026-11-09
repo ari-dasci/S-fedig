@@ -58,12 +58,33 @@ def build_model(config: ExperimentConfig, sample_x: Any, rng: jax.Array) -> nnx.
     )
 
 
+def learning_rate_schedule(config: ExperimentConfig) -> float | optax.Schedule:
+    """Per-round learning rate: linear warmup from 0, then constant or cosine decay to 0 at ``lr_horizon``.
+
+    A constant schedule without warmup is the plain float, so it reproduces the earlier constant-LR runs exactly.
+    """
+    lr, warmup = config.learning_rate, config.warmup_rounds
+    if config.lr_schedule == "cosine":
+        return optax.warmup_cosine_decay_schedule(0.0, lr, warmup, config.lr_horizon, end_value=0.0)
+    if warmup == 0:
+        return lr
+    return optax.join_schedules([optax.linear_schedule(0.0, lr, warmup), optax.constant_schedule(lr)], [warmup])
+
+
 def build_optimizer(config: ExperimentConfig) -> optax.GradientTransformation:
-    """Server optimizer; weight decay is coupled L2 (``2 * wd * params`` added to the gradient)."""
-    base = optax.sgd(config.learning_rate) if config.optimizer == "sgd" else optax.adam(config.learning_rate)
+    """Server optimizer applied to the aggregated gradient (one update per round).
+
+    Order: global-norm clipping (``grad_clip_norm``), coupled L2 weight decay (``2 * wd * params`` added to the
+    gradient, after clipping so the decay term is not clipped), then Adam / SGD on :func:`learning_rate_schedule`.
+    """
+    lr = learning_rate_schedule(config)
+    transforms = []
+    if config.grad_clip_norm is not None:
+        transforms.append(optax.clip_by_global_norm(config.grad_clip_norm))
     if config.weight_decay > 0.0:
-        return optax.chain(optax.add_decayed_weights(2.0 * config.weight_decay), base)
-    return base
+        transforms.append(optax.add_decayed_weights(2.0 * config.weight_decay))
+    transforms.append(optax.sgd(lr) if config.optimizer == "sgd" else optax.adam(lr))
+    return transforms[0] if len(transforms) == 1 else optax.chain(*transforms)
 
 
 def build_method(
@@ -79,6 +100,8 @@ def build_method(
         normalize_std=std,
         freeze_bn=config.freeze_bn,
     )
+    if config.method in ("fedig", "vrex"):
+        common["penalty_anneal_rounds"] = config.penalty_anneal_rounds
     if config.method == "fedig":
         return FedIG(
             model,

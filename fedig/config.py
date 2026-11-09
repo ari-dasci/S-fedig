@@ -112,6 +112,14 @@ class ExperimentConfig:
     optimizer: Literal["adam", "sgd"] = "adam"
     learning_rate: float = 1e-3
     weight_decay: float = 0.0  # Coupled L2: adds 2 * weight_decay * params to the aggregated gradient
+    lr_schedule: Literal["constant", "cosine"] = "cosine"  # cosine decays to 0 over lr_decay_rounds
+    warmup_rounds: int = 0  # Linear warmup from 0 to learning_rate
+    # Schedule horizon (None: total_steps). Set explicitly when training stops before the horizon the sweep used
+    # (Colored MNIST test_env: seeds train to the sweep's best_round on the sweep's schedule).
+    lr_decay_rounds: int | None = None
+    grad_clip_norm: float | None = None  # Global-norm clipping of the aggregated gradient (before weight decay)
+    # FedIG / V-REx: train without the penalty (FedIG: uniform lambdas, V-REx: weight 1) before this round, as IRM / V-REx
+    penalty_anneal_rounds: int = 0
 
     # Dataset specific parameters
     data_dir: str | None = None
@@ -160,6 +168,11 @@ class ExperimentConfig:
     def total_steps(self) -> int:
         """Number of training steps: epochs for centralized V-REx, communication rounds otherwise."""
         return self.epochs if self.method == "vrex" else self.rounds
+
+    @property
+    def lr_horizon(self) -> int:
+        """Rounds over which the learning-rate schedule decays (``lr_decay_rounds``, else ``total_steps``)."""
+        return self.lr_decay_rounds if self.lr_decay_rounds is not None else self.total_steps
 
     def __post_init__(self) -> None:
         default_shape, default_classes = get_dataset_metadata(self.dataset)
@@ -248,6 +261,13 @@ class ExperimentConfig:
                 self.augmentation = "domainbed"
             else:
                 self.augmentation = "flamby_isic" if self.dataset == "fed_isic2019" else "none"
+
+        if self.warmup_rounds < 0 or self.penalty_anneal_rounds < 0:
+            raise ValueError("warmup_rounds and penalty_anneal_rounds must be >= 0")
+        if self.lr_schedule == "cosine" and self.warmup_rounds >= self.lr_horizon:
+            raise ValueError(f"warmup_rounds={self.warmup_rounds} must be below the decay horizon {self.lr_horizon}")
+        if self.grad_clip_norm is not None and self.grad_clip_norm <= 0:
+            raise ValueError(f"grad_clip_norm must be positive, got {self.grad_clip_norm}")
 
         if self.rounds_per_step is None:
             self.rounds_per_step = default_rounds_per_step(self.eval_every, self.total_steps)
