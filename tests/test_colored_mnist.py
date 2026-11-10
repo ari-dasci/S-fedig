@@ -229,3 +229,17 @@ def test_missing_mnist_warns_and_uses_a_stand_in(monkeypatch, capsys):
     monkeypatch.setattr("fedig.data.colored_mnist.resolve_mnist_dir", lambda _=None: None)
     assert load_mnist_raw()[0].shape == (1000, 28, 28)
     assert "WARNING" in capsys.readouterr().out
+
+
+def test_config_name_probe_uses_the_run_length():
+    """The probe naming the best-config file validates schedule options against --rounds, not the default 100."""
+    import argparse
+
+    from fedig.cli import add_benchmark_args
+
+    args = add_benchmark_args(argparse.ArgumentParser()).parse_args(
+        ["--val-source", "test_env", "--warmup-rounds", "100", "--penalty-anneal-rounds", "500"]
+    )
+    args.model, args.metric, args.rounds = "simple_cnn", "val_wga", 2000
+    probe = _run_best_configs()._variant_probe(args, CMNIST, None)
+    assert probe.total_steps == 2000 and config_variant(probe) == "testenv-cos-wu100-anneal500"

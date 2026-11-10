@@ -69,6 +69,9 @@ def _variant_probe(args: argparse.Namespace, dataset: str, test_domain: str | No
         dataset=dataset,
         test_domain=test_domain,
         model=_model_of(args, dataset),
+        # The run's length, so schedule options (e.g. --warmup-rounds) validate against it, not the default 100.
+        rounds=args.rounds,
+        epochs=args.rounds,
         **benchmark_kwargs(args),
     )
     if args.metric is not None:
