@@ -68,6 +68,14 @@ def _fedig_space(trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
     }
 
 
+def _vrex_space(trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
+    if os.environ.get("FEDIG_CMNIST_HOTPATCH") == "1":
+        # HOTPATCH (CMNIST experiment, to be refactored): at K=2 FedIG's mu equals V-REx's w = 1/(8 mu), so FedIG's
+        # hotpatch range mu in [1e-4, 1e-2] is w in [12.5, 1250]; upstream V-REx CMNIST uses w ~ 1e4.
+        return {"variance_weight": trial.suggest_float("variance_weight", 10.0, 1e4, log=True)}
+    return {"variance_weight": trial.suggest_float("variance_weight", 1e-2, 1e2, log=True)}
+
+
 def _fedsr_space(trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
     params = {
         "l2r_coeff": trial.suggest_float("l2r_coeff", 1e-4, 1e-1, log=True),
@@ -83,9 +91,7 @@ SEARCH_SPACES: dict[str, SearchSpace] = {
     "fedavg": SearchSpace(lambda t, _: {}, (2, 3)),
     "fedsr": SearchSpace(_fedsr_space, (4, 6), {"stats_momentum": 0.9}),
     "fediir": SearchSpace(lambda t, _: {"gamma": t.suggest_float("gamma", 0.1, 10.0, log=True)}, (3, 4)),
-    "vrex": SearchSpace(
-        lambda t, _: {"variance_weight": t.suggest_float("variance_weight", 1e-2, 1e2, log=True)}, (3, 4)
-    ),
+    "vrex": SearchSpace(_vrex_space, (3, 4)),
 }
 
 
