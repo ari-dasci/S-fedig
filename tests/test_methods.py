@@ -374,3 +374,34 @@ def test_vrex_penalty_annealing_follows_irm_rule():
     full = CentralizedVReX(_cnn(), 3, variance_weight=100.0, optimizer=opt)
     g_on, _ = grads_at(annealed, 5)
     assert _tree_allclose(g_on, jax.tree.map(lambda v: v / 100.0, grads_at(full, 5)[0]), rtol=1e-4)
+
+
+def test_fedig_penalty_rescale_matches_vrex():
+    """Without momentum or a binding bound, rescaled FedIG takes exactly V-REx's step (w = (K-1) / (4 mu K))."""
+    x, y = _cohort()
+    opt = optax.sgd(1.0)
+    mu, k = 1e-3, 3
+    w = (k - 1) / (4 * mu * k)
+
+    def grads_at(method, step):
+        state = method.init_state()._replace(step=jnp.asarray(step, jnp.int32))
+        new, _ = jax.jit(method.step_round)(state, x, y, RNG)
+        return jax.tree.map(lambda p, q: p - q, state.params, new.params)
+
+    def fedig(rescale):
+        return FedIG(
+            _cnn(),
+            k,
+            mu=mu,
+            beta=0.0,
+            use_projection=False,
+            optimizer=opt,
+            penalty_anneal_rounds=5,
+            penalty_rescale=rescale,
+        )
+
+    vrex = CentralizedVReX(_cnn(), k, variance_weight=w, optimizer=opt, penalty_anneal_rounds=5)
+    assert _tree_allclose(grads_at(fedig(True), 5), grads_at(vrex, 5), rtol=1e-4)
+    unscaled = jax.tree.map(lambda v: v / w, grads_at(fedig(False), 5))  # FedIG without rescaling: w x V-REx
+    assert _tree_allclose(unscaled, grads_at(vrex, 5), rtol=1e-3, atol=1e-6)
+    assert _tree_allclose(grads_at(fedig(True), 0), grads_at(fedig(False), 0))  # annealing phase unchanged

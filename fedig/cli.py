@@ -111,6 +111,12 @@ def build_parser(methods: list[str] | None = None) -> argparse.ArgumentParser:
     p.add_argument("--lambda-min", type=float, default=-10.0)
     p.add_argument("--beta", type=float, default=0.5)
     p.add_argument("--use-projection", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument(
+        "--penalty-rescale",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="After annealing, divide the FedIG update by its V-REx-equivalent weight (as V-REx / IRM do)",
+    )
     # FedSR
     p.add_argument("--z-dim", type=int, default=128)
     p.add_argument("--l2r-coeff", type=float, default=1e-2)
@@ -160,6 +166,7 @@ def config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         lambda_min=args.lambda_min,
         beta=args.beta,
         use_projection=args.use_projection,
+        penalty_rescale=args.penalty_rescale,
         z_dim=args.z_dim,
         l2r_coeff=args.l2r_coeff,
         cmi_coeff=args.cmi_coeff,
