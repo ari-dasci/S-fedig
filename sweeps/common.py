@@ -107,8 +107,11 @@ def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
             parts.append("testenv")
         elif cfg.model_selection_metric not in ("val_acc", "val_wga"):
             parts.append(cfg.model_selection_metric)
-        if os.environ.get("FEDIG_CMNIST_HOTPATCH") == "1":  # HOTPATCH: separate study / best config for the new ranges
+        hotpatch = os.environ.get("FEDIG_CMNIST_HOTPATCH")  # HOTPATCH: separate study / best config for new ranges
+        if hotpatch == "1":
             parts.append("hotpatch")
+        elif hotpatch == "2":
+            parts.append("hotpatch2")
     parts.extend(schedule_variant(cfg))
     if fixed_variant(fixed):
         parts.append(fixed_variant(fixed))

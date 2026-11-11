@@ -53,6 +53,15 @@ class SearchSpace:
 def _fedig_space(trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
     # lambda_k spread around 1/K is (loss_k - mean) / (2 mu K): mu ~ 1e-3 extrapolates strongly, mu ~ 10 is
     # close to FedAvg. lambda_min down to -50 is nearly unbounded; momentum smooths single-minibatch losses.
+    if os.environ.get("FEDIG_CMNIST_HOTPATCH") == "2":
+        # HOTPATCH 2 (CMNIST, to be refactored): the same strength range as V-REx's hotpatch w in [10, 1e4], via
+        # w = 1/(8 mu) at K=2. V-REx's winners (w ~ 2e3-6e3) are mu ~ 2e-5-6e-5, below hotpatch 1's edge. At mu ~ 1e-5
+        # the lambda spread (loss_k - mean) / (2 mu K) reaches ~500, so lambda_min goes that low; beta 0 is V-REx.
+        return {
+            "mu": trial.suggest_float("mu", 1.25e-5, 1.25e-2, log=True),
+            "lambda_min": trial.suggest_float("lambda_min", -500.0, -3.0),
+            "beta": trial.suggest_categorical("beta", [0.0, 0.9, 0.99]),
+        }
     if os.environ.get("FEDIG_CMNIST_HOTPATCH") == "1":
         # HOTPATCH (CMNIST experiment, to be refactored): colour dominates above mu ~1e-2, minibatch noise below
         # ~1e-4 (with beta 0.99); the optimum needs lambda down to about -3, and the low-mu end needs momentum.

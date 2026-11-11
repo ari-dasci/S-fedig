@@ -243,3 +243,22 @@ def test_config_name_probe_uses_the_run_length():
     args.model, args.metric, args.rounds = "simple_cnn", "val_wga", 2000
     probe = _run_best_configs()._variant_probe(args, CMNIST, None)
     assert probe.total_steps == 2000 and config_variant(probe) == "testenv-cos-wu100-anneal500"
+
+
+@pytest.mark.parametrize("hotpatch, tag", [("1", "testenv-hotpatch-"), ("2", "testenv-hotpatch2-")])
+def test_cmnist_hotpatch_names_and_fedig_range(monkeypatch, hotpatch, tag):
+    """Each hotpatch level gets its own study / best config; level 2 gives FedIG V-REx's strength range."""
+    from sweeps.sweep import _fedig_space
+
+    monkeypatch.setenv("FEDIG_CMNIST_HOTPATCH", hotpatch)
+    cfg = ExperimentConfig(dataset="irm_prob_colored_mnist", val_source="test_env", rounds=2000)
+    assert tag in config_variant(cfg) + "-"
+
+    trial = optuna.create_study().ask()
+    _fedig_space(trial, False)
+    lo, hi = (1.25e-5, 1.25e-2) if hotpatch == "2" else (1e-4, 1e-2)
+    dist = trial.distributions["mu"]
+    assert (dist.low, dist.high) == (lo, hi)
+    if hotpatch == "2":  # w = 1/(8 mu) covers V-REx's hotpatch range [10, 1e4]
+        assert 1 / (8 * hi) == pytest.approx(10) and 1 / (8 * lo) == pytest.approx(1e4)
+        assert trial.distributions["lambda_min"].low == -500.0
