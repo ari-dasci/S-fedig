@@ -27,7 +27,6 @@ BENCHMARK_FIELDS = (
     "lr_decay_rounds",
     "grad_clip_norm",
     "penalty_anneal_rounds",
-    "penalty_rescale",
 )
 
 
@@ -68,12 +67,6 @@ def add_benchmark_args(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
         type=int,
         default=0,
         help="FedIG / V-REx: train without the penalty (uniform weights / weight 1) for this many rounds",
-    )
-    p.add_argument(
-        "--penalty-rescale",
-        action=argparse.BooleanOptionalAction,
-        default=False,
-        help="FedIG: after annealing, divide the update by its V-REx-equivalent weight (as V-REx / IRM do)",
     )
     return p
 

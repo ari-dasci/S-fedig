@@ -150,9 +150,6 @@ class ExperimentConfig:
     lambda_min: float = -10.0
     beta: float = 0.5  # momentum
     use_projection: bool = True
-    # After penalty annealing, divide the update by the V-REx-equivalent weight w = (K-1)/(4 mu K) when w > 1, as
-    # V-REx / IRM divide their objective by the penalty weight (keeps the gradient scale, scales coupled L2 by w).
-    penalty_rescale: bool = False
 
     # FedSR
     z_dim: int = 128

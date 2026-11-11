@@ -1,6 +1,5 @@
 import json
 import logging
-import os
 import sqlite3
 import time
 from pathlib import Path
@@ -107,11 +106,6 @@ def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
             parts.append("testenv")
         elif cfg.model_selection_metric not in ("val_acc", "val_wga"):
             parts.append(cfg.model_selection_metric)
-        hotpatch = os.environ.get("FEDIG_CMNIST_HOTPATCH")  # HOTPATCH: separate study / best config for new ranges
-        if hotpatch == "1":
-            parts.append("hotpatch")
-        elif hotpatch == "2":
-            parts.append("hotpatch2")
     parts.extend(schedule_variant(cfg))
     if fixed_variant(fixed):
         parts.append(fixed_variant(fixed))
@@ -120,8 +114,7 @@ def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
 
 def schedule_variant(cfg: Any) -> list[str]:
     """Name parts for the training schedule: ``cos`` (cosine learning rate), ``wu<N>`` (warmup), ``dec<N>`` (explicit
-    decay horizon), ``clip<v>`` (gradient clipping), ``anneal<N>`` (FedIG / V-REx penalty annealing) and ``rescale``
-    (FedIG ``penalty_rescale``).
+    decay horizon), ``clip<v>`` (gradient clipping) and ``anneal<N>`` (FedIG / V-REx penalty annealing).
 
     Empty for a constant learning rate without the others, the setting of every study before these options existed.
     """
@@ -136,8 +129,6 @@ def schedule_variant(cfg: Any) -> list[str]:
         parts.append(f"clip{cfg.grad_clip_norm:g}")
     if cfg.penalty_anneal_rounds:
         parts.append(f"anneal{cfg.penalty_anneal_rounds}")
-    if getattr(cfg, "penalty_rescale", False):
-        parts.append("rescale")
     return parts
 
 

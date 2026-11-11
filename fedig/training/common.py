@@ -110,7 +110,6 @@ def build_method(
             lambda_min=config.lambda_min,
             beta=config.beta,
             use_projection=config.use_projection,
-            penalty_rescale=config.penalty_rescale,
             **common,
         )
     if config.method == "fedavg":

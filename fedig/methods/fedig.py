@@ -38,7 +38,6 @@ class FedIG(BaseFederatedMethod):
         lambda_min: float = -10.0,
         beta: float = 0.5,
         use_projection: bool = True,
-        penalty_rescale: bool = False,
         optimizer: optax.GradientTransformation | None = None,
         **kwargs,
     ):
@@ -47,7 +46,6 @@ class FedIG(BaseFederatedMethod):
         self.lambda_min = lambda_min
         self.beta = beta
         self.use_projection = use_projection
-        self.penalty_rescale = penalty_rescale
         # V-REx weight (ddof=1) with the same chain-rule weights: lambda_k - 1/K = (l_k - mean) / (2 mu K) equals
         # d(w Var)/dl_k = 2 w (l_k - mean) / (K - 1), so w = (K - 1) / (4 mu K) (1 / (8 mu) at K = 2).
         self.vrex_weight = (num_clients - 1) / (4.0 * mu * num_clients)
@@ -77,9 +75,11 @@ class FedIG(BaseFederatedMethod):
         penalty_on = self.penalty_on(state)
         lambdas = jnp.where(penalty_on, lambdas, jnp.full_like(lambdas, 1.0 / self.num_clients))
 
-        # Optional V-REx / IRM rescaling: once the penalty is on, divide by its weight (if > 1) so the gradient keeps
-        # its scale. The stored lambdas stay on the simplex; only the applied update is scaled.
-        scale = jnp.where(penalty_on, max(self.vrex_weight, 1.0), 1.0) if self.penalty_rescale else 1.0
+        # With annealing, divide the update by the V-REx-equivalent weight once the penalty is on (if > 1), as V-REx /
+        # IRM divide their objective, so the gradient keeps its scale. Without it the gradient jumps by ~w * loss gap
+        # at the switch while Adam's second moment still holds the FedAvg scale, and the oversized steps derail
+        # training (CMNIST: 0.46 vs 0.67 test). The stored lambdas stay on the simplex; only the update is scaled.
+        scale = jnp.where(penalty_on, max(self.vrex_weight, 1.0), 1.0) if self.penalty_anneal_rounds > 0 else 1.0
 
         # 3. Backward pass with cotangent lambda == sum_k lambda_k * grad ell_k
         grad = weighted_grad(lambdas / scale)

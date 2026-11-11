@@ -364,21 +364,6 @@ def test_config_variant_names_selection_start():
     assert config_variant(ExperimentConfig(dataset="waterbirds", **const)) == ""
 
 
-def test_penalty_rescale_names_study_and_reaches_config():
-    """--penalty-rescale is a shared option: it reaches ExperimentConfig and adds ``rescale`` to study names."""
-    from fedig.cli import benchmark_kwargs
-    from fedig.config import ExperimentConfig
-    from sweeps.common import config_variant
-    from sweeps.sweep import build_parser
-
-    args = build_parser(multi=True).parse_args(
-        ["--datasets", "x", "--val-source", "test_env", "--penalty-rescale", "--penalty-anneal-rounds", "500"]
-    )
-    cfg = ExperimentConfig(dataset="irm_prob_colored_mnist", **benchmark_kwargs(args))
-    assert cfg.penalty_rescale and config_variant(cfg).endswith("-anneal500-rescale")
-    assert "rescale" not in config_variant(ExperimentConfig(dataset="irm_prob_colored_mnist"))
-
-
 def test_fixed_lr_and_optimizer_are_not_sampled(tmp_path):
     import json
 

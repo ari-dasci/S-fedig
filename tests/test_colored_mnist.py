@@ -245,20 +245,28 @@ def test_config_name_probe_uses_the_run_length():
     assert probe.total_steps == 2000 and config_variant(probe) == "testenv-cos-wu100-anneal500"
 
 
-@pytest.mark.parametrize("hotpatch, tag", [("1", "testenv-hotpatch-"), ("2", "testenv-hotpatch2-")])
-def test_cmnist_hotpatch_names_and_fedig_range(monkeypatch, hotpatch, tag):
-    """Each hotpatch level gets its own study / best config; level 2 gives FedIG V-REx's strength range."""
-    from sweeps.sweep import _fedig_space
+def test_cmnist_search_spaces():
+    """CMNIST overrides the penalty ranges (FedIG mu = V-REx w in [10, 1e4] via w = 1/(8 mu)) and fixes FedIG's
+    momentum and bound; other datasets keep the shared spaces, and CMNIST names carry no range tag."""
+    from sweeps.sweep import complete_params, suggest_params
 
-    monkeypatch.setenv("FEDIG_CMNIST_HOTPATCH", hotpatch)
-    cfg = ExperimentConfig(dataset="irm_prob_colored_mnist", val_source="test_env", rounds=2000)
-    assert tag in config_variant(cfg) + "-"
+    cmnist = "irm_prob_colored_mnist"
+    trial = optuna.create_study().ask()
+    params = suggest_params("fedig", trial, False, {"optimizer": "adam"}, dataset=cmnist)
+    assert set(trial.distributions) == {"learning_rate", "weight_decay", "mu"}
+    mu = trial.distributions["mu"]
+    assert 1 / (8 * mu.high) == pytest.approx(10) and 1 / (8 * mu.low) == pytest.approx(1e4)
+    assert params["beta"] == 0.0 and params["lambda_min"] == -500.0
+    exported = complete_params("fedig", {"mu": 1e-4, "learning_rate": 1e-3, "weight_decay": 1e-5}, dataset=cmnist)
+    assert exported["beta"] == 0.0 and exported["lambda_min"] == -500.0
 
     trial = optuna.create_study().ask()
-    _fedig_space(trial, False)
-    lo, hi = (1.25e-5, 1.25e-2) if hotpatch == "2" else (1e-4, 1e-2)
-    dist = trial.distributions["mu"]
-    assert (dist.low, dist.high) == (lo, hi)
-    if hotpatch == "2":  # w = 1/(8 mu) covers V-REx's hotpatch range [10, 1e4]
-        assert 1 / (8 * hi) == pytest.approx(10) and 1 / (8 * lo) == pytest.approx(1e4)
-        assert trial.distributions["lambda_min"].low == -500.0
+    suggest_params("vrex", trial, False, dataset=cmnist)
+    assert (trial.distributions["variance_weight"].low, trial.distributions["variance_weight"].high) == (10.0, 1e4)
+
+    trial = optuna.create_study().ask()
+    suggest_params("fedig", trial, False, dataset="pacs")
+    assert {"mu", "lambda_min", "beta"} <= set(trial.distributions) and trial.distributions["mu"].low == 1e-3
+
+    cfg = ExperimentConfig(dataset=cmnist, val_source="test_env", rounds=2000, penalty_anneal_rounds=500)
+    assert config_variant(cfg) == "testenv-cos-anneal500"

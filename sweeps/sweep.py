@@ -6,7 +6,6 @@ Usage:
 
 import argparse
 import dataclasses
-import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -53,23 +52,6 @@ class SearchSpace:
 def _fedig_space(trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
     # lambda_k spread around 1/K is (loss_k - mean) / (2 mu K): mu ~ 1e-3 extrapolates strongly, mu ~ 10 is
     # close to FedAvg. lambda_min down to -50 is nearly unbounded; momentum smooths single-minibatch losses.
-    if os.environ.get("FEDIG_CMNIST_HOTPATCH") == "2":
-        # HOTPATCH 2 (CMNIST, to be refactored): the same strength range as V-REx's hotpatch w in [10, 1e4], via
-        # w = 1/(8 mu) at K=2. V-REx's winners (w ~ 2e3-6e3) are mu ~ 2e-5-6e-5, below hotpatch 1's edge. At mu ~ 1e-5
-        # the lambda spread (loss_k - mean) / (2 mu K) reaches ~500, so lambda_min goes that low; beta 0 is V-REx.
-        return {
-            "mu": trial.suggest_float("mu", 1.25e-5, 1.25e-2, log=True),
-            "lambda_min": trial.suggest_float("lambda_min", -500.0, -3.0),
-            "beta": trial.suggest_categorical("beta", [0.0, 0.9, 0.99]),
-        }
-    if os.environ.get("FEDIG_CMNIST_HOTPATCH") == "1":
-        # HOTPATCH (CMNIST experiment, to be refactored): colour dominates above mu ~1e-2, minibatch noise below
-        # ~1e-4 (with beta 0.99); the optimum needs lambda down to about -3, and the low-mu end needs momentum.
-        return {
-            "mu": trial.suggest_float("mu", 1e-4, 1e-2, log=True),
-            "lambda_min": trial.suggest_float("lambda_min", -50.0, -3.0),
-            "beta": trial.suggest_categorical("beta", [0.9, 0.99]),
-        }
     return {
         "mu": trial.suggest_float("mu", 1e-3, 10.0, log=True),
         "lambda_min": trial.suggest_float("lambda_min", -50.0, 0.0),
@@ -78,10 +60,6 @@ def _fedig_space(trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
 
 
 def _vrex_space(trial: optuna.Trial, two_stage: bool) -> dict[str, Any]:
-    if os.environ.get("FEDIG_CMNIST_HOTPATCH") == "1":
-        # HOTPATCH (CMNIST experiment, to be refactored): at K=2 FedIG's mu equals V-REx's w = 1/(8 mu), so FedIG's
-        # hotpatch range mu in [1e-4, 1e-2] is w in [12.5, 1250]; upstream V-REx CMNIST uses w ~ 1e4.
-        return {"variance_weight": trial.suggest_float("variance_weight", 10.0, 1e4, log=True)}
     return {"variance_weight": trial.suggest_float("variance_weight", 1e-2, 1e2, log=True)}
 
 
@@ -103,9 +81,34 @@ SEARCH_SPACES: dict[str, SearchSpace] = {
     "vrex": SearchSpace(_vrex_space, (3, 4)),
 }
 
+# Per-dataset overrides of the method spaces, for datasets whose penalty scale lies outside the shared ranges (ranges and
+# reasons in docs/datasets.md). Colored MNIST (K=2): FedIG's mu maps to V-REx's w = 1/(8 mu), and both cover w in
+# [10, 1e4] around the upstream V-REx weight (~1e4). FedIG runs without momentum and with a non-binding bound, which
+# makes it V-REx's update: on CMNIST momentum and a binding lambda_min only hurt (beta 0.99: 0.59, lambda_min -3:
+# 0.58, against 0.67 for both off).
+DATASET_SEARCH_SPACES: dict[tuple[str, str], SearchSpace] = {
+    ("irm_prob_colored_mnist", "fedig"): SearchSpace(
+        lambda t, _: {"mu": t.suggest_float("mu", 1.25e-5, 1.25e-2, log=True)},
+        (3, 4),
+        {"use_projection": True, "beta": 0.0, "lambda_min": -500.0},
+    ),
+    ("irm_prob_colored_mnist", "vrex"): SearchSpace(
+        lambda t, _: {"variance_weight": t.suggest_float("variance_weight", 10.0, 1e4, log=True)}, (3, 4)
+    ),
+}
+
+
+def search_space(method: str, dataset: str | None = None) -> SearchSpace:
+    """The dataset's override from :data:`DATASET_SEARCH_SPACES`, else the shared space of ``method``."""
+    return DATASET_SEARCH_SPACES.get((dataset, method), SEARCH_SPACES[method])
+
 
 def suggest_params(
-    method: str, trial: optuna.Trial, two_stage: bool, fixed: dict[str, Any] | None = None
+    method: str,
+    trial: optuna.Trial,
+    two_stage: bool,
+    fixed: dict[str, Any] | None = None,
+    dataset: str | None = None,
 ) -> dict[str, Any]:
     """Shared optimizer / learning-rate / weight-decay space plus the method-specific space.
 
@@ -125,13 +128,15 @@ def suggest_params(
         params["learning_rate"] = trial.suggest_float("learning_rate", 1e-5, 1e-2, log=True)
     # Tuned for every method so no baseline gets an extra regularizer (coupled L2, see build_optimizer).
     params["weight_decay"] = trial.suggest_float("weight_decay", 1e-6, 1e-2, log=True)
-    space = SEARCH_SPACES[method]
+    space = search_space(method, dataset)
     return {**params, **space.defaults, **space.suggest(trial, two_stage)}
 
 
-def complete_params(method: str, params: dict[str, Any], fixed: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Fill values that are fixed (not sampled) in the two-stage space or by ``--fixed-*``."""
-    return {"optimizer": "adam", **SEARCH_SPACES[method].defaults, **params, **(fixed or {})}
+def complete_params(
+    method: str, params: dict[str, Any], fixed: dict[str, Any] | None = None, dataset: str | None = None
+) -> dict[str, Any]:
+    """Fill values that are fixed (not sampled) in the two-stage / dataset space or by ``--fixed-*``."""
+    return {"optimizer": "adam", **search_space(method, dataset).defaults, **params, **(fixed or {})}
 
 
 def fixed_params_of(args: argparse.Namespace) -> dict[str, Any]:
@@ -193,7 +198,7 @@ def make_objective(
     metric = base.model_selection_metric
 
     def objective(trial: optuna.Trial) -> float:
-        params = suggest_params(method, trial, two_stage, fixed_params)
+        params = suggest_params(method, trial, two_stage, fixed_params, dataset)
         config = dataclasses.replace(
             base,
             **params,
@@ -276,7 +281,7 @@ def export_best_configs(
         except (KeyError, ValueError) as e:
             print(f"[{method}] no completed study '{name}' in {storage}: {e}")
             continue
-        best = complete_params(method, dict(trial.params), fixed_params)
+        best = complete_params(method, dict(trial.params), fixed_params, dataset)
         if base.val_source == "test_env":  # IRM / V-REx: the round is a hyperparameter, chosen once with the others
             best["epochs" if method == "vrex" else "rounds"] = trial.user_attrs["best_round"]
             # Seeds stop at best_round but must follow the sweep run's learning-rate schedule.
@@ -314,7 +319,7 @@ def run_sweep(
     steps = base.total_steps
     study_name = study_name_of(method, base, fixed_params)
     # Fixed values are not search dimensions (the optimizer only is in the full space).
-    d = SEARCH_SPACES[method].dims[0 if is_two_stage else 1] - sum(
+    d = search_space(method, dataset).dims[0 if is_two_stage else 1] - sum(
         k == "learning_rate" or (k == "optimizer" and not is_two_stage) for k in fixed_params or {}
     )
 
@@ -355,7 +360,7 @@ def run_sweep(
         def make_cfg(params: dict[str, Any], s: int) -> ExperimentConfig:
             return dataclasses.replace(
                 base,
-                **complete_params(method, params, fixed_params),
+                **complete_params(method, params, fixed_params, dataset),
                 seed=s,
                 wandb_group=f"{method}-stage2-{dataset}{_group_suffix(base, fixed_params)}",
                 wandb_name=f"stage2_seed_{s}",
@@ -372,7 +377,7 @@ def run_sweep(
             metric=metric,
             direction=resolved_direction,
         )
-        best = complete_params(method, dict(stage2["best_params"]), fixed_params)
+        best = complete_params(method, dict(stage2["best_params"]), fixed_params, dataset)
         if method == "vrex":
             best["epochs"] = steps
         update_best_config_file(output_config_file or _best_config_path(base, fixed_params), method, best)
