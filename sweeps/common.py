@@ -120,7 +120,8 @@ def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
 
 def schedule_variant(cfg: Any) -> list[str]:
     """Name parts for the training schedule: ``cos`` (cosine learning rate), ``wu<N>`` (warmup), ``dec<N>`` (explicit
-    decay horizon), ``clip<v>`` (gradient clipping) and ``anneal<N>`` (FedIG / V-REx penalty annealing).
+    decay horizon), ``clip<v>`` (gradient clipping), ``anneal<N>`` (FedIG / V-REx penalty annealing) and ``rescale``
+    (FedIG ``penalty_rescale``).
 
     Empty for a constant learning rate without the others, the setting of every study before these options existed.
     """
@@ -135,6 +136,8 @@ def schedule_variant(cfg: Any) -> list[str]:
         parts.append(f"clip{cfg.grad_clip_norm:g}")
     if cfg.penalty_anneal_rounds:
         parts.append(f"anneal{cfg.penalty_anneal_rounds}")
+    if getattr(cfg, "penalty_rescale", False):
+        parts.append("rescale")
     return parts
 
 
