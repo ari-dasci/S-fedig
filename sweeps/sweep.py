@@ -92,6 +92,11 @@ DATASET_SEARCH_SPACES: dict[tuple[str, str], SearchSpace] = {
         (3, 4),
         {"use_projection": True, "beta": 0.0, "lambda_min": -500.0},
     ),
+    # FedIIR: the shared gamma <= 10 left the penalty inert (top trials = untrained constant predictors, the only
+    # learning trial at the upper edge). No scale estimate yet, so a wide range; check the edges after the sweep.
+    ("irm_prob_colored_mnist", "fediir"): SearchSpace(
+        lambda t, _: {"gamma": t.suggest_float("gamma", 1.0, 1e6, log=True)}, (3, 4)
+    ),
     ("irm_prob_colored_mnist", "vrex"): SearchSpace(
         lambda t, _: {"variance_weight": t.suggest_float("variance_weight", 10.0, 1e4, log=True)}, (3, 4)
     ),

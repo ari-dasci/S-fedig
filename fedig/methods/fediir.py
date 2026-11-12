@@ -42,6 +42,16 @@ class FedIIR(BaseFederatedMethod):
         y_clients: jnp.ndarray,
         rng: jax.Array,
     ) -> tuple[TrainState, dict[str, jnp.ndarray]]:
+        # Penalty annealing as for V-REx / FedIG: no penalty (FedAvg) before penalty_anneal_rounds, then the full gamma
+        # with the objective divided by max(gamma, 1) so the gradient Adam sees keeps its scale at the switch. Without
+        # annealing the penalty is on from step 0 and nothing is rescaled.
+        penalty_on = self.penalty_on(state)
+        if self.penalty_anneal_rounds > 0:
+            gamma = jnp.where(penalty_on, self.gamma, 0.0)
+            scale = jnp.where(penalty_on, max(self.gamma, 1.0), 1.0)
+        else:
+            gamma, scale = self.gamma, 1.0
+
         def objective(p):
             def per_client(model_state, x, y):
                 m = nnx.merge(self.graphdef, p, model_state)
@@ -62,8 +72,8 @@ class FedIIR(BaseFederatedMethod):
                 lambda g, gb: jnp.sum(jnp.square(g - gb).reshape(g.shape[0], -1), axis=1), clf_grads, g_bar
             )
             penalties = sum(jax.tree.leaves(sq_dev))
-            totals = risks + 0.5 * self.gamma * penalties
-            return jnp.mean(totals), (totals, risks, penalties, client_model_states)
+            totals = risks + 0.5 * gamma * penalties
+            return jnp.mean(totals) / scale, (totals, risks, penalties, client_model_states)
 
         (_, (totals, risks, penalties, client_model_states)), grad = jax.value_and_grad(objective, has_aux=True)(
             state.params
@@ -73,5 +83,6 @@ class FedIIR(BaseFederatedMethod):
             "loss_mean": jnp.mean(totals),
             "risk_mean": jnp.mean(risks),
             "penalty_mean": jnp.mean(penalties),
+            "penalty_active": penalty_on.astype(jnp.float32),
         }
         return new_state, metrics

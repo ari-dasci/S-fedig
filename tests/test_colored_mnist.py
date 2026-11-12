@@ -265,6 +265,10 @@ def test_cmnist_search_spaces():
     assert (trial.distributions["variance_weight"].low, trial.distributions["variance_weight"].high) == (10.0, 1e4)
 
     trial = optuna.create_study().ask()
+    suggest_params("fediir", trial, False, dataset=cmnist)
+    assert (trial.distributions["gamma"].low, trial.distributions["gamma"].high) == (1.0, 1e6)
+
+    trial = optuna.create_study().ask()
     suggest_params("fedig", trial, False, dataset="pacs")
     assert {"mu", "lambda_min", "beta"} <= set(trial.distributions) and trial.distributions["mu"].low == 1e-3
 

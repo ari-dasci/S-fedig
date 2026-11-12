@@ -149,6 +149,27 @@ def test_fediir_fused_matches_two_phase_reference():
     assert _tree_allclose(new_state.params, expected, rtol=1e-4, atol=1e-6)
 
 
+def test_fediir_annealing_is_fedavg_then_rescaled_penalty():
+    """With annealing FedIIR takes FedAvg's step before the switch and the unannealed step divided by gamma after it;
+    without annealing the step is the plain penalized one at every round."""
+    x, y = _cohort()
+    gamma = 50.0
+
+    def delta(method, step):
+        state = method.init_state()._replace(step=jnp.asarray(step, jnp.int32))
+        new, _ = jax.jit(method.step_round)(state, x, y, RNG)
+        return jax.tree.map(lambda p, q: p - q, state.params, new.params)
+
+    def fediir(anneal):
+        return FedIIR(_cnn(), 3, gamma=gamma, optimizer=optax.sgd(1.0), penalty_anneal_rounds=anneal)
+
+    fedavg = FedAvg(_cnn(), 3, optimizer=optax.sgd(1.0))
+    assert _tree_allclose(delta(fediir(5), 4), delta(fedavg, 4))
+    plain = delta(fediir(0), 5)
+    assert _tree_allclose(delta(fediir(0), 4), delta(fediir(0), 0))
+    assert _tree_allclose(delta(fediir(5), 5), jax.tree.map(lambda g: g / gamma, plain), rtol=1e-4, atol=1e-7)
+
+
 def test_fused_rounds_match_sequential_rounds():
     """k rounds in one lax.scan call == k single-round calls (FedIG is deterministic given the data)."""
     k = 3

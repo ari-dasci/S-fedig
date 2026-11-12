@@ -27,7 +27,7 @@ The benchmarks and analyses below are chosen to test that claim.
 
 ## 4. Protocols to disclose
 - CMNIST: hyperparameters and the round are selected on min(env 0, env 1, test), the IRM / V-REx protocol, which reads
-  test and which the paper discloses, along with our differences from their setup (see AGENTS.md). Also report a
+  test and which the paper discloses, along with our differences from their setup (see docs/datasets.md). Also report a
   no-peeking variant (selection on worst-client validation).
 - Waterbirds and CelebA: selection on group-labelled validation worst-group accuracy (Sagawa et al.).
 
