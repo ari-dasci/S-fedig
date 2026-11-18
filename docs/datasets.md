@@ -108,6 +108,18 @@ Shared conventions:
 - *Pack*: `uv run python scripts/convert_blender_shapes.py` -> `data/blender_shapes/blender_shapes.npz` (uint8, 293 MB, loaded in memory like CMNIST).
 - *Splits* ([`fedig/data/blender_shapes.py`](../fedig/data/blender_shapes.py)): one client per `train_*` env, each with a fixed 20% holdout (validation group = client; independent of the training seed and of `--samples-per-client`, whose caps are nested). The test split is all `test_*` envs with group = env, so every test evaluation gives per-env OOD accuracy (`test/group_<g>_acc`; pooled test accuracy mixes the three and is not meaningful).
 - *Line check*: `scripts/blender_shapes_line.py run` trains a model zoo with W&B off and the test envs evaluated at every checkpoint (FedAvg x {simple_cnn, resnet18, pretrained resnet18} x lr {1e-4 .. 3e-3} x {250, 1000, all} images per client, plus 2-3 penalty strengths of FedIG / V-REx / FedIIR / FedSR on simple_cnn and pretrained resnet18; 1000 rounds, evaluation every 50) into `results/blender_shapes_line/points.csv`; `plot` draws probit ID (mean of the train-env holdouts) against probit OOD per test env, with the fit, R, and the shape-only / background-only reference predictors, and writes `fits.csv`. `--quick` is the simple_cnn-only CPU grid (CPU is about 2 s / round, too slow for the full grid).
+- *Base result (18 Nov, 58 runs): no inverse line.* Every simple_cnn run (all methods) is the background-only predictor (ID .898 / .800, flip .09); every ResNet-18 reaches the Bayes predictor "shape when visible, background when occluded" (ID .955 / .915, flip .63, neutral .80). The pooled fits (flip R +0.79, shift -0.55) only join these two clusters. Hard occlusion makes shape and background complementary: no model gains ID accuracy by trading shape for background, so the zoo has no spread along an inverse line. Only FedIIR with gamma >= 1e3 (pretrained) moved towards shape-only (ID .82, flip up to .78). `test_shift` ranges .20-.96 regardless of ID.
+- *Variants* (`--variant` of the renderer, converter and line script; `data/blender_shapes_<variant>[_raw]`, `results/blender_shapes_line/<variant>`), each making shape evidence uncertain on every image instead of all-or-nothing:
+
+  | variant | shapes | shape evidence | shape-only ceiling |
+  |---|---|---|---|
+  | `base` | cube / sphere | box hides the object with p = 0.4 | 0.80 |
+  | `occ_partial` | cube / sphere | box always present, hides a uniform fraction (`occ_frac`) | graded |
+  | `label_noise` | cube / sphere | fully visible, 25% label noise (background follows the noisy label, as CMNIST colour) | 0.75 |
+  | `rounded_partial` | cube / rounded cube | as `occ_partial`, with similar shapes | graded |
+  | `small_objects` | cube / sphere | fully visible, object scale uniform in [0.25, 1] | graded |
+
+  The npz stores the observed label `y`, the rendered `shape`, `occ_frac`, `scale` and `shape_ceiling` (NaN when graded). `base` draws the same latents as before the variants.
 
 ## IRM Probabilistic Colored MNIST
 

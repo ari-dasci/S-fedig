@@ -8,8 +8,11 @@ accuracy) and writes the least-squares probit fits to ``<out>/fits.csv``.
 
 Usage::
 
-    uv run python scripts/blender_shapes_line.py run [--quick] [--out results/blender_shapes_line]
-    uv run python scripts/blender_shapes_line.py plot [--out results/blender_shapes_line]
+    uv run python scripts/blender_shapes_line.py run [--variant occ_partial] [--quick]
+    uv run python scripts/blender_shapes_line.py plot [--variant occ_partial]
+
+``--variant`` reads ``data/blender_shapes_<variant>`` and writes ``results/blender_shapes_line/<variant>``; the base
+dataset keeps ``data/blender_shapes`` and ``results/blender_shapes_line``.
 
 ``--quick`` is the CPU grid (simple_cnn only: on CPU, ResNet evaluation hits an XLA miscompile).
 """
@@ -201,7 +204,10 @@ def cmd_plot(args: argparse.Namespace) -> None:
     data = load_blender_shapes(args.data_dir)
     names = [str(e) for e in data["env_names"]]
     rho = dict(zip(names, data["rho"].tolist(), strict=True))
-    p_occ = dict(zip(names, data["p_occ"].tolist(), strict=True))
+    if "shape_ceiling" in data:
+        ceil = dict(zip(names, data["shape_ceiling"].tolist(), strict=True))
+    else:  # packed before the variants: full occlusion
+        ceil = {e: 1 - p / 2 for e, p in zip(names, data["p_occ"].tolist(), strict=True)}
     train_envs = [e for e in names if e.startswith("train_")]
     test_envs = blender_shapes_test_envs(data)
     del data
@@ -237,10 +243,11 @@ def cmd_plot(args: argparse.Namespace) -> None:
         if np.isfinite(f["slope"]):
             xs = np.linspace(lo, hi, 50)
             ax.plot(xs, f["intercept"] + f["slope"] * xs, color="black", lw=1)
-        # Reference predictors: shape only (Bayes ceiling when occluded = guess) and background only (Y = S).
-        shape = 1 - np.mean([p_occ[e] for e in train_envs]) / 2
+        # Reference predictors: shape only (its Bayes accuracy, when known in closed form) and background only.
         spur_id = np.mean([rho[e] for e in train_envs])
-        ax.scatter(probit(shape), probit(1 - p_occ[env] / 2), marker="*", s=140, color="#222222", label="shape only")
+        if np.isfinite(ceil[env]):
+            shape_id = np.mean([ceil[e] for e in train_envs])
+            ax.scatter(probit(shape_id), probit(ceil[env]), marker="*", s=140, color="#222222", label="shape only")
         ax.scatter(probit(spur_id), probit(rho[env]), marker="X", s=90, color="#CC79A7", label="background only")
         ax.set_xticks(probit(ticks), [f"{t:g}" for t in ticks])
         yticks = np.array([0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 0.99])
@@ -268,8 +275,9 @@ def cmd_plot(args: argparse.Namespace) -> None:
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["run", "plot"])
-    p.add_argument("--out", default="results/blender_shapes_line")
-    p.add_argument("--data-dir", default=None)
+    p.add_argument("--variant", default="base", help="dataset variant (sets the default --data-dir and --out)")
+    p.add_argument("--out", default=None, help="default: results/blender_shapes_line[/<variant>]")
+    p.add_argument("--data-dir", default=None, help="default: data/blender_shapes[_<variant>]")
     p.add_argument("--quick", action="store_true", help="CPU grid: simple_cnn only")
     p.add_argument("--methods", default=",".join(METHODS), help="comma-separated subset of the grid's methods")
     p.add_argument("--rounds", type=int, default=1000)
@@ -280,6 +288,9 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--max-runs", type=int, default=None, help="stop after this many runs (smoke tests)")
     args = p.parse_args()
+    if args.variant != "base":
+        args.data_dir = args.data_dir or f"data/blender_shapes_{args.variant}"
+    args.out = args.out or "results/blender_shapes_line" + ("" if args.variant == "base" else f"/{args.variant}")
     args.methods = [m.strip() for m in args.methods.split(",") if m.strip()]
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
     cmd_run(args) if args.command == "run" else cmd_plot(args)

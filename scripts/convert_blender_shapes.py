@@ -2,7 +2,11 @@
 
 Usage::
 
-    uv run python scripts/convert_blender_shapes.py --raw-dir data/blender_shapes_raw --out data/blender_shapes
+    uv run python scripts/convert_blender_shapes.py [--variant occ_partial]
+
+reads ``data/blender_shapes_raw`` (base) or ``data/blender_shapes_<variant>_raw`` and writes
+``data/blender_shapes[_<variant>]/blender_shapes.npz``; ``y`` is the observed (possibly noisy) label, ``shape`` the
+rendered one.
 """
 
 import argparse
@@ -20,11 +24,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fedig.data.blender_shapes import BLENDER_SHAPES_FILE  # noqa: E402
 
 
+def ceiling(env: dict) -> float:
+    if "shape_ceiling" not in env:  # renders from before the variants: full occlusion only
+        return 1 - env["p_occ"] / 2
+    return float("nan") if env["shape_ceiling"] is None else env["shape_ceiling"]
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--raw-dir", default="data/blender_shapes_raw", help="render output (latents.csv, images/)")
-    p.add_argument("--out", default="data/blender_shapes", help="directory for blender_shapes.npz")
+    p.add_argument("--variant", default="base", help="render variant (sets the default directories)")
+    p.add_argument("--raw-dir", default=None, help="render output (latents.csv, images/)")
+    p.add_argument("--out", default=None, help="directory for blender_shapes.npz")
     args = p.parse_args()
+    suffix = "" if args.variant == "base" else f"_{args.variant}"
+    args.raw_dir = args.raw_dir or f"data/blender_shapes{suffix}_raw"
+    args.out = args.out or f"data/blender_shapes{suffix}"
 
     with open(os.path.join(args.raw_dir, "meta.json")) as f:
         meta = json.load(f)
@@ -52,12 +66,18 @@ def main() -> None:
         path,
         x=x,
         y=col("y", int).astype(np.int32),
+        shape=np.asarray([int(r.get("shape", r["y"])) for r in rows], dtype=np.int32),
+        occ_frac=np.asarray([float(r.get("occ_frac", r["occluded"])) for r in rows], dtype=np.float32),
+        scale=np.asarray([float(r.get("scale", 1.0)) for r in rows], dtype=np.float32),
         s=col("s", int).astype(np.int32),
         occluded=col("occluded", int).astype(np.int8),
         env=np.asarray([env_names.index(r["env"]) for r in rows], dtype=np.int32),
         env_names=np.asarray(env_names),
         rho=np.asarray([meta["envs"][e]["rho"] for e in env_names], dtype=np.float32),
         p_occ=np.asarray([meta["envs"][e]["p_occ"] for e in env_names], dtype=np.float32),
+        # shape-only Bayes accuracy; NaN when graded (partial occlusion, object size)
+        shape_ceiling=np.asarray([ceiling(meta["envs"][e]) for e in env_names], dtype=np.float32),
+        variant=np.asarray(meta.get("variant", "base")),
         meta=np.asarray(json.dumps(meta)),
     )
     print(f"-> {path} ({os.path.getsize(path) / 2**20:.1f} MB, {len(rows)} images, envs {env_names})")
