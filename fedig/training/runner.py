@@ -143,6 +143,9 @@ class EvalTracker:
             "best_val_loss_ema": self.best["val_loss_ema"],
             "best_round": self.best_round,
             "is_better": is_better,
+            "val_group_accs": dict(val.group_accs),
+            "test_group_accs": None if test is None else dict(test.group_accs),
+            "test_acc": None if test is None else test.acc,
         }
         return payload, callback_metrics
 

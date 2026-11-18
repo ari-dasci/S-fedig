@@ -24,6 +24,7 @@ from fedig.data.base import (
     VectorizedClientDataLoader,
     holdout_validation,
 )
+from fedig.data.blender_shapes import create_blender_shapes_federated, resolve_blender_shapes_dir
 from fedig.data.camelyon17 import (
     Camelyon17ParquetSource,
     LazyParquetArray,
@@ -85,6 +86,17 @@ def get_federated_data(
             alpha=config.beta_alpha,
             beta=config.beta_beta,
             batch_size=batch_size,
+            data_dir=config.data_dir,
+            seed=seed,
+            val_fraction=config.val_fraction,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
+        )
+    elif dataset == "blender_shapes":
+        return create_blender_shapes_federated(
+            batch_size=batch_size,
+            samples_per_client=config.samples_per_client,
             data_dir=config.data_dir,
             seed=seed,
             val_fraction=config.val_fraction,
@@ -260,6 +272,7 @@ __all__ = [
     "RoundLoader",
     "VectorizedClientDataLoader",
     "build_fl_dataloader",
+    "create_blender_shapes_federated",
     "create_camelyon17_federated",
     "create_celeba_federated",
     "create_fed_isic2019_federated",
@@ -278,6 +291,7 @@ __all__ = [
     "load_arrayrecord_federated",
     "load_arrayrecord_split",
     "make_image_decoder",
+    "resolve_blender_shapes_dir",
     "resolve_camelyon17_dir",
     "resolve_celeba_dir",
     "resolve_fed_isic2019_dir",

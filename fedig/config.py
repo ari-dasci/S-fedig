@@ -32,6 +32,7 @@ def get_dataset_metadata(dataset: str) -> tuple[tuple[int, int, int], int]:
         "fed_isic2019": ((224, 224, 3), 8),
         "celeba": ((224, 224, 3), 2),
         "spawrious": ((224, 224, 3), 4),
+        "blender_shapes": ((64, 64, 3), 2),
     }.get(dataset, ((28, 28, 3), 2))
 
 
@@ -67,6 +68,7 @@ class ExperimentConfig:
         "fed_isic2019",
         "celeba",
         "spawrious",
+        "blender_shapes",
         "synthetic",
     ] = "irm_prob_colored_mnist"
     # Held-out domain, e.g. "cartoon" for PACS, "VOC2007" for VLCS, "covid_chestxray" for Covid-CXR, "2" for

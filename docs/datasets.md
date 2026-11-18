@@ -93,6 +93,22 @@ Shared conventions:
 - Validation is a fixed 20% holdout per environment (`val_source=train_domain`), or `val_source=test_holdout`: a fixed, disclosed 5% of the test environment, removed from the reported test set and selected on accuracy (it carries no group ids). The metric is test accuracy, plus WGA over class x location. Selection protocols: `--metric val_loss` (no peeking) and test holdout / CelebA official val WGA.
 - `--label-noise p` flips a fraction p of the training-environment labels (train + its validation holdout) to a random other class, fixed per record by `split_seed` (`noisy_labels` in `spurious.py`; applied through `FLRoundDataSource(label_map=...)`, records are never rewritten); test and the test holdout stay clean. Names get `-noise25`.
 
+## Blender shapes (synthetic)
+
+`blender_shapes`: a rendered benchmark built to test accuracy on the inverse line. Y = cube / sphere (causal), S = warm / cool background with P(S = Y) = rho_env (spurious), a grey box hides the object with p_occ = 0.4 (labels are never noisy; the shape-only Bayes ceiling is 1 - p_occ / 2 = 0.80), plus camera / light / position nuisances. 64x64, 5000 images per environment:
+
+| env | rho = P(S = Y) | role |
+|---|---|---|
+| `train_a`, `train_b` | 0.9, 0.8 | the 2 clients (background-only accuracy 0.85 > shape-only 0.80 in distribution) |
+| `test_flip` | 0.1 | correlation reversed: inverse line expected |
+| `test_neutral` | 0.5 | background uninformative |
+| `test_shift` | 0.9 | new camera / light range, same rho: positive line expected (control) |
+
+- *Render*: `scripts/render_blender_shapes.py` (standalone; Cycles, CPU workers of `--threads-per-worker` threads, GPU if Cycles finds one). `uv run --script scripts/render_blender_shapes.py --n 5000` uses the pip `bpy` wheel in its own Python 3.13 env; `blender -b -P scripts/render_blender_shapes.py -- --n 5000` or `--blender /path/to/blender` uses a Blender binary (system or portable tarball). Output in `data/blender_shapes_raw` (`images/<env>/*.png`, `latents.csv` with every latent, `meta.json`); rerunning resumes. The view transform is pinned to `Standard`: build defaults (AgX) differ and a Blender whose OCIO config fails to load falls back silently, which changed every pixel; pinned, pip `bpy` 5.3 and Fedora's Blender 5.2 agree to < 0.02 / 255. 25k images take 5 min on a 20-thread desktop CPU.
+- *Pack*: `uv run python scripts/convert_blender_shapes.py` -> `data/blender_shapes/blender_shapes.npz` (uint8, 293 MB, loaded in memory like CMNIST).
+- *Splits* ([`fedig/data/blender_shapes.py`](../fedig/data/blender_shapes.py)): one client per `train_*` env, each with a fixed 20% holdout (validation group = client; independent of the training seed and of `--samples-per-client`, whose caps are nested). The test split is all `test_*` envs with group = env, so every test evaluation gives per-env OOD accuracy (`test/group_<g>_acc`; pooled test accuracy mixes the three and is not meaningful).
+- *Line check*: `scripts/blender_shapes_line.py run` trains a model zoo with W&B off and the test envs evaluated at every checkpoint (FedAvg x {simple_cnn, resnet18, pretrained resnet18} x lr {1e-4 .. 3e-3} x {250, 1000, all} images per client, plus 2-3 penalty strengths of FedIG / V-REx / FedIIR / FedSR on simple_cnn and pretrained resnet18; 1000 rounds, evaluation every 50) into `results/blender_shapes_line/points.csv`; `plot` draws probit ID (mean of the train-env holdouts) against probit OOD per test env, with the fit, R, and the shape-only / background-only reference predictors, and writes `fits.csv`. `--quick` is the simple_cnn-only CPU grid (CPU is about 2 s / round, too slow for the full grid).
+
 ## IRM Probabilistic Colored MNIST
 
 Binary digit classification with inverted environment coloring and 0.25 label noise, `simple_cnn` by default. Validation groups 0 / 1 are the 20% env holdouts.
