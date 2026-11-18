@@ -33,6 +33,9 @@ prep = [
     "pylibjpeg>=2.0",  # JPEG-Lossless compressed DICOMs
     "pylibjpeg-libjpeg>=2.1",
 ]
+report = [
+    "duckdb>=1.1",  # scripts/paper_report: W&B dump -> paper tables and accuracy-on-the-line
+]
 text = [
     "tokenizers>=0.20",  # scripts/extract_embeddings.py --dataset civil_comments: DistilBERT WordPiece
 ]

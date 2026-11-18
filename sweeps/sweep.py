@@ -191,11 +191,35 @@ def _best_config_path(base: ExperimentConfig, fixed: dict[str, Any] | None = Non
     return best_config_path(base.dataset, base.test_domain, config_variant(base, fixed), base.skew_mode)
 
 
+def sweep_wandb_ids(
+    method: str,
+    base: ExperimentConfig,
+    trial_number: int,
+    learning_rate: float,
+    fixed: dict[str, Any] | None = None,
+    wandb_group: str | None = None,
+) -> dict[str, Any]:
+    """W&B group / name / tags of a sweep trial; ``wandb_group`` puts every study of a campaign in one group."""
+    if wandb_group is None:
+        return {
+            "wandb_group": f"{method}-sweep-{base.dataset}{_group_suffix(base, fixed)}",
+            "wandb_name": f"trial_{trial_number}_lr_{learning_rate:.2e}",
+            "wandb_tags": ["sweep", method, base.dataset, f"trial_{trial_number}"],
+        }
+    domain = base.test_domain or "default"
+    return {
+        "wandb_group": wandb_group,
+        "wandb_name": f"sweep_{method}_{domain}_trial_{trial_number}",
+        "wandb_tags": ["sweep", method, base.dataset, f"test_{domain}", f"trial_{trial_number}"],
+    }
+
+
 def make_objective(
     method: str,
     dataset: str = "irm_prob_colored_mnist",
     two_stage: bool = False,
     fixed_params: dict[str, Any] | None = None,
+    wandb_group: str | None = None,
     **base_kwargs: Any,
 ) -> Callable[[optuna.Trial], float]:
     """Optuna objective training one configuration per trial and returning the validation metric."""
@@ -207,9 +231,7 @@ def make_objective(
         config = dataclasses.replace(
             base,
             **params,
-            wandb_group=f"{method}-sweep-{dataset}{_group_suffix(base, fixed_params)}",
-            wandb_name=f"trial_{trial.number}_lr_{params['learning_rate']:.2e}",
-            wandb_tags=["sweep", method, dataset, f"trial_{trial.number}"],
+            **sweep_wandb_ids(method, base, trial.number, params["learning_rate"], fixed_params, wandb_group),
         )
 
         def eval_callback(step: int, metrics: dict[str, Any]) -> None:
@@ -310,12 +332,16 @@ def run_sweep(
     pruner: str | None = None,
     fixed_params: dict[str, Any] | None = None,
     sobol_trials: int = 0,
+    wandb_group: str | None = None,
+    resume: bool = False,
     **base_kwargs: Any,
 ) -> optuna.Study:
     """Run a Stage-1 Optuna sweep, then (two-stage mode) verify the top configs across seeds.
 
     The first ``sobol_trials`` trials of the study use a Sobol sampler; the rest of this call's ``n_trials`` use TPE,
     which models every earlier trial. Rerunning a study that already has them only adds TPE trials.
+    With ``resume``, finished (complete or pruned) trials count towards ``n_trials``, so a rerun tops the study up
+    instead of adding ``n_trials`` more; failed trials are retried.
     """
     is_two_stage = dataset in TWO_STAGE_DATASETS if two_stage is None else two_stage
     base = base_config(method, dataset, **base_kwargs)
@@ -348,7 +374,13 @@ def run_sweep(
         sampler=sampler,
         direction=resolved_direction,
     )
-    objective = make_objective(method, dataset, two_stage=is_two_stage, fixed_params=fixed_params, **base_kwargs)
+    if resume:
+        finished = len(study.get_trials(states=(optuna.trial.TrialState.COMPLETE, optuna.trial.TrialState.PRUNED)))
+        effective_trials = max(0, effective_trials - finished)
+        print(f"[{method}] {study_name}: {finished} finished trials, running {effective_trials} more")
+    objective = make_objective(
+        method, dataset, two_stage=is_two_stage, fixed_params=fixed_params, wandb_group=wandb_group, **base_kwargs
+    )
     sobol_left = min(max(0, sobol_trials - len(study.trials)), effective_trials)
     if sobol_left:
         model_sampler = study.sampler
@@ -367,8 +399,8 @@ def run_sweep(
                 base,
                 **complete_params(method, params, fixed_params, dataset),
                 seed=s,
-                wandb_group=f"{method}-stage2-{dataset}{_group_suffix(base, fixed_params)}",
-                wandb_name=f"stage2_seed_{s}",
+                wandb_group=wandb_group or f"{method}-stage2-{dataset}{_group_suffix(base, fixed_params)}",
+                wandb_name=f"stage2_{method}_{base.test_domain}_seed_{s}" if wandb_group else f"stage2_seed_{s}",
                 wandb_tags=["sweep_stage2", method, dataset, f"seed_{s}"],
             )
 
@@ -450,6 +482,13 @@ def build_parser(multi: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--data-prefetch", type=int, default=4)
     parser.add_argument("--max-samples-eval", type=int, default=None)
     parser.add_argument("--no-log", action="store_true")
+    parser.add_argument(
+        "--wandb-group", type=str, default=None, help="Log every trial to this W&B group (default: one per study)"
+    )
+    parser.add_argument("--wandb-project", type=str, default=None, help="W&B project (default: the config's)")
+    parser.add_argument(
+        "--resume", action="store_true", help="Count finished trials towards --n-trials (top the study up)"
+    )
     return parser
 
 
@@ -467,6 +506,9 @@ def run_from_args(args: argparse.Namespace, method: str, dataset: str) -> optuna
         pruner=args.pruner,
         fixed_params=fixed_params_of(args),
         sobol_trials=args.sobol_trials,
+        wandb_group=args.wandb_group,
+        resume=args.resume,
+        **({"wandb_project": args.wandb_project} if args.wandb_project else {}),
         model=args.model or "simple_cnn",
         clients=args.clients,
         rounds=args.epochs or args.rounds,

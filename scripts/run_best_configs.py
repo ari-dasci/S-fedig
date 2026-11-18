@@ -79,6 +79,24 @@ def _variant_probe(args: argparse.Namespace, dataset: str, test_domain: str | No
     return ExperimentConfig(**kwargs)
 
 
+def seed_wandb_ids(
+    method: str, dataset: str, test_domain: str | None, model: str, variant: str, seed: int, group: str | None
+) -> dict[str, Any]:
+    """W&B group / name / tags of a seed run; ``group`` puts every run of a campaign in one group."""
+    tags = ["best_config", method, dataset, f"test_{test_domain}", f"seed_{seed}"]
+    if group is None:
+        return {
+            "wandb_group": f"{method}_{dataset}_{test_domain}_{model}{variant}",
+            "wandb_name": f"{method}_{dataset}_{test_domain}_seed_{seed}",
+            "wandb_tags": tags,
+        }
+    return {
+        "wandb_group": group,
+        "wandb_name": f"seed_{method}_{test_domain}_seed_{seed}",
+        "wandb_tags": ["seed", *tags],
+    }
+
+
 def _tuned_params(
     args: argparse.Namespace, defaults: dict[str, Any], method: str, dataset: str, test_domain: str | None
 ) -> dict[str, Any]:
@@ -215,6 +233,12 @@ def main():
     )
     parser.add_argument("--data-dir", type=str, default=None, help="Root dataset storage directory")
     parser.add_argument("--wandb-project", type=str, default="fedig-best-configs", help="W&B project name")
+    parser.add_argument(
+        "--wandb-group",
+        type=str,
+        default=None,
+        help="Log every run to this W&B group (default: one per method, dataset and test domain)",
+    )
     parser.add_argument("--no-log", action="store_true", help="Disable W&B logging")
     parser.add_argument(
         "--allow-defaults",
@@ -240,6 +264,7 @@ def main():
     print("============================================================")
 
     summary_records: list[dict[str, Any]] = []
+    failed_runs = 0
 
     for d in datasets:
         n_clients = args.clients
@@ -300,9 +325,7 @@ def main():
                     **benchmark_kwargs(args),
                     "no_log": args.no_log,
                     "wandb_project": args.wandb_project,
-                    "wandb_group": f"{m}_{d}_{test_domain}_{model}{variant}",
-                    "wandb_name": f"{m}_{d}_{test_domain}_seed_{s}",
-                    "wandb_tags": ["best_config", m, d, f"test_{test_domain}", f"seed_{s}"],
+                    **seed_wandb_ids(m, d, test_domain, model, variant, s, args.wandb_group),
                 }
                 if args.metric is not None:
                     cfg_kwargs["model_selection_metric"] = args.metric
@@ -336,6 +359,7 @@ def main():
                         {"method": m, "dataset": d, "test_domain": test_domain, "seed": s, **reported}
                     )
                 except Exception as e:
+                    failed_runs += 1
                     print(f"  [Seed {s}] Error: {e}", file=sys.stderr)
                 finally:
                     if logger is not None:
@@ -351,6 +375,8 @@ def main():
             f"  {r['method']:<10} | {r['dataset']:<14} | test {r['test_domain']!s:<10} | Seed {r['seed']} | "
             f"Test Acc: {r['test_acc']:.4f} | Test Bal Acc: {r['test_bal_acc']:.4f}{wga_str}{env_str}"
         )
+    if failed_runs:
+        sys.exit(f"{failed_runs} seed run(s) failed")
 
 
 if __name__ == "__main__":

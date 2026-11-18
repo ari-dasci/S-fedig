@@ -478,3 +478,70 @@ def test_schedule_options_name_studies_and_reach_every_entry_point():
         ExperimentConfig(rounds=10, eval_every=5, warmup_rounds=10)
     with pytest.raises(ValueError, match="grad_clip_norm"):
         ExperimentConfig(grad_clip_norm=0.0)
+
+
+def test_resume_tops_up_to_n_trials_and_retries_failures(monkeypatch, tmp_path):
+    import optuna
+
+    from sweeps import sweep as sweep_mod
+
+    calls = []
+
+    def fake_make_objective(method, dataset, two_stage=False, fixed_params=None, wandb_group=None, **kw):
+        def objective(trial):
+            calls.append(trial.number)
+            if trial.number == 1:
+                raise RuntimeError("crash")  # FAIL trials do not count towards the budget
+            return float(trial.number)
+
+        return objective
+
+    monkeypatch.setattr(sweep_mod, "make_objective", fake_make_objective)
+    kw = dict(dataset="pacs", rounds=1, eval_every=1, no_log=True, metric="val_acc", pruner="nop", resume=True)
+    storage = f"sqlite:///{tmp_path}/resume.db"
+
+    study = optuna.create_study(
+        study_name=sweep_mod.study_name_of("fedavg", sweep_mod.base_config("fedavg", "pacs", rounds=1, eval_every=1)),
+        storage=storage,
+        direction="maximize",
+    )
+    study.add_trial(optuna.trial.create_trial(params={}, distributions={}, value=0.0))  # one finished trial
+    study.add_trial(optuna.trial.create_trial(state=optuna.trial.TrialState.FAIL))
+
+    study = sweep_mod.run_sweep(method="fedavg", n_trials=3, storage=storage, **kw)
+    finished = (optuna.trial.TrialState.COMPLETE, optuna.trial.TrialState.PRUNED)
+    assert len(calls) == 2 and len(study.get_trials(states=finished)) == 3
+
+    calls.clear()
+    sweep_mod.run_sweep(method="fedavg", n_trials=3, storage=storage, **kw)  # already complete: nothing runs
+    assert calls == []
+
+
+def test_campaign_wandb_group_override():
+    import sys
+
+    from sweeps.sweep import base_config, build_parser, sweep_wandb_ids
+
+    base = base_config("fedig", "civil_comments", rounds=1, eval_every=1, test_domain="female_toxic", model="mlp")
+    default = sweep_wandb_ids("fedig", base, 3, 1e-3)
+    assert default["wandb_group"].startswith("fedig-sweep-civil_comments-female_toxic")
+    assert default["wandb_name"].startswith("trial_3_")
+    ids = sweep_wandb_ids("fedig", base, 3, 1e-3, wandb_group="civil_loo")
+    assert ids["wandb_group"] == "civil_loo"
+    assert ids["wandb_name"] == "sweep_fedig_female_toxic_trial_3"
+    assert "test_female_toxic" in ids["wandb_tags"] and "sweep" in ids["wandb_tags"]
+
+    args = build_parser(multi=True).parse_args(
+        ["--datasets", "civil_comments", "--wandb-group", "g", "--wandb-project", "p", "--resume"]
+    )
+    assert (args.wandb_group, args.wandb_project, args.resume) == ("g", "p", True)
+
+    sys.path.insert(0, "scripts")
+    from run_best_configs import seed_wandb_ids
+
+    assert seed_wandb_ids("vrex", "civil_comments", "male_toxic", "mlp", "", 4, None)["wandb_group"] == (
+        "vrex_civil_comments_male_toxic_mlp"
+    )
+    seed = seed_wandb_ids("vrex", "civil_comments", "male_toxic", "mlp", "", 4, "civil_loo")
+    assert seed["wandb_group"] == "civil_loo" and seed["wandb_name"] == "seed_vrex_male_toxic_seed_4"
+    assert seed["wandb_tags"][0] == "seed" and "test_male_toxic" in seed["wandb_tags"]

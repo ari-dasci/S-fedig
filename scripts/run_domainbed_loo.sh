@@ -15,6 +15,15 @@
 #   DATASET=covid_cxr INPUT_MODE=embeddings ./scripts/run_domainbed_loo.sh   (frozen ResNet-18 + MLP head; studies,
 #                                    configs and wandb groups get an "embeddings" suffix, so they never mix)
 #   DATASET=civil_comments ./scripts/run_domainbed_loo.sh  (16 identity x toxicity groups; DistilBERT + MLP head)
+#   ./scripts/run_civil_comments_all_domains.sh           (CivilComments, all 16 groups, one W&B group)
+#
+# Campaign options (all optional):
+#   WANDB_GROUP    log every sweep trial and seed run to this one W&B group (names and tags carry method / domain)
+#   WANDB_PROJECT  W&B project of both sweeps and seeds (default: fedig for sweeps, fedig-best-configs for seeds)
+#   CONFIG_DIR     export best configs to $CONFIG_DIR/best_<dataset>_<domain>.json instead of configs/, seeds read them
+#
+# Resuming: a rerun tops every study up to its trial budget (--resume) and skips the exports and per-method seed runs
+# already marked done in ${LOG_DIR}/done/ (delete a marker to redo that step).
 #
 # Each domain writes its own Optuna DB (sqlite:///${STORAGE_PREFIX}_<domain>.db), so domains can run
 # in parallel without SQLite lock contention, and a rerun resumes the same studies instead of mixing
@@ -56,6 +65,10 @@ log_suffix=""
 [[ $INPUT_MODE == embeddings && $DATASET != civil_comments ]] && log_suffix=_embeddings  # never mix with fine-tuned logs
 LOG_DIR=${LOG_DIR:-logs/${DATASET}_loo${log_suffix}}
 read -r -a extra_args <<<"${EXTRA_ARGS:-}"  # passed to every training command, e.g. EXTRA_ARGS="--no-log"
+wandb_args=()
+[[ -n "${WANDB_GROUP:-}" ]] && wandb_args+=(--wandb-group "$WANDB_GROUP")
+[[ -n "${WANDB_PROJECT:-}" ]] && wandb_args+=(--wandb-project "$WANDB_PROJECT")
+DONE_DIR="$LOG_DIR/done"
 
 data_args=()
 [[ -n "${DATA_DIR:-}" ]] && data_args=(--data-dir "$DATA_DIR")
@@ -71,27 +84,49 @@ run_domain() {
     local domain=$1
     local storage="sqlite:///${STORAGE_PREFIX}_${domain}.db"
     local sweep=(uv run python scripts/run_all_sweeps.py "${study_args[@]}" "${train_args[@]}"
-        --test-domain "$domain" --storage "$storage")
+        --test-domain "$domain" --storage "$storage" --resume ${wandb_args[@]+"${wandb_args[@]}"})
+    local export_file=() config_file=()
+    if [[ -n "${CONFIG_DIR:-}" ]]; then
+        mkdir -p "$CONFIG_DIR"
+        export_file=(--output-config-file "$CONFIG_DIR/best_${DATASET}_${domain}.json")
+        config_file=(--config-file "$CONFIG_DIR/best_${DATASET}_${domain}.json")
+    fi
 
     if has_stage sweep; then
         echo "[$domain] sweeps -> $storage"
         "${sweep[@]}" --methods fedig --n-trials "$FEDIG_TRIALS"
         "${sweep[@]}" --methods "$BASELINES" --n-trials "$TRIALS"
     fi
-    if has_stage export; then
-        echo "[$domain] exporting best configs -> configs/best_${DATASET}_${domain}.json"
+    if has_stage export && [[ ! -e "$DONE_DIR/$domain.export" ]]; then
+        echo "[$domain] exporting best configs -> ${CONFIG_DIR:-configs}/best_${DATASET}_${domain}.json"
         uv run python scripts/export_best_configs.py "${study_args[@]}" \
-            --methods "fedig,$BASELINES" --test-domain "$domain" --storage "$storage"
+            --methods "fedig,$BASELINES" --test-domain "$domain" --storage "$storage" \
+            ${export_file[@]+"${export_file[@]}"}
+        touch "$DONE_DIR/$domain.export"
     fi
     if has_stage seeds; then
-        echo "[$domain] best configs over seeds $SEEDS"
-        uv run python scripts/run_best_configs.py --datasets "$DATASET" --model "$MODEL" "${train_args[@]}" \
-            --methods "fedig,$BASELINES" --test-domain "$domain" --seeds "$SEEDS" \
-            --rounds "$ROUNDS" --eval-every "$EVAL_EVERY" --metric "$METRIC" --input-mode "$INPUT_MODE"
+        local m seeds_failed=0
+        for m in fedig ${BASELINES//,/ }; do
+            if [[ -e "$DONE_DIR/$domain.seeds.$m" ]]; then
+                echo "[$domain] $m seeds already done, skipping"
+                continue
+            fi
+            echo "[$domain] $m best config over seeds $SEEDS"
+            if uv run python scripts/run_best_configs.py --datasets "$DATASET" --model "$MODEL" "${train_args[@]}" \
+                --methods "$m" --test-domain "$domain" --seeds "$SEEDS" \
+                --rounds "$ROUNDS" --eval-every "$EVAL_EVERY" --metric "$METRIC" --input-mode "$INPUT_MODE" \
+                ${config_file[@]+"${config_file[@]}"} ${wandb_args[@]+"${wandb_args[@]}"}; then
+                touch "$DONE_DIR/$domain.seeds.$m"
+            else
+                echo "[$domain] $m seeds FAILED (not marked done; a rerun repeats all of its seeds)"
+                seeds_failed=1
+            fi
+        done
+        return $seeds_failed
     fi
 }
 
-mkdir -p "$LOG_DIR"
+mkdir -p "$LOG_DIR" "$DONE_DIR"
 if has_stage convert; then
     for domain in $DOMAINS; do
 		echo "[$domain] converting ArrayRecord bundle"
@@ -117,7 +152,7 @@ for domain in $DOMAINS; do
         running=$((running - 1))
     fi
     echo "[$domain] started (log: $LOG_DIR/$domain.log)"
-    run_domain "$domain" >"$LOG_DIR/$domain.log" 2>&1 &
+    run_domain "$domain" >>"$LOG_DIR/$domain.log" 2>&1 &
     running=$((running + 1))
 done
 while ((running > 0)); do
