@@ -48,7 +48,8 @@ def data_dir(tmp_path):
 
 
 def _load(data_dir, **kw):
-    cfg = ExperimentConfig(dataset="blender_shapes", data_dir=data_dir, batch_size=4, no_log=True, **kw)
+    kw = {"dataset": "blender_shapes", **kw}
+    cfg = ExperimentConfig(data_dir=data_dir, batch_size=4, no_log=True, **kw)
     return cfg, get_federated_data(cfg)
 
 
@@ -77,6 +78,16 @@ def test_split_is_fixed_and_size_caps_are_nested(data_dir):
     assert held_out.isdisjoint(big[0][0][:, 0, 0, 1].tolist())
 
 
+def test_synth01_is_cmnist_like(data_dir):
+    cfg, (_, val, test) = _load(data_dir, dataset="synth01")
+    assert cfg.model == "resnet18" and cfg.num_clients == 2
+    assert np.array_equal(test.x[:, 0, 0, 0], np.full(N, 2))  # test = test_flip only
+    cfg, (_, val, test) = _load(data_dir, dataset="synth01", val_source="test_env", model_selection_metric="val_wga")
+    assert cfg.model_selection_metric == "val_wga"
+    assert np.bincount(val.groups).tolist() == [10, 10, N]  # min(train_a, train_b, whole test_flip)
+    assert np.array_equal(val.x[val.groups == 2], test.x)
+
+
 def test_missing_data_is_a_clear_error(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)  # no ./data fallback
     for var in ("DATA_DIR", "FEDIG_DATA_DIR"):
@@ -96,7 +107,7 @@ def test_render_latents_are_deterministic_and_follow_rho():
         assert abs(np.mean([z["occluded"] for z in r]) - p_occ) < 0.04
 
 
-@pytest.mark.parametrize("variant", ["occ_partial", "label_noise", "rounded_partial", "small_objects"])
+@pytest.mark.parametrize("variant", ["occ_partial", "synth01", "rounded_partial", "small_objects"])
 def test_render_variants(variant):
     mod = _render_module()
     v = mod.VARIANTS[variant]

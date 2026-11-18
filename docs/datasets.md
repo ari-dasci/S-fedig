@@ -109,17 +109,33 @@ Shared conventions:
 - *Splits* ([`fedig/data/blender_shapes.py`](../fedig/data/blender_shapes.py)): one client per `train_*` env, each with a fixed 20% holdout (validation group = client; independent of the training seed and of `--samples-per-client`, whose caps are nested). The test split is all `test_*` envs with group = env, so every test evaluation gives per-env OOD accuracy (`test/group_<g>_acc`; pooled test accuracy mixes the three and is not meaningful).
 - *Line check*: `scripts/blender_shapes_line.py run` trains a model zoo with W&B off and the test envs evaluated at every checkpoint (FedAvg x {simple_cnn, resnet18, pretrained resnet18} x lr {1e-4 .. 3e-3} x {250, 1000, all} images per client, plus 2-3 penalty strengths of FedIG / V-REx / FedIIR / FedSR on simple_cnn and pretrained resnet18; 1000 rounds, evaluation every 50) into `results/blender_shapes_line/points.csv`; `plot` draws probit ID (mean of the train-env holdouts) against probit OOD per test env, with the fit, R, and the shape-only / background-only reference predictors, and writes `fits.csv`. `--quick` is the simple_cnn-only CPU grid (CPU is about 2 s / round, too slow for the full grid).
 - *Base result (18 Nov, 58 runs): no inverse line.* Every simple_cnn run (all methods) is the background-only predictor (ID .898 / .800, flip .09); every ResNet-18 reaches the Bayes predictor "shape when visible, background when occluded" (ID .955 / .915, flip .63, neutral .80). The pooled fits (flip R +0.79, shift -0.55) only join these two clusters. Hard occlusion makes shape and background complementary: no model gains ID accuracy by trading shape for background, so the zoo has no spread along an inverse line. Only FedIIR with gamma >= 1e3 (pretrained) moved towards shape-only (ID .82, flip up to .78). `test_shift` ranges .20-.96 regardless of ID.
-- *Variants* (`--variant` of the renderer, converter and line script; `data/blender_shapes_<variant>[_raw]`, `results/blender_shapes_line/<variant>`), each making shape evidence uncertain on every image instead of all-or-nothing:
+- *Variants* (`--variant` of the renderer, converter and line script; `data/blender_shapes_<variant>[_raw]`, `data/synth01[_raw]` for synth01, `results/blender_shapes_line/<variant>`), each making shape evidence uncertain on every image instead of all-or-nothing:
 
   | variant | shapes | shape evidence | shape-only ceiling |
   |---|---|---|---|
   | `base` | cube / sphere | box hides the object with p = 0.4 | 0.80 |
   | `occ_partial` | cube / sphere | box always present, hides a uniform fraction (`occ_frac`) | graded |
-  | `label_noise` | cube / sphere | fully visible, 25% label noise (background follows the noisy label, as CMNIST colour) | 0.75 |
+  | `synth01` (was `label_noise`) | cube / sphere | fully visible, 20% label noise (background follows the noisy label, as CMNIST colour) | 0.80 |
   | `rounded_partial` | cube / rounded cube | as `occ_partial`, with similar shapes | graded |
   | `small_objects` | cube / sphere | fully visible, object scale uniform in [0.25, 1] | graded |
 
   The npz stores the observed label `y`, the rendered `shape`, `occ_frac`, `scale` and `shape_ceiling` (NaN when graded). `base` draws the same latents as before the variants.
+
+  Zoo results (58 runs each, selected checkpoints): `occ_partial` / `rounded_partial` keep enough shape evidence that
+  ResNets reach ID 0.98 with `test_flip` 0.9 (positive line, R +0.97); `small_objects` is solved (1.00 everywhere, but
+  shape models drop to ~0.5 on `test_shift`). Only the label-noise variant gave an inverse `test_flip` line (R -0.95), at 25%
+  noise over a narrow range (ID 0.79-0.85, flip 0.11-0.38; shape-only 0.75 vs background-only 0.85; results kept in
+  `results/blender_shapes_line/label_noise_0.25`). At 20% noise, now `synth01` (shape-only 0.80, still below the
+  pooled background 0.85 so ERM's Bayes predictor stays background-only): inverse `test_flip`
+  line R -0.85 over a wider range (selected flip 0.11-0.53, ID 0.82-0.85; best FedIIR gamma>=1e3 0.53, FedIG 0.36,
+  V-REx 0.24), still far from shape-only.
+
+## synth01 (Blender shapes, label noise)
+
+`synth01`, our first synthetic benchmark: the `synth01` render variant of [Blender shapes](#blender-shapes-synthetic) (cube / sphere fully visible, 20% label noise, background follows the observed label with rho 0.9 / 0.8 in the two clients). It is Colored MNIST with a latent-controlled generator: background-only scores 0.85 in distribution and 0.10 on `test_flip`, shape-only 0.80 on both, so ERM is pulled to the background and the model zoo lies on an inverse line between them.
+- *Data*: `data/synth01/blender_shapes.npz` (render with `--variant synth01`, pack with `convert_blender_shapes.py --variant synth01`; sha256 `4ef84b37...`). The test split is `test_flip` only (`SYNTH01_TEST_ENVS`), the analogue of CMNIST's test environment; `test_neutral` / `test_shift` are used by the line script only. Default model ResNet-18 from scratch: the small CNN only ever learned the background.
+- *Protocol*: as [Colored MNIST](#irm-probabilistic-colored-mnist), `--val-source test_env` selects on min(train_a, train_b, whole `test_flip`) (`val_wga`), the round is chosen once by the sweep and seeds report their last evaluation. Penalty ranges (`DATASET_SEARCH_SPACES`) are CMNIST's (same K = 2 / binary / noisy-label structure; the zoo's strengths lie inside them).
+- *Sweep*: `--val-source test_env --metric val_wga --rounds 1000 --eval-every 50 --fixed-optimizer adam --warmup-rounds 50 --penalty-anneal-rounds 250 --pruner nop --n-trials 40 --sobol-trials 33` through `scripts/run_all_sweeps.py --datasets synth01`, then the same flags to `export_best_configs.py` and `run_best_configs.py`. 1000 rounds / anneal 250 as the zoo, whose best `test_flip` checkpoints came at rounds 50-550.
 
 ## IRM Probabilistic Colored MNIST
 

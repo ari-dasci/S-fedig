@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import optuna
 
-from fedig.config import DOMAINBED_DATASETS
+from fedig.config import DOMAINBED_DATASETS, TEST_ENV_DATASETS
 
 LOGGER = logging.getLogger(__name__)
 
@@ -80,7 +80,7 @@ def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
     CelebA and Spawrious: the input mode (frozen embeddings, or end-to-end images with the model name), for Spawrious
     a non-official client partition, label noise and the test-holdout validation, a loss-based selection metric (``val_loss``) and
     the selection start (``sel50``). DomainBed datasets: ``embeddings`` for the frozen ResNet-18 features (fine-tuned
-    images add nothing). Colored MNIST: ``testenv`` for the IRM / V-REx selection, else a loss-based selection metric.
+    images add nothing). Colored MNIST / synth01: ``testenv`` for the IRM / V-REx selection, else a loss-based selection metric.
     Optuna study names do not otherwise contain the selection metric. Every dataset: the training schedule
     (:func:`schedule_variant`, e.g. ``cos`` for the default cosine learning rate) and hyperparameters held fixed in
     the sweep (:func:`fixed_variant`). Empty with a constant learning rate and nothing else set, so studies and
@@ -101,7 +101,7 @@ def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
             parts.append(f"sel{round(100 * cfg.selection_start_fraction)}")
     if cfg.dataset in DOMAINBED_DATASETS and cfg.input_mode == "embeddings":
         parts.append("embeddings")
-    if cfg.dataset == "irm_prob_colored_mnist":
+    if cfg.dataset in TEST_ENV_DATASETS:
         if cfg.val_source == "test_env":
             parts.append("testenv")
         elif cfg.model_selection_metric not in ("val_acc", "val_wga"):

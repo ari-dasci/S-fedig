@@ -4,8 +4,8 @@ Usage::
 
     uv run python scripts/convert_blender_shapes.py [--variant occ_partial]
 
-reads ``data/blender_shapes_raw`` (base) or ``data/blender_shapes_<variant>_raw`` and writes
-``data/blender_shapes[_<variant>]/blender_shapes.npz``; ``y`` is the observed (possibly noisy) label, ``shape`` the
+reads ``data/blender_shapes_raw`` (base), ``data/synth01_raw`` or ``data/blender_shapes_<variant>_raw`` and writes
+``blender_shapes.npz`` next to it (without ``_raw``); ``y`` is the observed (possibly noisy) label, ``shape`` the
 rendered one.
 """
 
@@ -36,9 +36,9 @@ def main() -> None:
     p.add_argument("--raw-dir", default=None, help="render output (latents.csv, images/)")
     p.add_argument("--out", default=None, help="directory for blender_shapes.npz")
     args = p.parse_args()
-    suffix = "" if args.variant == "base" else f"_{args.variant}"
-    args.raw_dir = args.raw_dir or f"data/blender_shapes{suffix}_raw"
-    args.out = args.out or f"data/blender_shapes{suffix}"
+    name = {"base": "blender_shapes", "synth01": "synth01"}.get(args.variant, f"blender_shapes_{args.variant}")
+    args.raw_dir = args.raw_dir or f"data/{name}_raw"
+    args.out = args.out or f"data/{name}"
 
     with open(os.path.join(args.raw_dir, "meta.json")) as f:
         meta = json.load(f)

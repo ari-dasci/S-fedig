@@ -545,3 +545,13 @@ def test_campaign_wandb_group_override():
     seed = seed_wandb_ids("vrex", "civil_comments", "male_toxic", "mlp", "", 4, "civil_loo")
     assert seed["wandb_group"] == "civil_loo" and seed["wandb_name"] == "seed_vrex_male_toxic_seed_4"
     assert seed["wandb_tags"][0] == "seed" and "test_male_toxic" in seed["wandb_tags"]
+
+
+def test_synth01_sweeps_like_colored_mnist():
+    from sweeps.common import config_variant
+    from sweeps.sweep import search_space
+
+    for m in ("fedig", "fediir", "vrex"):
+        assert search_space(m, "synth01") is search_space(m, "irm_prob_colored_mnist")
+    cfg = ExperimentConfig(dataset="synth01", val_source="test_env", rounds=1000, warmup_rounds=50)
+    assert config_variant(cfg).startswith("testenv")

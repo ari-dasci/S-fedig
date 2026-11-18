@@ -12,7 +12,7 @@
 Variants (``VARIANTS``), each its own render directory and dataset:
   base            : a grey box hides the object with p = 0.4 (shape-only ceiling 0.80), else fully visible
   occ_partial     : a box always present, shifted sideways so it hides a uniform fraction of the object
-  label_noise     : no occluder, 25% label noise as in Colored MNIST (shape-only ceiling 0.75 on every image)
+  synth01         : no occluder, 20% label noise as in Colored MNIST (shape-only ceiling 0.80 on every image)
   rounded_partial : cube vs rounded cube (similar shapes) + partial occlusion
   small_objects   : no occluder, object scale uniform in [0.25, 1] (small objects are ambiguous at 64 px)
 Train rho 0.9 / 0.8 > every shape-only ceiling, so the background looks better in distribution.
@@ -25,9 +25,9 @@ Standalone (no ``fedig`` import) so it also runs inside Blender's own Python. Th
   blender -b -P scripts/render_blender_shapes.py -- --variant occ_partial --n 5000
   python3 scripts/render_blender_shapes.py --blender /opt/blender-5.2/blender --variant occ_partial --n 5000
   # check the sampling only (plain Python)
-  python3 scripts/render_blender_shapes.py --variant label_noise --dry-run
+  python3 scripts/render_blender_shapes.py --variant synth01 --dry-run
 
-Output goes to ``data/blender_shapes_raw`` (base) or ``data/blender_shapes_<variant>_raw``. CPU Cycles is
+Output goes to ``data/blender_shapes_raw`` (base), ``data/synth01_raw`` or ``data/blender_shapes_<variant>_raw``. CPU Cycles is
 parallelised over worker processes (one scene each); rerunning the command resumes, skipping images already on
 disk. Then pack the PNGs with ``scripts/convert_blender_shapes.py --variant <variant>``.
 """
@@ -57,7 +57,8 @@ ENV_RHO = {
 VARIANTS = {
     "base": dict(shapes=("cube", "sphere"), occlusion="full", p_occ=0.4, label_noise=0.0, scale=None),
     "occ_partial": dict(shapes=("cube", "sphere"), occlusion="partial", p_occ=0.0, label_noise=0.0, scale=None),
-    "label_noise": dict(shapes=("cube", "sphere"), occlusion="none", p_occ=0.0, label_noise=0.25, scale=None),
+    # synth01 (was "label_noise"): the first synthetic benchmark, latent-controlled inverse line on test_flip
+    "synth01": dict(shapes=("cube", "sphere"), occlusion="none", p_occ=0.0, label_noise=0.2, scale=None),
     "rounded_partial": dict(
         shapes=("cube", "rounded_cube"), occlusion="partial", p_occ=0.0, label_noise=0.0, scale=None
     ),
@@ -88,12 +89,17 @@ ENVS = {e: (r, VARIANTS["base"]["p_occ"], sh) for e, (r, sh) in ENV_RHO.items()}
 BG = {0: (0.85, 0.35, 0.20), 1: (0.20, 0.40, 0.85)}  # warm vs cool background
 
 
+def dataset_dir(variant):
+    """``blender_shapes`` (base), ``synth01`` or ``blender_shapes_<variant>`` under ``data/``."""
+    return {"base": "blender_shapes", "synth01": "synth01"}.get(variant, f"blender_shapes_{variant}")
+
+
 def parse_args(argv=None):
     if argv is None:
         argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else sys.argv[1:]
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--variant", default="base", choices=list(VARIANTS))
-    p.add_argument("--out", default=None, help="default: data/blender_shapes_raw or data/blender_shapes_<variant>_raw")
+    p.add_argument("--out", default=None, help="default: data/<dataset_dir>_raw")
     p.add_argument("--n", type=int, default=5000, help="images per environment")
     p.add_argument("--res", type=int, default=64)
     p.add_argument("--seed", type=int, default=0)
@@ -108,7 +114,7 @@ def parse_args(argv=None):
     p.add_argument("--num-workers", type=int, default=1, help=argparse.SUPPRESS)
     a = p.parse_args(argv)
     if a.out is None:
-        a.out = "data/blender_shapes_raw" if a.variant == "base" else f"data/blender_shapes_{a.variant}_raw"
+        a.out = f"data/{dataset_dir(a.variant)}_raw"
     return a
 
 

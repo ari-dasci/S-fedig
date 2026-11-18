@@ -11,6 +11,7 @@ MAX_DEFAULT_ROUNDS_PER_STEP = 32
 # DomainBed-style image-folder datasets (leave-one-domain-out, training-domain validation, one client per training
 # domain); each has a ``DomainBedSpec`` registered in ``fedig.data.DOMAINBED_SPECS``.
 DOMAINBED_DATASETS = ("pacs", "vlcs", "covid_cxr")
+TEST_ENV_DATASETS = ("irm_prob_colored_mnist", "synth01")  # val_source="test_env" (IRM / V-REx selection)
 DOMAINBED_NUM_DOMAINS = {"pacs": 4, "vlcs": 4, "covid_cxr": 5}
 DEFAULT_TEST_DOMAIN = {
     "pacs": "cartoon",
@@ -33,6 +34,7 @@ def get_dataset_metadata(dataset: str) -> tuple[tuple[int, int, int], int]:
         "celeba": ((224, 224, 3), 2),
         "spawrious": ((224, 224, 3), 4),
         "blender_shapes": ((64, 64, 3), 2),
+        "synth01": ((64, 64, 3), 2),
     }.get(dataset, ((28, 28, 3), 2))
 
 
@@ -69,6 +71,7 @@ class ExperimentConfig:
         "celeba",
         "spawrious",
         "blender_shapes",
+        "synth01",
         "synthetic",
     ] = "irm_prob_colored_mnist"
     # Held-out domain, e.g. "cartoon" for PACS, "VOC2007" for VLCS, "covid_chestxray" for Covid-CXR, "2" for
@@ -82,7 +85,7 @@ class ExperimentConfig:
     env_partition: Literal["official", "beta_skew"] = "official"
     # Spawrious validation: an in-distribution holdout of the training environments, or a fixed, disclosed
     # ``test_holdout_fraction`` of the test environment (removed from the reported test set; selected on accuracy).
-    # Colored MNIST "test_env": the IRM / V-REx protocol, selecting on min(env 0, env 1, whole test environment)
+    # Colored MNIST / synth01 "test_env": the IRM / V-REx protocol, selecting on min(env 0, env 1, whole test environment)
     val_source: Literal["train_domain", "test_holdout", "test_env"] = "train_domain"
     test_holdout_fraction: float = 0.05
     # Spawrious: fraction of training-environment labels (train + its validation holdout) flipped to a random other
@@ -222,10 +225,8 @@ class ExperimentConfig:
         if self.val_source == "test_holdout" and self.dataset != "spawrious":
             raise ValueError(f"val_source='test_holdout' is only defined for spawrious, not {self.dataset}")
         if self.val_source == "test_env":
-            if self.dataset != "irm_prob_colored_mnist":
-                raise ValueError(
-                    f"val_source='test_env' is only defined for irm_prob_colored_mnist, not {self.dataset}"
-                )
+            if self.dataset not in TEST_ENV_DATASETS:
+                raise ValueError(f"val_source='test_env' is only defined for {TEST_ENV_DATASETS}, not {self.dataset}")
             # The sweep objective must be the protocol's score too: val_acc would rank trials by pooled accuracy.
             if self.model_selection_metric not in ("val_acc", "val_wga"):
                 raise ValueError(f"val_source='test_env' selects on val_wga, not {self.model_selection_metric}")
@@ -243,7 +244,8 @@ class ExperimentConfig:
                     self.batch_size = max(1, 128 // (self.num_clients or 1))
                 if self.eval_batch_size == 256:
                     self.eval_batch_size = 128
-        if (self.dataset in DOMAINBED_DATASETS or self.dataset == "fed_isic2019") and self.model == "simple_cnn":
+        # synth01: the small CNN only ever learns the background (Blender shapes model zoo)
+        if self.dataset in (*DOMAINBED_DATASETS, "fed_isic2019", "synth01") and self.model == "simple_cnn":
             self.model = "resnet18"
         if self.dataset == "fed_isic2019":
             if self.test_domain is None:

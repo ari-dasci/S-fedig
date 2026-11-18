@@ -24,7 +24,11 @@ from fedig.data.base import (
     VectorizedClientDataLoader,
     holdout_validation,
 )
-from fedig.data.blender_shapes import create_blender_shapes_federated, resolve_blender_shapes_dir
+from fedig.data.blender_shapes import (
+    SYNTH01_TEST_ENVS,
+    create_blender_shapes_federated,
+    resolve_blender_shapes_dir,
+)
 from fedig.data.camelyon17 import (
     Camelyon17ParquetSource,
     LazyParquetArray,
@@ -89,6 +93,20 @@ def get_federated_data(
             data_dir=config.data_dir,
             seed=seed,
             val_fraction=config.val_fraction,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
+        )
+    elif dataset == "synth01":
+        return create_blender_shapes_federated(
+            batch_size=batch_size,
+            samples_per_client=config.samples_per_client,
+            data_dir=config.data_dir,
+            seed=seed,
+            val_fraction=config.val_fraction,
+            val_source=config.val_source,
+            test_envs=SYNTH01_TEST_ENVS,
+            subdir="synth01",
             worker_count=worker_count,
             num_threads=num_threads,
             prefetch_buffer_size=prefetch_buffer_size,

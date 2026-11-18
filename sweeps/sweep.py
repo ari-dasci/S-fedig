@@ -35,7 +35,7 @@ from sweeps.common import (
 )
 
 TWO_STAGE_DATASETS = ("camelyon17", "fed_isic2019")
-TPE_DATASETS = ("fed_isic2019", "civil_comments", "irm_prob_colored_mnist", *DOMAINBED_DATASETS)
+TPE_DATASETS = ("fed_isic2019", "civil_comments", "irm_prob_colored_mnist", "synth01", *DOMAINBED_DATASETS)
 
 
 @dataclass(frozen=True)
@@ -101,6 +101,12 @@ DATASET_SEARCH_SPACES: dict[tuple[str, str], SearchSpace] = {
         lambda t, _: {"variance_weight": t.suggest_float("variance_weight", 10.0, 1e4, log=True)}, (3, 4)
     ),
 }
+# synth01 has Colored MNIST's structure (K=2, binary, label noise 0.2 vs 0.25, background as colour), so its penalty
+# scales are taken to match; the model zoo's strengths (FedIG mu 1.25e-4..1.25e-2, V-REx 10..1e3, FedIIR 10..1e5)
+# lie inside these ranges.
+DATASET_SEARCH_SPACES.update(
+    {("synth01", m): DATASET_SEARCH_SPACES[("irm_prob_colored_mnist", m)] for m in ("fedig", "fediir", "vrex")}
+)
 
 
 def search_space(method: str, dataset: str | None = None) -> SearchSpace:

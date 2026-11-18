@@ -289,7 +289,9 @@ def main() -> None:
     p.add_argument("--max-runs", type=int, default=None, help="stop after this many runs (smoke tests)")
     args = p.parse_args()
     if args.variant != "base":
-        args.data_dir = args.data_dir or f"data/blender_shapes_{args.variant}"
+        args.data_dir = args.data_dir or (
+            "data/synth01" if args.variant == "synth01" else f"data/blender_shapes_{args.variant}"
+        )
     args.out = args.out or "results/blender_shapes_line" + ("" if args.variant == "base" else f"/{args.variant}")
     args.methods = [m.strip() for m in args.methods.split(",") if m.strip()]
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")

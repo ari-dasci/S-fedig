@@ -17,24 +17,27 @@ from fedig.data.base import DatasetSplit, VectorizedClientDataLoader
 
 BLENDER_SHAPES_FILE = "blender_shapes.npz"
 SPLIT_SEED = 0  # holdouts and size caps are fixed, independent of the training seed
+# synth01 (``--variant synth01`` render, data/synth01): the reported test environment is the flipped one, as Colored
+# MNIST's test environment (test_neutral / test_shift stay in the npz for the line script).
+SYNTH01_TEST_ENVS = ["test_flip"]
 
 
-def resolve_blender_shapes_dir(custom_path: str | None = None) -> str | None:
+def resolve_blender_shapes_dir(custom_path: str | None = None, subdir: str = "blender_shapes") -> str | None:
     """Directory holding ``blender_shapes.npz`` (``custom_path``, ``$DATA_DIR`` or ``./data``, each with or without
-    a ``blender_shapes`` subdirectory)."""
+    the ``subdir`` subdirectory, e.g. ``synth01``)."""
     bases = [custom_path, os.environ.get("DATA_DIR"), os.environ.get("FEDIG_DATA_DIR"), "./data"]
     for base in bases:
         if not base:
             continue
         base = os.path.abspath(os.path.expanduser(base))
-        for d in (base, os.path.join(base, "blender_shapes")):
+        for d in (base, os.path.join(base, subdir)):
             if os.path.isfile(os.path.join(d, BLENDER_SHAPES_FILE)):
                 return d
     return None
 
 
-def load_blender_shapes(data_dir: str | None = None) -> dict[str, np.ndarray]:
-    d = resolve_blender_shapes_dir(data_dir)
+def load_blender_shapes(data_dir: str | None = None, subdir: str = "blender_shapes") -> dict[str, np.ndarray]:
+    d = resolve_blender_shapes_dir(data_dir, subdir)
     if d is None:
         raise FileNotFoundError(
             f"{BLENDER_SHAPES_FILE} not found (data_dir={data_dir!r}, DATA_DIR, ./data): render it with "
@@ -55,13 +58,23 @@ def create_blender_shapes_federated(
     data_dir: str | None = None,
     seed: int = 42,
     val_fraction: float = 0.2,
+    val_source: str = "train_domain",
+    test_envs: list[str] | None = None,
+    subdir: str = "blender_shapes",
     worker_count: int = 0,
     num_threads: int = 0,
     prefetch_buffer_size: int = 2,
 ) -> tuple[VectorizedClientDataLoader, DatasetSplit, DatasetSplit]:
     """One client per ``train_*`` environment; ``samples_per_client`` caps each client's training set (nested caps:
-    a smaller cap is a subset of a larger one, and the validation holdout does not depend on it)."""
-    data = load_blender_shapes(data_dir)
+    a smaller cap is a subset of a larger one, and the validation holdout does not depend on it).
+
+    ``test_envs`` restricts the test split to those environments (default: every ``test_*``). ``val_source="test_env"``
+    is the Colored MNIST (IRM / V-REx) protocol: the whole first test environment joins validation as the last group,
+    so selection is on min(train envs, test env); the test split stays complete.
+    """
+    if val_source not in ("train_domain", "test_env"):
+        raise ValueError(f"val_source must be 'train_domain' or 'test_env', got {val_source!r}")
+    data = load_blender_shapes(data_dir, subdir)
     names = [str(e) for e in data["env_names"]]
     x, y, env = data["x"], data["y"].astype(np.int32), data["env"]
     rng = np.random.default_rng(SPLIT_SEED)
@@ -77,8 +90,14 @@ def create_blender_shapes_federated(
     if not client_data:
         raise ValueError(f"No train_* environments in {names}")
 
-    test_envs = [names.index(n) for n in blender_shapes_test_envs(data)]
-    test_idx = [np.flatnonzero(env == e) for e in test_envs]
+    test_names = test_envs or blender_shapes_test_envs(data)
+    missing = [n for n in test_names if n not in names]
+    if missing:
+        raise ValueError(f"Unknown test environments {missing}; have {names}")
+    test_idx = [np.flatnonzero(env == names.index(n)) for n in test_names]
+    if val_source == "test_env":
+        val_idx.append(test_idx[0])
+        val_groups.append(np.full(len(test_idx[0]), len(val_groups), dtype=np.int32))
     vi, ti = np.concatenate(val_idx), np.concatenate(test_idx)
     val = DatasetSplit(x=x[vi], y=y[vi], groups=np.concatenate(val_groups))
     test = DatasetSplit(
@@ -97,6 +116,7 @@ def create_blender_shapes_federated(
 
 __all__ = [
     "BLENDER_SHAPES_FILE",
+    "SYNTH01_TEST_ENVS",
     "blender_shapes_test_envs",
     "create_blender_shapes_federated",
     "load_blender_shapes",
