@@ -110,11 +110,14 @@ def parse_args(argv=None):
     p.add_argument("--threads-per-worker", type=int, default=2, help="Cycles threads per CPU worker")
     p.add_argument("--blender", default=None, help="Blender binary to render with (default: bpy module or PATH)")
     p.add_argument("--dry-run", action="store_true", help="sample latents + summary, no rendering")
+    p.add_argument(
+        "--probe", type=int, default=0, help="render a counterfactual probe set of this many latents per probe env"
+    )
     p.add_argument("--worker-id", type=int, default=-1, help=argparse.SUPPRESS)
     p.add_argument("--num-workers", type=int, default=1, help=argparse.SUPPRESS)
     a = p.parse_args(argv)
     if a.out is None:
-        a.out = f"data/{dataset_dir(a.variant)}_raw"
+        a.out = f"data/{dataset_dir(a.variant)}{'_probe' if a.probe else ''}_raw"
     return a
 
 
@@ -170,6 +173,37 @@ def sample_rows(n, seed, variant="base"):
             z["file"] = os.path.join("images", env, f"{i:05d}.png")
             rows.append(z)
     return rows
+
+
+PROBE_ENVS = {"probe_id": False, "probe_shift": True}  # name: nuisance shift
+
+
+def sample_probe_rows(m, seed, variant="base"):
+    """Counterfactual probe set: ``m`` latents per probe env, each rendered four times with (shape, background) set to
+    every combination and all other latents fixed, so a model's response to one latent is measured with the rest held
+    constant. ``y`` is the shape (no label noise); files ``images/<env>/<i:05d>_<shape><s>.png``."""
+    rng = random.Random(seed + 1000)  # latents disjoint from the dataset's
+    rows = []
+    for env, shift in PROBE_ENVS.items():
+        for i in range(m):
+            z = sample_latents(env, 0.5, shift, rng, variant)
+            for shape in (0, 1):
+                for s in (0, 1):
+                    rows.append(
+                        {
+                            **z,
+                            "pair": i,
+                            "shape": shape,
+                            "y": shape,
+                            "s": s,
+                            "file": os.path.join("images", env, f"{i:05d}_{shape}{s}.png"),
+                        }
+                    )
+    return rows
+
+
+def rows_of(a):
+    return sample_probe_rows(a.probe, a.seed, a.variant) if a.probe else sample_rows(a.n, a.seed, a.variant)
 
 
 def summary(rows, variant="base"):
@@ -369,7 +403,7 @@ def worker_args(a, num_workers, wid):
         a.engine,
     ]
     args += ["--samples", str(a.samples), "--threads-per-worker", str(a.threads_per_worker)]
-    args += ["--num-workers", str(num_workers), "--worker-id", str(wid)]
+    args += ["--num-workers", str(num_workers), "--worker-id", str(wid), "--probe", str(a.probe)]
     return args + (["--no-denoise"] if a.no_denoise else [])
 
 
@@ -409,7 +443,7 @@ def render_shard(a, rows):
 
 def write_metadata(a, rows, backend):
     os.makedirs(a.out, exist_ok=True)
-    for env in ENV_RHO:
+    for env in PROBE_ENVS if a.probe else ENV_RHO:
         os.makedirs(os.path.join(a.out, "images", env), exist_ok=True)
     meta_path = os.path.join(a.out, "meta.json")
     meta = dict(
@@ -423,6 +457,7 @@ def write_metadata(a, rows, backend):
         variant_settings=VARIANTS[a.variant],
         envs=envs_of(a.variant),
         bg=BG,
+        probe=a.probe,
         backend=backend,
     )
     if os.path.isfile(meta_path):
@@ -430,7 +465,8 @@ def write_metadata(a, rows, backend):
             old = json.load(f)
         new = json.loads(json.dumps(meta))
         old.setdefault("variant", "base")  # renders from before the variants
-        if any(old.get(k) != new[k] for k in ("variant", "n", "res", "seed", "engine", "samples", "denoise")):
+        keys = ("variant", "n", "res", "seed", "engine", "samples", "denoise", "probe")
+        if any(old.get(k, 0 if k == "probe" else None) != new[k] for k in keys):
             raise RuntimeError(f"{a.out} holds a render with different settings ({meta_path}); use another --out")
     with open(meta_path, "w") as f:
         json.dump(meta, f, indent=2)
@@ -443,9 +479,11 @@ def write_metadata(a, rows, backend):
 def main(argv=None):
     a = parse_args(argv)
     a.out = os.path.abspath(a.out)
-    rows = sample_rows(a.n, a.seed, a.variant)
+    rows = rows_of(a)
     if a.dry_run:
-        summary(rows, a.variant)
+        if not a.probe:
+            summary(rows, a.variant)
+        print(f"{len(rows)} rows")
         return
 
     if a.worker_id >= 0:
@@ -494,7 +532,8 @@ def main(argv=None):
         raise RuntimeError(f"{len(left)} images are still missing, e.g. {left[0]['file']}")
     dt = time.perf_counter() - t0
     print(f"{len(rows)} images + latents.csv in {a.out} ({len(todo)} rendered in {dt:.1f}s)")
-    summary(rows, a.variant)
+    if not a.probe:
+        summary(rows, a.variant)
 
 
 if __name__ == "__main__":

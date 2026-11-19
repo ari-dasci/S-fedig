@@ -224,8 +224,12 @@ def run_training(
     config: ExperimentConfig,
     logger: WandbLogger | None = None,
     eval_callback: Callable[[int, dict[str, Any]], None] | None = None,
+    state_callback: Callable[[int, Any, Any], None] | None = None,
 ) -> dict[str, Any]:
     """Run one experiment (federated method or centralized V-REx) as configured.
+
+    ``state_callback(step, method, state)`` runs after every evaluation, for analyses that need the model itself
+    (e.g. logits on probe images: ``nnx.merge(method.eval_graphdef, state.params, state.model_state)``).
 
     Returns validation-selected results: ``best_val_*`` / ``best_round`` are chosen on validation and
     ``test_*`` is the test performance at that round; ``final_*`` come from the last evaluation.
@@ -313,6 +317,8 @@ def run_training(
                         if is_vrex:
                             cb_metrics.update(epoch=step, best_epoch=tracker.best_round)
                         eval_callback(step, cb_metrics)
+                    if state_callback is not None:
+                        state_callback(step, method, state)
                     print(
                         f"[{config.method}] {'Epoch' if is_vrex else 'Round'} {step:4d}/{total} | "
                         f"Train Loss: {float(payload['train/loss']):.4f} | Val Loss: {val.loss:.4f} | "
