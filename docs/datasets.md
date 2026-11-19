@@ -139,6 +139,21 @@ Shared conventions:
 - *Results (19 Nov, 10 seeds, `test_flip` at the sweep's round)*: V-REx 0.704 +- 0.025 = FedIG 0.703 +- 0.020 (ID ~0.80, the shape-only point) >> FedIIR 0.395 +- 0.168 (unstable, 4 seeds near chance ID) > FedAvg 0.286 +- 0.094 > FedSR 0.204 +- 0.126. FedIG's tuned lr 1.1e-5 is at the lower edge of the range.
 - *Line over the sweeps* (W&B, 200 runs x 20 checkpoints, `results/synth01/`): above ID 0.80 every method lies on one inverse line from shape-only (0.80, 0.80) to background-only (0.85, 0.10) (R -0.91, probit slope -8.6); below 0.80 checkpoints are undertrained. With a test-free selection (best mean ID holdout per run) every method sits at the background end (median flip 0.14-0.20), so the gains above come from the `test_env` selection, as on Colored MNIST.
 
+## synth01-l (`synth01_l`, lighting variant)
+
+synth01 plus a third client that differs in lighting, to test whether invariance methods drop a lighting-dependent
+shape cue when lighting varies across environments (on synth01 FedIG / V-REx learned a shading-based shape feature and
+fell to chance under test_shift's light; see [synth01.md](synth01.md)).
+- *Environments*: `train_a` / `train_b` / `test_flip` / `test_neutral` / `test_shift` are synth01's, byte-identical
+  (the new envs are appended to the latent stream). `train_c`: rho 0.85 (pooled background correlation stays 0.85, so
+  the ERM theory point is unchanged), training camera, side light (energy U(1, 6), azimuth +-U(75, 135)). `test_light`:
+  rho 0.5, training camera, test_shift's dim back light (energy U(1, 2), azimuth U(150, 210)): lighting shift alone,
+  outside train_c's azimuths.
+- *Data*: `data/synth01_l/blender_shapes.npz` (35k images; render `--variant synth01_l`, sha256 `1ec23cd1...`), 3
+  clients, test = `test_flip`, same protocol and search spaces as synth01 (`--val-source test_env`).
+- *Probes*: `data/synth01_probe/probe.npz` now has four probe envs (`probe_id`, `probe_shift`, `probe_light` = back
+  light, `probe_side` = train_c's light), 16k images; the first 8k are the original probes.
+
 ## IRM Probabilistic Colored MNIST
 
 Binary digit classification with inverted environment coloring and 0.25 label noise, `simple_cnn` by default. Validation groups 0 / 1 are the 20% env holdouts.

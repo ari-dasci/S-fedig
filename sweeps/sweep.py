@@ -35,7 +35,7 @@ from sweeps.common import (
 )
 
 TWO_STAGE_DATASETS = ("camelyon17", "fed_isic2019")
-TPE_DATASETS = ("fed_isic2019", "civil_comments", "irm_prob_colored_mnist", "synth01", *DOMAINBED_DATASETS)
+TPE_DATASETS = ("fed_isic2019", "civil_comments", "irm_prob_colored_mnist", "synth01", "synth01_l", *DOMAINBED_DATASETS)
 
 
 @dataclass(frozen=True)
@@ -105,7 +105,11 @@ DATASET_SEARCH_SPACES: dict[tuple[str, str], SearchSpace] = {
 # scales are taken to match; the model zoo's strengths (FedIG mu 1.25e-4..1.25e-2, V-REx 10..1e3, FedIIR 10..1e5)
 # lie inside these ranges.
 DATASET_SEARCH_SPACES.update(
-    {("synth01", m): DATASET_SEARCH_SPACES[("irm_prob_colored_mnist", m)] for m in ("fedig", "fediir", "vrex")}
+    {
+        (d, m): DATASET_SEARCH_SPACES[("irm_prob_colored_mnist", m)]
+        for d in ("synth01", "synth01_l")
+        for m in ("fedig", "fediir", "vrex")
+    }
 )
 
 

@@ -36,7 +36,9 @@ def main() -> None:
     p.add_argument("--raw-dir", default=None, help="render output (latents.csv, images/)")
     p.add_argument("--out", default=None, help="directory for blender_shapes.npz")
     args = p.parse_args()
-    name = {"base": "blender_shapes", "synth01": "synth01"}.get(args.variant, f"blender_shapes_{args.variant}")
+    name = {"base": "blender_shapes", "synth01": "synth01", "synth01_l": "synth01_l"}.get(
+        args.variant, f"blender_shapes_{args.variant}"
+    )
     args.raw_dir = args.raw_dir or f"data/{name}_raw"
     args.out = args.out or f"data/{name}"
 

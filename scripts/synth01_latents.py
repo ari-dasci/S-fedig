@@ -35,9 +35,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-BEST = "configs/best_synth01_testenv-cos-wu50-anneal250-adam.json"
+BEST = "configs/best_{dataset}_testenv-cos-wu50-anneal250-adam.json"
 NUISANCES = ["cam_az", "cam_el", "cam_dist", "obj_x", "obj_y", "obj_rot", "light_energy", "light_az", "bg_jitter"]
-TRAIN_ENVS = ("train_a", "train_b")
 N_VAL = 1000  # 20% holdout of 5000 per training environment (fedig.data.blender_shapes)
 
 # Theory (logit units; margin = logit(y=1) - logit(y=0), shape 1 = sphere, background 1 = cool, P(s = y) = rho).
@@ -108,7 +107,7 @@ def run(args: argparse.Namespace) -> None:
     from fedig.training.runner import run_training
 
     best = json.loads(Path(args.config_file).read_text())
-    data = load_blender_shapes(args.data_dir, "synth01")
+    data = load_blender_shapes(args.data_dir, args.dataset)
     with np.load(args.probe) as p:
         x_all = np.concatenate([data["x"], p["x"]])
     n_data = len(data["x"])
@@ -126,7 +125,7 @@ def run(args: argparse.Namespace) -> None:
             tuned_round = int(params.pop("epochs" if method == "vrex" else "rounds"))
             config = ExperimentConfig(
                 method=method,
-                dataset="blender_shapes" if args.smoke else "synth01",
+                dataset="blender_shapes" if args.smoke else args.dataset,
                 data_dir=args.data_dir,
                 seed=seed,
                 rounds=args.rounds,
@@ -182,7 +181,7 @@ def dataset_latents(data_npz: str, latents_csv: str) -> dict[str, np.ndarray]:
     names = [str(e) for e in d["env_names"]]
     rng = np.random.default_rng(0)
     split = np.full(len(d["y"]), "test", dtype=object)
-    for e in TRAIN_ENVS:
+    for e in (n for n in names if n.startswith("train_")):
         idx = rng.permutation(np.flatnonzero(d["env"] == names.index(e)))
         split[idx[:N_VAL]] = "holdout"
         split[idx[N_VAL:]] = "train"
@@ -207,16 +206,18 @@ def regress(margin: np.ndarray, cols: dict[str, np.ndarray]) -> dict[str, float]
 
 def analyze_run(m: np.ndarray, d: dict, p: dict, n_data: int) -> dict[str, float]:
     md, mp = m[:n_data], m[n_data:]
+    if len(mp) < len(p["shape"]):  # runs made before the probe set grew: its first rows, same order
+        p = {k: (v[: len(mp)] if k != "env_names" else v) for k, v in p.items()}
     names = [str(e) for e in d["env_names"]]
     out: dict[str, float] = {}
     # accuracy and risk per environment (train envs on their holdouts)
     for e in names:
         sel = d["env"] == names.index(e)
-        if e in TRAIN_ENVS:
+        if e.startswith("train_"):
             sel &= d["split"] == "holdout"
         out[f"acc_{e}"] = float(np.mean((md[sel] > 0) == (d["y"][sel] == 1)))
         out[f"risk_{e}"] = ce(md[sel], d["y"][sel])
-    out["id"] = (out["acc_train_a"] + out["acc_train_b"]) / 2
+    out["id"] = float(np.mean([out[f"acc_{e}"] for e in names if e.startswith("train_")]))
     # counterfactual probes: effects with every other latent fixed (probe_id = training nuisance range)
     penv = [str(e) for e in p["env_names"]]
     for e in penv:
@@ -228,6 +229,11 @@ def analyze_run(m: np.ndarray, d: dict, p: dict, n_data: int) -> dict[str, float
         out[f"shape_effect_{tag}"] = float(np.mean(g[:, 1, :] - g[:, 0, :]))
         out[f"bg_effect_{tag}"] = float(np.mean(g[:, :, 1] - g[:, :, 0]))
         out[f"interaction_{tag}"] = float(np.mean(g[:, 1, 1] - g[:, 1, 0] - g[:, 0, 1] + g[:, 0, 0]))
+        # decision flip rates: does the predicted class change when only the shape (only the background) changes?
+        # Scale-free: invariant (1, 0), ERM Bayes (0, 1), constant predictor (0, 0).
+        pred = g > 0
+        out[f"shape_flip_{tag}"] = float(np.mean(pred[:, 1, :] != pred[:, 0, :]))
+        out[f"bg_flip_{tag}"] = float(np.mean(pred[:, :, 1] != pred[:, :, 0]))
         # conflicting cues (sphere on warm, cube on cool): share of decisions that follow the shape
         out[f"follows_shape_{tag}"] = float(np.mean(np.concatenate([g[:, 1, 0] > 0, g[:, 0, 1] < 0])))
         # agreeing cues: accuracy w.r.t. the shape (should be ~1 for any sensible model)
@@ -292,7 +298,7 @@ def analyze(args: argparse.Namespace) -> None:
         {k: {a: round(b, 2) for a, b in v.items()} for k, v in THEORY.items()},
     )
     print("  invariant: follows shape on conflicts 1.00, bg share 0;  ERM pooled: follows shape 0.00, bg share 0.56")
-    cols = [
+    cols = ["shape_flip_id", "bg_flip_id", "shape_flip_shift", "bg_flip_shift"] + [
         "acc_test_flip",
         "id",
         "shape_effect_id",
@@ -304,6 +310,13 @@ def analyze(args: argparse.Namespace) -> None:
         "interaction_id",
         "risk_train_a",
         "risk_train_b",
+        "risk_train_c",
+        "acc_test_shift",
+        "acc_test_light",
+        "shape_flip_light",
+        "bg_flip_light",
+        "shape_flip_side",
+        "bg_flip_side",
         "r2_shape_bg",
         "r2_all",
         "max_nuisance_coef",
@@ -312,6 +325,7 @@ def analyze(args: argparse.Namespace) -> None:
         "fits_noisy_train",
         "fits_noisy_holdout",
     ]
+    cols = [c for c in cols if c in df]
     tuned = df[df.tuned].groupby("method")[cols]
     with pd.option_context("display.width", 250, "display.max_columns", 50):
         print("\nAt the tuned round (mean over seeds):")
@@ -345,6 +359,28 @@ def analyze(args: argparse.Namespace) -> None:
     axs[0].legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(os.path.join(args.out, "latents_trajectory.png"), dpi=130)
+
+    # decision plane: shape flip rate vs background flip rate, one trajectory per method (mean over seeds)
+    fig, ax = plt.subplots(figsize=(5.2, 5))
+    for method, g in df.groupby("method"):
+        mean = g.groupby("round").mean(numeric_only=True)
+        c = colours.get(method, "k")
+        ax.plot(mean["bg_flip_id"], mean["shape_flip_id"], "-", color=c, lw=1, alpha=0.6)
+        t = g[g.tuned]
+        ax.scatter(
+            t["bg_flip_id"], t["shape_flip_id"], color=c, s=25, edgecolor="k", lw=0.4, label=f"{method} (tuned round)"
+        )
+    for (x, y), name in (((0, 1), "invariant"), ((1, 0), "ERM (Bayes)"), ((0, 0), "constant")):
+        ax.scatter([x], [y], marker="*", s=200, color="k", zorder=5)
+        ax.annotate(name, (x, y), textcoords="offset points", xytext=(6, -12), fontsize=8)
+    ax.set_xlabel("background flip rate\n(prediction changes when only the background changes)", fontsize=8)
+    ax.set_ylabel("shape flip rate\n(prediction changes when only the shape changes)", fontsize=8)
+    ax.set_xlim(-0.05, 1.05)
+    ax.set_ylim(-0.05, 1.05)
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=7, loc="center right")
+    fig.tight_layout()
+    fig.savefig(os.path.join(args.out, "latents_flip_plane.png"), dpi=130)
     print(f"\n-> {args.out}/latents_summary.csv, latents_trajectory.png")
 
 
@@ -353,13 +389,14 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("pack", "run", "analyze"):
         q = sub.add_parser(name)
+        q.add_argument("--dataset", default="synth01", choices=["synth01", "synth01_l"])
         q.add_argument("--probe", default="data/synth01_probe/probe.npz")
-        q.add_argument("--out", default="results/synth01/latents")
-        q.add_argument("--data-dir", default="data/synth01")
+        q.add_argument("--out", default=None, help="default: results/<dataset>/latents")
+        q.add_argument("--data-dir", default=None, help="default: data/<dataset>")
         if name == "pack":
             q.add_argument("--raw-dir", default="data/synth01_probe_raw")
         if name == "run":
-            q.add_argument("--config-file", default=BEST)
+            q.add_argument("--config-file", default=None, help=f"default: {BEST}")
             q.add_argument("--methods", default="fedig,vrex,fedavg,fediir,fedsr")
             q.add_argument("--seeds", default="0,1,2,3,4")
             q.add_argument("--rounds", type=int, default=1000)
@@ -369,8 +406,14 @@ def main() -> None:
                 "--smoke", action="store_true", help="CPU code-path check: same images as blender_shapes, small CNN"
             )
         if name == "analyze":
-            q.add_argument("--latents", default="data/synth01_raw/latents.csv")
+            q.add_argument("--latents", default=None, help="default: data/<dataset>_raw/latents.csv")
     args = ap.parse_args()
+    args.out = args.out or f"results/{args.dataset}/latents"
+    args.data_dir = args.data_dir or f"data/{args.dataset}"
+    if getattr(args, "config_file", "") is None:
+        args.config_file = BEST.format(dataset=args.dataset)
+    if getattr(args, "latents", "") is None:
+        args.latents = f"data/{args.dataset}_raw/latents.csv"
     {"pack": pack, "run": run, "analyze": analyze}[args.cmd](args)
 
 

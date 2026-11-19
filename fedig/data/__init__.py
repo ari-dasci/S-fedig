@@ -97,7 +97,7 @@ def get_federated_data(
             num_threads=num_threads,
             prefetch_buffer_size=prefetch_buffer_size,
         )
-    elif dataset == "synth01":
+    elif dataset in ("synth01", "synth01_l"):
         return create_blender_shapes_federated(
             batch_size=batch_size,
             samples_per_client=config.samples_per_client,
@@ -106,7 +106,7 @@ def get_federated_data(
             val_fraction=config.val_fraction,
             val_source=config.val_source,
             test_envs=SYNTH01_TEST_ENVS,
-            subdir="synth01",
+            subdir=dataset,
             worker_count=worker_count,
             num_threads=num_threads,
             prefetch_buffer_size=prefetch_buffer_size,

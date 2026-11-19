@@ -17,7 +17,7 @@ from fedig.data.base import DatasetSplit, VectorizedClientDataLoader
 
 BLENDER_SHAPES_FILE = "blender_shapes.npz"
 SPLIT_SEED = 0  # holdouts and size caps are fixed, independent of the training seed
-# synth01 (``--variant synth01`` render, data/synth01): the reported test environment is the flipped one, as Colored
+# synth01 / synth01_l (``--variant synth01[_l]`` render, data/synth01[_l]): the reported test environment is the flipped one, as Colored
 # MNIST's test environment (test_neutral / test_shift stay in the npz for the line script).
 SYNTH01_TEST_ENVS = ["test_flip"]
 

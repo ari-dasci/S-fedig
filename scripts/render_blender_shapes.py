@@ -13,6 +13,7 @@ Variants (``VARIANTS``), each its own render directory and dataset:
   base            : a grey box hides the object with p = 0.4 (shape-only ceiling 0.80), else fully visible
   occ_partial     : a box always present, shifted sideways so it hides a uniform fraction of the object
   synth01         : no occluder, 20% label noise as in Colored MNIST (shape-only ceiling 0.80 on every image)
+  synth01_l       : synth01 + a third client train_c (rho 0.85, side light) and a lighting-only test env test_light
   rounded_partial : cube vs rounded cube (similar shapes) + partial occlusion
   small_objects   : no occluder, object scale uniform in [0.25, 1] (small objects are ambiguous at 64 px)
 Train rho 0.9 / 0.8 > every shape-only ceiling, so the background looks better in distribution.
@@ -51,6 +52,19 @@ ENV_RHO = {
     "test_neutral": (0.5, False),  # spurious uninformative
     "test_shift": (0.9, True),  # rho unchanged, new camera / light -> control (positive line)
 }
+# Nuisance modes (the ``shift`` slot): False = training range, True = test_shift (side camera, dim back light),
+# "light_side" = training camera, side light over a wide energy range (synth01_l's third client),
+# "light_back" = training camera, test_shift's dim back light (lighting shift alone).
+# synth01_l (synth01-l): synth01 plus a third client that differs in lighting, and a lighting-only test env. New envs
+# are appended, so the first five draw exactly synth01's latents (same images).
+VARIANT_ENVS = {
+    "synth01_l": {**ENV_RHO, "train_c": (0.85, "light_side"), "test_light": (0.5, "light_back")},
+}
+
+
+def env_rho(variant):
+    return VARIANT_ENVS.get(variant, ENV_RHO)
+
 
 # occlusion: "full" (box hides the object with prob. p_occ), "partial" (box always there, hides a uniform fraction),
 # "none". shape_ceiling: shape-only Bayes accuracy when it is known in closed form, else None.
@@ -59,6 +73,7 @@ VARIANTS = {
     "occ_partial": dict(shapes=("cube", "sphere"), occlusion="partial", p_occ=0.0, label_noise=0.0, scale=None),
     # synth01 (was "label_noise"): the first synthetic benchmark, latent-controlled inverse line on test_flip
     "synth01": dict(shapes=("cube", "sphere"), occlusion="none", p_occ=0.0, label_noise=0.2, scale=None),
+    "synth01_l": dict(shapes=("cube", "sphere"), occlusion="none", p_occ=0.0, label_noise=0.2, scale=None),
     "rounded_partial": dict(
         shapes=("cube", "rounded_cube"), occlusion="partial", p_occ=0.0, label_noise=0.0, scale=None
     ),
@@ -80,7 +95,7 @@ def envs_of(variant):
     v = VARIANTS[variant]
     return {
         e: dict(rho=r, shift=sh, p_occ=v["p_occ"], shape_ceiling=shape_ceiling(variant))
-        for e, (r, sh) in ENV_RHO.items()
+        for e, (r, sh) in env_rho(variant).items()
     }
 
 
@@ -91,7 +106,9 @@ BG = {0: (0.85, 0.35, 0.20), 1: (0.20, 0.40, 0.85)}  # warm vs cool background
 
 def dataset_dir(variant):
     """``blender_shapes`` (base), ``synth01`` or ``blender_shapes_<variant>`` under ``data/``."""
-    return {"base": "blender_shapes", "synth01": "synth01"}.get(variant, f"blender_shapes_{variant}")
+    return {"base": "blender_shapes", "synth01": "synth01", "synth01_l": "synth01_l"}.get(
+        variant, f"blender_shapes_{variant}"
+    )
 
 
 def parse_args(argv=None):
@@ -131,12 +148,17 @@ def sample_latents(env, rho, shift, rng, variant="base"):
     s = y if rng.random() < rho else 1 - y  # the background follows the observed label, as colour in CMNIST
     u = rng.random()
     occ = int(u < v["p_occ"]) if v["occlusion"] == "full" else int(v["occlusion"] == "partial")
-    if shift:  # different nuisance range: camera from the side, dimmer and lower light
+    if shift is True:  # different nuisance range: camera from the side, dimmer and lower light
         cam_az, cam_el = rng.uniform(40, 80), rng.uniform(15, 25)
         light_e, light_az = rng.uniform(1.0, 2.0), rng.uniform(150, 210)
     else:
         cam_az, cam_el = rng.uniform(-20, 20), rng.uniform(25, 40)
-        light_e, light_az = rng.uniform(2.5, 4.0), rng.uniform(-60, 60)
+        if shift == "light_side":  # side light, from dim to well above the training range
+            light_e, light_az = rng.uniform(1.0, 6.0), rng.choice((-1, 1)) * rng.uniform(75, 135)
+        elif shift == "light_back":  # test_shift's light with the training camera
+            light_e, light_az = rng.uniform(1.0, 2.0), rng.uniform(150, 210)
+        else:
+            light_e, light_az = rng.uniform(2.5, 4.0), rng.uniform(-60, 60)
     z = dict(
         env=env,
         rho=rho,
@@ -167,7 +189,7 @@ def sample_rows(n, seed, variant="base"):
     """All latents in render order; the file name of row ``i`` of an env is ``images/<env>/<i:05d>.png``."""
     rng = random.Random(seed)
     rows = []
-    for env, (rho, shift) in ENV_RHO.items():
+    for env, (rho, shift) in env_rho(variant).items():
         for i in range(n):
             z = sample_latents(env, rho, shift, rng, variant)
             z["file"] = os.path.join("images", env, f"{i:05d}.png")
@@ -175,7 +197,7 @@ def sample_rows(n, seed, variant="base"):
     return rows
 
 
-PROBE_ENVS = {"probe_id": False, "probe_shift": True}  # name: nuisance shift
+PROBE_ENVS = {"probe_id": False, "probe_shift": True, "probe_light": "light_back", "probe_side": "light_side"}
 
 
 def sample_probe_rows(m, seed, variant="base"):
@@ -210,7 +232,7 @@ def summary(rows, variant="base"):
     ceiling = shape_ceiling(variant)
     print(f"\nvariant {variant}: shape-only ceiling {'n/a (graded)' if ceiling is None else f'{ceiling:.2f}'}")
     print(f"{'env':<13}{'n':>6}{'P(S=Y)':>9}{'occ':>7}{'noise':>7}{'spurious-only':>15}")
-    for env in ENV_RHO:
+    for env in env_rho(variant):
         r = [x for x in rows if x["env"] == env]
         if not r:
             continue
@@ -443,7 +465,7 @@ def render_shard(a, rows):
 
 def write_metadata(a, rows, backend):
     os.makedirs(a.out, exist_ok=True)
-    for env in PROBE_ENVS if a.probe else ENV_RHO:
+    for env in PROBE_ENVS if a.probe else env_rho(a.variant):
         os.makedirs(os.path.join(a.out, "images", env), exist_ok=True)
     meta_path = os.path.join(a.out, "meta.json")
     meta = dict(

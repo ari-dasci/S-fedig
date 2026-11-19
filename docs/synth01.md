@@ -142,3 +142,84 @@ learnable at that level.
 - One fixed render (seed 0); seeds vary training only. Two clients only (K = 2).
 - The best FedIG learning rate is at the edge of its range.
 - Model choice: ResNet-18 from scratch; a small CNN never left the background predictor.
+
+## What the models learn (latent attribution, 19 Nov)
+
+`scripts/synth01_latents.py`: each method's tuned config retrained for 5 seeds over the full 1000-round schedule, with
+the logit margin `logit(sphere) - logit(cube)` stored at every evaluation on all 25k images and on a counterfactual
+probe set (1000 scenes in the training nuisance range and 1000 in the shifted one, each rendered four times with
+shape x background swapped and every other latent fixed; `render_blender_shapes.py --variant synth01 --probe 1000`).
+Files: `results/synth01/latents/` (`latents_summary.csv`, `latents_trajectory.png`), `results/synth01/probe_samples.png`.
+
+Theory (shape and background independent given y, so Bayes log-odds add): the counterfactual margin change from
+flipping the shape is 2 log(0.8/0.2) = 2.77 for both the invariant and the ERM predictor; flipping the background
+changes it by 0 (invariant) or 2 logit(0.85) = 3.47 (ERM on the pooled clients). On conflicting cues the invariant
+predictor follows the shape always, ERM never.
+
+| (5 seeds, mean) | shape effect | background effect | conflicts decided by shape | test_flip |
+|---|---|---|---|---|
+| theory: ERM pooled | 2.77 | 3.47 | 0.00 | 0.10 |
+| theory: invariant | 2.77 (any scale) | 0 | 1.00 | 0.80 |
+| all methods, round 250 (before the penalty) | 2.3-2.9 (FedIIR 0.5) | 2.5-3.6 | | 0.17-0.37 |
+| FedAvg, tuned round | 2.75 | 3.19 | 0.38 | 0.36 |
+| FedSR, tuned round | 2.32 | 3.15 | 0.29 | 0.32 |
+| FedIG, tuned round | 2.23 | 1.14 | 0.85 | 0.70 |
+| V-REx, tuned round | 0.39 | 0.22 | 0.89 | 0.72 |
+| FedIIR, tuned round | 0.66 | 1.29 | 0.29 | 0.32 |
+
+Scale-free version (`latents_flip_plane.png`): on the ID probes, the share of scenes whose predicted class flips
+when only the shape changes (shape flip rate) and when only the background changes (background flip rate). Invariant
+= (1, 0), ERM Bayes = (0, 1), constant predictor = (0, 0). A model that is right whenever both cues agree flips on
+exactly one of the two, so the methods lie on the diagonal and the shape flip rate is the share of decisions made by
+the shape: FedAvg 0.38, FedSR 0.29, FedIG 0.85, V-REx 0.89 (tuned round, 5 seeds); FedIIR falls below the diagonal
+(0.17 / 0.66: often flips on neither, the near-constant predictor). On the shifted probes FedIG flips on neither in
+96% of scenes (0.03 / 0.04): under the new camera / light it is a constant "cube" predictor.
+
+- **ERM matches theory quantitatively.** Before the penalty switches on, every method sits at the predicted Bayes ERM
+  point: shape effect about 2.8 and background effect about 3.5 logits (FedAvg 2.90 / 3.56 at round 250), i.e. it
+  uses *both* latents with the Bayes weights. FedAvg then keeps both and grows overconfident (3.95 / 5.30 at round 1000).
+- **FedIG and V-REx remove the background, not the shape.** After the switch their background effect collapses
+  (FedIG 3.48 -> 0.73, V-REx 3.09 -> 0.20 at round 1000) while the shape effect stays, and conflicts are decided by
+  the shape 85-89% of the time (theory 100%). The removal is incomplete: the background still carries about a third
+  of the counterfactual effect (|bg| / (|bg| + |shape|) = 0.34 FedIG, 0.36 V-REx; 0 invariant, 0.56 ERM).
+- **Same direction, different scale.** V-REx shrinks every logit (shape effect 0.39, margins ~0.1) whereas FedIG
+  keeps a confident shape feature (2.2); their decisions and accuracies agree. FedIG's trajectory is stable after the
+  switch; V-REx's oscillates (conflict share 0.65-0.97 between evaluations).
+- **Risk equalisation (V-REx / FedIG's objective).** Cross-entropy on the two training holdouts: V-REx 0.598 / 0.613,
+  FedIG 0.401 / 0.455, against FedAvg 0.274 / 0.423 (ERM is better on the more correlated client); the invariant
+  predictor has 0.500 on both.
+- **FedIIR's penalty kills both features** (shape and background effects -> 0 after the switch): an almost constant
+  predictor, which explains its seeds with near-chance ID accuracy.
+- **No label memorisation.** The margin does not follow the noisy label beyond shape and background, on training
+  images any more than on held-out ones (regression coefficient <= 0.10); FedIG / V-REx fit noisy labels 9-14% of the
+  time (invariant: 0%, background-only: ~85%).
+- **Nuisances.** Regressing the margin on all latents (held-out / test images), FedIG's margin depends strongly on
+  the light energy (2.4 logits per s.d., more than its shape coefficient 1.3), camera azimuth and background jitter:
+  its "shape" feature is shading-based. Under the shifted camera / dimmer light (probe_shift, test_shift) it predicts
+  "cube" almost always (mean margin -4.5; accuracy on agreeing cues 0.54, conflicts 0.50), so its invariance to the
+  background does not carry over to the nuisance shift. V-REx is less affected in distribution (nuisance
+  coefficients < 0.03 vs shape 0.14) but is also near chance on the shifted probes (0.64 / 0.36); FedSR, which keeps
+  the background, is the most robust there (0.87 on agreeing cues).
+
+### Sensitivity to the other latents (`scripts/synth01_nuisance_bins.py`)
+
+Every nuisance is drawn independently of the label and the background, so binning images by one nuisance is a
+randomised comparison. On the 12,000 ID-range images never trained on (train holdouts, `test_flip`, `test_neutral`),
+share of predictions that follow the shape, per quintile of the nuisance (tuned round, 5 seeds; noise floor about
+2-3 points):
+
+| | FedIG | V-REx |
+|---|---|---|
+| overall | 0.91 | 0.94 |
+| camera azimuth / elevation / distance, object position / rotation | spread <= 3 pts | spread <= 3.4 pts |
+| light azimuth | 0.90-0.92 | 0.90-0.96 |
+| background colour jitter (darker -> brighter) | 0.92 -> 0.88 | 0.97 -> 0.89 |
+| **light energy (2.5 -> 4.0, quintiles)** | **0.88, 0.96, 0.98, 0.93, 0.83** | **0.99, 0.99, 0.97, 0.92, 0.81** |
+| test_shift (side camera, dimmer, opposite light) | 0.55 (predicts "cube" 98%) | 0.58 (predicts "cube" 84%) |
+
+- Geometry (camera, object placement) does not matter within the training range; lighting does. Both methods' shape
+  decisions degrade by 15-19 points in the brightest fifth of scenes (FedIG also in the dimmest): the shape cue they
+  learned is shading, which strong light washes out.
+- Outside the training range (test_shift) both fall to chance on the shape and collapse to one class; FedAvg (0.59)
+  and FedSR (0.69) are no worse, because they lean on the background, whose correlation test_shift keeps (rho 0.9).
+- FedAvg / FedSR show smaller lighting effects (<= 10 points) only because they mostly decide by the background.

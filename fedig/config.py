@@ -11,7 +11,7 @@ MAX_DEFAULT_ROUNDS_PER_STEP = 32
 # DomainBed-style image-folder datasets (leave-one-domain-out, training-domain validation, one client per training
 # domain); each has a ``DomainBedSpec`` registered in ``fedig.data.DOMAINBED_SPECS``.
 DOMAINBED_DATASETS = ("pacs", "vlcs", "covid_cxr")
-TEST_ENV_DATASETS = ("irm_prob_colored_mnist", "synth01")  # val_source="test_env" (IRM / V-REx selection)
+TEST_ENV_DATASETS = ("irm_prob_colored_mnist", "synth01", "synth01_l")  # val_source="test_env" (IRM / V-REx selection)
 DOMAINBED_NUM_DOMAINS = {"pacs": 4, "vlcs": 4, "covid_cxr": 5}
 DEFAULT_TEST_DOMAIN = {
     "pacs": "cartoon",
@@ -35,6 +35,7 @@ def get_dataset_metadata(dataset: str) -> tuple[tuple[int, int, int], int]:
         "spawrious": ((224, 224, 3), 4),
         "blender_shapes": ((64, 64, 3), 2),
         "synth01": ((64, 64, 3), 2),
+        "synth01_l": ((64, 64, 3), 2),
     }.get(dataset, ((28, 28, 3), 2))
 
 
@@ -72,6 +73,7 @@ class ExperimentConfig:
         "spawrious",
         "blender_shapes",
         "synth01",
+        "synth01_l",
         "synthetic",
     ] = "irm_prob_colored_mnist"
     # Held-out domain, e.g. "cartoon" for PACS, "VOC2007" for VLCS, "covid_chestxray" for Covid-CXR, "2" for
@@ -186,7 +188,7 @@ class ExperimentConfig:
         if self.image_shape == (28, 28, 3) and default_shape != (28, 28, 3):
             self.image_shape = default_shape
         if self.num_clients is None:
-            defaults = {"fed_isic2019": 5, "camelyon17": 3, "civil_comments": 15}
+            defaults = {"fed_isic2019": 5, "camelyon17": 3, "civil_comments": 15, "synth01_l": 3}
             defaults.update({d: n - 1 for d, n in DOMAINBED_NUM_DOMAINS.items()})
             defaults["celeba"] = 4 if self.skew_mode == "groups" else 15
             defaults["spawrious"] = 2 if self.env_partition == "official" else 10
@@ -245,7 +247,7 @@ class ExperimentConfig:
                 if self.eval_batch_size == 256:
                     self.eval_batch_size = 128
         # synth01: the small CNN only ever learns the background (Blender shapes model zoo)
-        if self.dataset in (*DOMAINBED_DATASETS, "fed_isic2019", "synth01") and self.model == "simple_cnn":
+        if self.dataset in (*DOMAINBED_DATASETS, "fed_isic2019", "synth01", "synth01_l") and self.model == "simple_cnn":
             self.model = "resnet18"
         if self.dataset == "fed_isic2019":
             if self.test_domain is None:
