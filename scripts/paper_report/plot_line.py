@@ -1,8 +1,8 @@
 """Accuracy-on-the-line figures for the paper (step 3 of the paper report).
 
 Reads ``<out>/paper.duckdb`` (built by ``build.py``) and plots, per dataset / held-out domain, one point per run at its
-selected checkpoint, excluding degenerate models (class-balanced ID score below 1/K + margin, the ``degenerate`` flag of
-``line.sql``). Sweep trials and seed runs are drawn alike; Waterbirds and CivilComments use seed runs only
+selected checkpoint, excluding degenerate models (class-balanced ID score below 1/K + margin) and points at or below the
+dataset's ID cutoff (``dataset_info.id_min``; synth01 only), i.e. the ``excluded`` flag of ``line.sql``. Sweep trials and seed runs are drawn alike; Waterbirds and CivilComments use seed runs only
 (``SEED_ONLY``). Axes are probit-scaled; the black line is the least-squares fit
 in probit space over the plotted points of all methods.
 
@@ -23,7 +23,6 @@ import argparse
 import csv
 import pathlib
 
-import duckdb
 import matplotlib
 
 matplotlib.use("Agg")
@@ -40,7 +39,12 @@ COLOR = {"fedavg": "#7A7A7A", "fedig": "#D55E00", "fediir": "#0072B2", "fedsr": 
 MARKER = {"fedavg": "o", "fedig": "D", "fediir": "s", "fedsr": "^", "vrex": "v"}
 INK, MUTED = "#222222", "#8A8A8A"
 
-PANELS_MAIN = [("irm_prob_colored_mnist", "-"), ("civil_comments", "male_toxic"), ("waterbirds", "-")]
+PANELS_MAIN = [
+    ("irm_prob_colored_mnist", "-"),
+    ("synth01", "-"),
+    ("civil_comments", "male_toxic"),
+    ("waterbirds", "-"),
+]
 DOMAINS = {
     "pacs": ["art_painting", "cartoon", "photo", "sketch"],
     "vlcs": ["Caltech101", "LabelMe", "SUN09", "VOC2007"],
@@ -51,6 +55,7 @@ TITLE = {
     "waterbirds": "Waterbirds",
     "pacs": "PACS",
     "vlcs": "VLCS",
+    "synth01": "synth01",
 }
 DOMAIN_TITLE = {"art_painting": "Art", "cartoon": "Cartoon", "photo": "Photo", "sketch": "Sketch"}
 DOMAIN_TITLE |= {"male_toxic": "male toxic", "Caltech101": "Caltech101", "LabelMe": "LabelMe"}
@@ -70,7 +75,7 @@ SELECT dataset, domain, method, kind, run_id, seed, trial_number, "round",
        CASE WHEN dataset = 'waterbirds' THEN 'train' ELSE 'macro' END AS id_axis,
        CASE WHEN dataset = 'waterbirds' THEN 'wga' ELSE 'acc' END AS ood_metric
 FROM line_points
-WHERE is_selected AND NOT degenerate
+WHERE is_selected AND NOT excluded
   AND (kind = 'seed' OR dataset NOT IN ({seed_only}))
 """.format(seed_only=", ".join(f"'{d}'" for d in SEED_ONLY))
 
@@ -210,7 +215,7 @@ def labels(dataset: str) -> tuple[str, str]:
     """(y label, x label)."""
     if dataset == "waterbirds":
         return "Test worst-group acc. (%)", "Train-mix val. acc. (%)"
-    if dataset == "irm_prob_colored_mnist":
+    if dataset in ("irm_prob_colored_mnist", "synth01"):
         return "Test-env. acc. (%)", "Train-env. acc. (%)"
     if dataset == "civil_comments":
         return "Held-out group acc. (%)", "Train-group acc. (%)"
@@ -256,6 +261,8 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--out", type=pathlib.Path, default=pathlib.Path("results/paper"))
     args = p.parse_args()
+    import duckdb
+
     con = duckdb.connect(str(args.out / "paper.duckdb"), read_only=True)
     cur = con.execute(QUERY)
     cols = [c[0] for c in cur.description]
@@ -280,7 +287,7 @@ def main() -> None:
     for f in fits:
         ref = con.execute(
             "SELECT count(*), corr(y, x), regr_slope(y, x) FROM line_long WHERE dataset = ? AND domain = ? "
-            "AND unit = 'run' AND NOT degenerate AND id_axis = ? AND ood_metric = ? AND x IS NOT NULL "
+            "AND unit = 'run' AND NOT excluded AND id_axis = ? AND ood_metric = ? AND x IS NOT NULL "
             "AND y IS NOT NULL AND (kind = 'seed' OR NOT ?)",
             [
                 f["dataset"],

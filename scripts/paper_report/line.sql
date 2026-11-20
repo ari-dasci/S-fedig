@@ -2,12 +2,12 @@
 -- x = probit(ID accuracy), y = probit(OOD accuracy); fits are least squares in probit space.
 -- Variables (set by build.py): degenerate_margin.
 --
--- Caveat: except for CMNIST (test env is validation group 2, logged every evaluation), test is only evaluated when
+-- Caveat: except for CMNIST / synth01 (test env is validation group 2, logged every evaluation), test is only evaluated when
 -- validation improves or at the last round, so per-checkpoint points are a selection-biased subset of each run.
 
 -- id_bal: a class-balanced ID score used only to flag degenerate (near-constant) models. A constant predictor scores
 -- 1/K on it: balanced val accuracy for DomainBed, the per-group macro mean elsewhere (each group is single-class or
--- class-balanced in CMNIST / CivilComments / Waterbirds).
+-- class-balanced in CMNIST / synth01 / CivilComments / Waterbirds).
 CREATE OR REPLACE TABLE line_points AS
 SELECT
     p.*,
@@ -15,13 +15,18 @@ SELECT
     CASE WHEN p.dataset IN ('pacs', 'vlcs') THEN p.val_bal_acc ELSE p.id_macro END AS id_bal,
     (CASE WHEN p.dataset IN ('pacs', 'vlcs') THEN p.val_bal_acc ELSE p.id_macro END)
         < 1.0 / i.num_classes + getvariable('degenerate_margin') AS degenerate,
+    coalesce(p.id_macro <= i.id_min, false) AS below_id_min,
+    -- left out of the fits: degenerate, or below the dataset's ID cutoff (dataset_info.id_min)
+    (CASE WHEN p.dataset IN ('pacs', 'vlcs') THEN p.val_bal_acc ELSE p.id_macro END)
+        < 1.0 / i.num_classes + getvariable('degenerate_margin')
+        OR coalesce(p.id_macro <= i.id_min, false) AS excluded,
     probit(p.id_macro) AS x_macro,
     probit(p.id_train) AS x_train,
     probit(p.id_pooled) AS x_pooled,
     probit(p.ood_acc) AS y_acc,
     probit(p.ood_wga) AS y_wga,
-    -- the checkpoint the run reports: last evaluation for CMNIST seeds (round fixed by the sweep), best val otherwise
-    CASE WHEN p.kind = 'seed' AND p.dataset = 'irm_prob_colored_mnist' THEN p.is_last ELSE p.is_best END AS is_selected
+    -- the checkpoint the run reports: last evaluation for test_env seeds (CMNIST, synth01) (round fixed by the sweep), best val otherwise
+    CASE WHEN p.kind = 'seed' AND i.test_env THEN p.is_last ELSE p.is_best END AS is_selected
 FROM eval_points p
 JOIN dataset_info i USING (dataset)
 WHERE p.ood_acc IS NOT NULL OR p.ood_wga IS NOT NULL;
@@ -35,7 +40,8 @@ SELECT
     max(id_macro) AS max_id_macro,
     arg_max(train_loss, eval_idx) AS final_train_loss,
     bool_and(degenerate) AS always_degenerate,
-    bool_or(is_selected AND degenerate) AS selected_degenerate
+    bool_or(is_selected AND degenerate) AS selected_degenerate,
+    bool_or(is_selected AND below_id_min) AS selected_below_id_min
 FROM line_points
 GROUP BY ALL;
 
@@ -60,7 +66,7 @@ CREATE OR REPLACE TABLE line_fits AS
 WITH base AS (
     SELECT *, 'all' AS subset FROM line_long
     UNION ALL
-    SELECT *, 'non_degenerate' AS subset FROM line_long WHERE NOT degenerate
+    SELECT *, 'filtered' AS subset FROM line_long WHERE NOT excluded
 ),
 sets AS (
     SELECT *, 'all' AS methods FROM base
@@ -83,7 +89,7 @@ HAVING count(*) >= 3
 ORDER BY ord, domain, ood_metric, id_axis, unit, subset, methods;
 
 -- Effective robustness: residual (probit) of each method's seed runs at their selected checkpoint against the line
--- fitted on all non-degenerate checkpoints of the *other* methods (seeds + sweep trials).
+-- fitted on all non-excluded checkpoints (not degenerate, above id_min) of the *other* methods (seeds + sweep trials).
 CREATE OR REPLACE TABLE line_residuals AS
 WITH methods AS (SELECT DISTINCT dataset, domain, method FROM line_points),
 lmo AS (
@@ -91,7 +97,7 @@ lmo AS (
            regr_slope(l.y, l.x) AS slope, regr_intercept(l.y, l.x) AS intercept, count(*) AS n_fit
     FROM methods m
     JOIN line_long l ON l.dataset = m.dataset AND l.domain = m.domain AND l.method <> m.method
-    WHERE l.unit = 'checkpoint' AND NOT l.degenerate AND l.x IS NOT NULL AND l.y IS NOT NULL
+    WHERE l.unit = 'checkpoint' AND NOT l.excluded AND l.x IS NOT NULL AND l.y IS NOT NULL
     GROUP BY ALL
 )
 SELECT

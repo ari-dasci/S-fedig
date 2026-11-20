@@ -29,6 +29,10 @@ Usage::
     uv run python scripts/synth02.py pack
     uv run python scripts/synth02.py run --seeds 0,1,2,3,4                       # server
     uv run --with pandas --with matplotlib python scripts/synth02.py analyze
+
+    # round chosen on disjoint selection seeds (condition c) instead of the single-seed sweep's tie-break
+    uv run python scripts/synth02.py run --conditions c --seeds 100,101,102 --out results/synth02_select   # server
+    uv run --with pandas --with matplotlib python scripts/synth02.py analyze --select-dir results/synth02_select
 """
 
 from __future__ import annotations
@@ -207,6 +211,40 @@ def analyze_run(m: np.ndarray, d: dict, p: dict, holdouts: list[np.ndarray]) -> 
     return out
 
 
+def select_rounds(select_dir: str, d: dict, pool: np.ndarray) -> dict[str, int]:
+    """Round per method from disjoint selection seeds on condition c: argmax over evaluated rounds of the seed-mean
+    val_wga = min(client-0 holdout, client-1 holdout, test_flip_both) accuracy, the sweep's criterion (ties -> earliest
+    round). Replaces the single-seed sweep's tie-break between near-equal rounds."""
+    from fedig.data.blender_shapes import synth02_partition
+
+    _, va = synth02_partition(d["y"][pool], d["s"][pool], d["c"][pool], "c")
+    groups = [pool[v] for v in va] + [
+        np.flatnonzero(d["env"] == [str(e) for e in d["env_names"]].index("test_flip_both"))
+    ]
+    n_data = len(d["y"])
+    curves: dict[str, list[np.ndarray]] = {}
+    steps_of: dict[str, np.ndarray] = {}
+    for f in sorted(Path(select_dir, "c").glob("*_seed*.npz")):
+        method, _ = f.stem.rsplit("_seed", 1)
+        with np.load(f) as z:
+            steps, margins = z["steps"], z["margins"][:, :n_data]
+        if method in steps_of and not np.array_equal(steps_of[method], steps):
+            raise ValueError(f"{f}: evaluation rounds differ from the other selection seeds")
+        steps_of[method] = steps
+        accs = [np.mean((margins[:, g] > 0) == (d["y"][g] == 1), axis=1) for g in groups]
+        curves.setdefault(method, []).append(np.min(accs, axis=0))
+    if not curves:
+        sys.exit(f"no selection runs in {select_dir}/c/")
+    chosen = {}
+    print(f"Round selection on {select_dir}/c (seed-mean val_wga):")
+    for method, cs in sorted(curves.items()):
+        mean = np.mean(cs, axis=0)
+        k = int(np.argmax(mean))
+        chosen[method] = int(steps_of[method][k])
+        print(f"  {method:7s} round {chosen[method]:4d}  val_wga {mean[k]:.4f}  ({len(cs)} seeds)")
+    return chosen
+
+
 def analyze(args: argparse.Namespace) -> None:
     import matplotlib
 
@@ -225,6 +263,7 @@ def analyze(args: argparse.Namespace) -> None:
     with np.load(args.probe) as z:
         p = {k: z[k] for k in ("shape", "s", "c", "pair")}
 
+    chosen = select_rounds(args.select_dir, d, pool) if args.select_dir else {}
     records = []
     for cond in CONDITIONS:
         _, va = synth02_partition(d["y"][pool], d["s"][pool], d["c"][pool], cond)
@@ -233,6 +272,7 @@ def analyze(args: argparse.Namespace) -> None:
             method, seed = f.stem.rsplit("_seed", 1)
             with np.load(f) as z:
                 steps, margins, tuned = z["steps"], z["margins"], int(z["tuned_round"])
+            tuned = chosen.get(method, tuned)
             for step, m in zip(steps, margins, strict=True):
                 rec = {"condition": cond, "method": method, "seed": int(seed), "round": int(step)}
                 records.append({**rec, "tuned": int(step) == tuned, **analyze_run(m, d, p, holdouts)})
@@ -255,6 +295,10 @@ def analyze(args: argparse.Namespace) -> None:
         print(table.round(3))
         print("\nstd over seeds:")
         print(t.std().round(3))
+        last = df[(df.method == "fedavg") & (df["round"] == df["round"].max())]
+        if len(last):
+            print(f"\nFedAvg at round {int(last['round'].iloc[0])} (converged pooled-ERM control; theory_erm above):")
+            print(last.groupby("condition")[cols].mean().round(3))
 
     methods = [m for m in ("fedavg", "fedig", "vrex", "fediir", "fedsr") if m in set(df.method)]
     colours = {"fedavg": "#777", "fedig": "#d55e00", "vrex": "#e69f00", "fediir": "#0072b2", "fedsr": "#009e73"}
@@ -289,6 +333,8 @@ def analyze(args: argparse.Namespace) -> None:
         )
         ax.set_title(titles[key], fontsize=9)
         ax.grid(alpha=0.3, axis="y")
+        if key.endswith("_rel"):  # FedSR outliers (|ratio| > 10) would hide the others
+            ax.set_ylim(-0.5, 3)
     axs[0, 0].legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(os.path.join(args.out, "synth02_flips.png"), dpi=130)
@@ -305,6 +351,13 @@ def main() -> None:
         q.add_argument("--data-dir", default="data/synth02")
         if name == "pack":
             q.add_argument("--raw-dir", default="data/synth02_probe_raw")
+        if name == "analyze":
+            q.add_argument(
+                "--select-dir",
+                default=None,
+                help="selection runs (<dir>/c/<method>_seed*.npz, disjoint seeds): pick each method's round there "
+                "instead of the sweep's tuned round",
+            )
         if name == "run":
             q.add_argument("--config-file", default=BEST, help="tuned on condition c, reused for every condition")
             q.add_argument("--conditions", default=",".join(CONDITIONS))

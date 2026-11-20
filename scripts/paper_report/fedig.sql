@@ -19,9 +19,9 @@ WITH s AS (
         TRY_CAST(r.hp_mu AS DOUBLE) AS mu,
         TRY_CAST(r.hp_beta AS DOUBLE) AS beta,
         coalesce(TRY_CAST(r.hp_penalty_anneal_rounds AS INTEGER), 0) AS anneal_rounds,
-        -- the checkpoint the run reports: last round for CMNIST (round fixed by the sweep), best validation otherwise
+        -- the checkpoint the run reports: last round for test_env datasets, CMNIST / synth01 (round fixed by the sweep), best validation otherwise
         CASE
-            WHEN r.dataset = 'irm_prob_colored_mnist' THEN TRY_CAST(r.hp_rounds AS INTEGER)
+            WHEN i.test_env THEN TRY_CAST(r.hp_rounds AS INTEGER)
             ELSE CAST(r.best_round AS INTEGER)
         END AS selected_round
     FROM seed_runs r

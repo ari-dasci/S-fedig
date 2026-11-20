@@ -1,7 +1,7 @@
 -- Paper report, step 2b: headline accuracy tables (seed runs only). Accuracies in percent.
 
 -- One row per seed run with the dataset's headline metric:
---   CMNIST final_test_acc (IRM / V-REx protocol: round chosen once in the sweep, last evaluation reported),
+--   CMNIST / synth01 final_test_acc (IRM / V-REx protocol: round chosen once in the sweep, last evaluation reported),
 --   CivilComments test acc at best val WGA (test = toxic recall on male_toxic),
 --   Waterbirds test WGA at best val, VLCS / PACS test acc at best val.
 CREATE OR REPLACE TABLE per_seed AS

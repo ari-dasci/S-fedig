@@ -40,6 +40,7 @@ DATASETS = {
     "waterbirds": "2026-10-01",
     "vlcs": "2026-10-15",
     "pacs": "2026-10-15",
+    "synth01": "2026-11-18",
 }
 SCALAR_KEYS = {
     "round": "round",

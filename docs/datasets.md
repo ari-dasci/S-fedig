@@ -199,6 +199,26 @@ differs between clients. One rendered image pool, four client splits; nothing el
   (logit units): shape 2.77, a kept spurious latent 3.47 (ratio 1.25), a dropped one 0. In `synth02_a` the
   invariant predictor lets the object colour outvote the shape (0.85 > 0.80), so its shape flip rate is 0; the
   effect ratios are the main readout.
+- *Results (20 Nov)*. Tuned on `synth02_c` (FedIG lr 7.8e-4, mu 1.4e-3, round 450; V-REx lr 3.1e-4, w 96, round
+  350). Seeds on `synth02_c` (10 seeds; the "Test Acc" of `run_best_configs` pools all four test envs): V-REx
+  0.796 +- 0.003 (shape-only ceiling 0.80), FedIG 0.676 +- 0.069, FedIIR 0.494, FedSR 0.425, FedAvg 0.422.
+  Mechanism (`scripts/synth02.py`, 5 seeds per condition, same config everywhere; effect ratio = latent effect /
+  shape effect, theory 1.25 kept, 0 dropped; `results/synth02/synth02_flips.png`):
+
+  | condition (theory drops) | V-REx bg / col ratio | FedIG bg / col ratio | V-REx flips shape / bg / col |
+  |---|---|---|---|
+  | a (bg) | **0.14** / 1.22 | **0.34** / 1.19 | 0.25 / 0.18 / 0.75 (theory 0 / 0 / 1) |
+  | b (col) | 1.29 / **0.30** | 1.03 / **0.17** | 0.38 / 0.62 / 0.16 (theory 0 / 1 / 0) |
+  | c (both) | **-0.02** / **0.18** | **0.44** / **0.36** | 0.99 / 0.01 / 0.01 (theory 1 / 0 / 0) |
+  | d (none) | 1.01 / 1.29 | 1.55 / 1.35 | 0.50 / 0.50 / 0.50 (theory = ERM 0.5 / 0.5 / 0.5) |
+
+  On identical training images, both methods drop exactly the latent whose reliability differs between clients and
+  keep the other at about the ERM strength. In d they equal the ERM Bayes predictor (test accuracies 0.161 / 0.457 /
+  0.446 / 0.651 vs theory 0.154 / 0.45 / 0.45 / 0.65). V-REx in c is the invariant predictor (0.79-0.81 on every test
+  env, theory 0.80). FedIG is the same in direction but weaker (bg ratio 0.34-0.44 where theory says 0).
+  FedAvg is the control: at round 1000 it is the ERM Bayes predictor in all four conditions (flips 0.5 / 0.5 / 0.5,
+  ratios 1.25-1.41, identical test accuracies); at its tuned round 450 it is mid-training and noisy (ratios 1-4).
+  FedIIR stays near a constant predictor (ID 0.57-0.71) except in d; FedSR is erratic (ratios up to 27).
 
 ## IRM Probabilistic Colored MNIST
 

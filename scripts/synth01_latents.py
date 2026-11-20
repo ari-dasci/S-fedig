@@ -12,7 +12,8 @@ decision can be attributed to them directly:
   ``<out>/<method>_seed<s>.npz``. W&B off; rerunning skips finished runs.
 * ``analyze`` (local): counterfactual effects of shape and background, conflict decisions, regression of the margin
   on every latent, risks per environment and label memorisation, against the invariant (shape-only) and ERM (Bayes,
-  shape + background) predictors. Writes ``<out>/latents_summary.csv``, ``latents_trajectory.png`` and prints a table.
+  shape + background) predictors. Writes ``<out>/latents_summary.csv``, ``latents_trajectory.png``,
+  ``latents_flip_plane.{pdf,png}`` (paper style) and prints a table.
 
 Usage::
 
@@ -360,28 +361,76 @@ def analyze(args: argparse.Namespace) -> None:
     fig.tight_layout()
     fig.savefig(os.path.join(args.out, "latents_trajectory.png"), dpi=130)
 
-    # decision plane: shape flip rate vs background flip rate, one trajectory per method (mean over seeds)
-    fig, ax = plt.subplots(figsize=(5.2, 5))
-    for method, g in df.groupby("method"):
-        mean = g.groupby("round").mean(numeric_only=True)
-        c = colours.get(method, "k")
-        ax.plot(mean["bg_flip_id"], mean["shape_flip_id"], "-", color=c, lw=1, alpha=0.6)
-        t = g[g.tuned]
+    flip_plane(df, os.path.join(args.out, "latents_flip_plane"))
+    print(f"\n-> {args.out}/latents_summary.csv, latents_trajectory.png, latents_flip_plane.{{pdf,png}}")
+
+
+def flip_plane(df, path: str) -> None:
+    """Decision plane (paper figure): shape flip rate vs background flip rate on the ID probe.
+
+    One marker per run at its tuned (selected) round, as in the accuracy-on-the-line figures, and the
+    invariant / ERM (Bayes) / constant predictors as references. Text is a step larger than ``style()``. Styled like the accuracy-on-the-line figures
+    (``scripts/paper_report/plot_line.py``); writes ``<path>.pdf`` and ``<path>.png``.
+    """
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "paper_report"))
+    from plot_line import COLOR, INK, LABEL, LEGEND_ORDER, MARKER, METHODS, style
+
+    style()
+    plt.rcParams.update(
+        {"font.size": 9.5, "axes.labelsize": 9.5, "xtick.labelsize": 8.5, "ytick.labelsize": 8.5, "legend.fontsize": 9}
+    )
+    fig, ax = plt.subplots(figsize=(3.25, 3.35), layout="constrained")
+    methods = [m for m in METHODS if m in set(df.method)]
+    for m in methods:
+        t = df[(df.method == m) & df.tuned]
         ax.scatter(
-            t["bg_flip_id"], t["shape_flip_id"], color=c, s=25, edgecolor="k", lw=0.4, label=f"{method} (tuned round)"
+            t["bg_flip_id"],
+            t["shape_flip_id"],
+            s=30,
+            marker=MARKER[m],
+            color=COLOR[m],
+            alpha=0.9,
+            edgecolor="white",
+            lw=0.4,
+            zorder=3,
         )
-    for (x, y), name in (((0, 1), "invariant"), ((1, 0), "ERM (Bayes)"), ((0, 0), "constant")):
-        ax.scatter([x], [y], marker="*", s=200, color="k", zorder=5)
-        ax.annotate(name, (x, y), textcoords="offset points", xytext=(6, -12), fontsize=8)
-    ax.set_xlabel("background flip rate\n(prediction changes when only the background changes)", fontsize=8)
-    ax.set_ylabel("shape flip rate\n(prediction changes when only the shape changes)", fontsize=8)
-    ax.set_xlim(-0.05, 1.05)
-    ax.set_ylim(-0.05, 1.05)
-    ax.grid(alpha=0.3)
-    ax.legend(fontsize=7, loc="center right")
-    fig.tight_layout()
-    fig.savefig(os.path.join(args.out, "latents_flip_plane.png"), dpi=130)
-    print(f"\n-> {args.out}/latents_summary.csv, latents_trajectory.png")
+    refs = (((0, 1), "invariant", (6, 0), "left", "center"), ((1, 0), "ERM (Bayes)", (0, -6), "right", "top"))
+    refs += (((0, 0), "constant", (0, -6), "left", "top"),)
+    for (x, y), name, off, ha, va in refs:
+        ax.scatter([x], [y], marker="*", s=90, color=INK, edgecolor="white", lw=0.4, zorder=2, clip_on=False)
+        ax.annotate(
+            name,
+            (x, y),
+            textcoords="offset points",
+            xytext=off,
+            ha=ha,
+            va=va,
+            fontsize=8.5,
+            color=INK,
+            zorder=5,
+            bbox=dict(boxstyle="square,pad=0.1", fc="white", ec="none", alpha=0.85),
+        )
+    ticks = [0, 0.25, 0.5, 0.75, 1]
+    ax.set_xticks(ticks, [f"{100 * v:g}" for v in ticks])
+    ax.set_yticks(ticks, [f"{100 * v:g}" for v in ticks])
+    ax.set_xlim(-0.04, 1.04)
+    ax.set_ylim(-0.14, 1.04)  # room for the reference labels under the bottom stars
+    ax.grid(True, lw=0.4, color="#E4E4E4", zorder=0)
+    ax.set_axisbelow(True)
+    ax.set_xlabel("Background flip rate (%)")
+    ax.set_ylabel("Shape flip rate (%)")
+    handles = [
+        Line2D([], [], ls="", marker=MARKER[m], color=COLOR[m], markeredgecolor="white", markersize=6.5, label=LABEL[m])
+        for m in LEGEND_ORDER
+        if m in methods
+    ]
+    fig.legend(handles=handles, loc="outside lower center", ncol=3, frameon=False, handletextpad=0.3, columnspacing=1.0)
+    for ext in ("pdf", "png"):
+        fig.savefig(f"{path}.{ext}", bbox_inches="tight", pad_inches=0.02)
+    plt.close(fig)
 
 
 def main() -> None:

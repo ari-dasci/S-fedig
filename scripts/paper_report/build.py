@@ -41,7 +41,14 @@ EXPORT = (
 METHODS = ("fedavg", "fedig", "fediir", "fedsr", "vrex")
 METHOD_LABEL = {"fedavg": "FedAvg", "fedig": "FedIG", "fediir": "FedIIR", "fedsr": "FedSR", "vrex": "V-REx"}
 # Seed runs expected per (dataset, domain, method) after deduplication.
-EXPECTED_SEEDS = {"irm_prob_colored_mnist": 10, "civil_comments": 10, "waterbirds": 5, "vlcs": 10, "pacs": 10}
+EXPECTED_SEEDS = {
+    "irm_prob_colored_mnist": 10,
+    "civil_comments": 10,
+    "waterbirds": 5,
+    "vlcs": 10,
+    "pacs": 10,
+    "synth01": 10,
+}
 PROBIT_EPS = 1e-4
 
 
@@ -141,6 +148,7 @@ def report(con: duckdb.DuckDBPyConnection, out: pathlib.Path, margin: float, war
         "waterbirds": "Waterbirds WGA",
         "vlcs": "VLCS avg",
         "pacs": "PACS avg",
+        "synth01": "synth01 acc",
     }
     per_col = {}
     for d, _, _ in ds:
@@ -195,12 +203,14 @@ def report(con: duckdb.DuckDBPyConnection, out: pathlib.Path, margin: float, war
         "",
         "Points: every evaluation with an OOD value, from the seed runs and the sweep trials (`line_points`). "
         "x = probit(ID acc), y = probit(OOD acc). ID axis `macro` = unweighted mean of the training-domain validation "
-        "groups (Salaudeen et al.; CMNIST env 0/1 holdouts, CivilComments the 15 training groups, Waterbirds the 4 "
+        "groups (Salaudeen et al.; CMNIST / synth01 env 0/1 holdouts, CivilComments the 15 training groups, Waterbirds the 4 "
         "groups; DomainBed has no validation groups, so it is pooled val acc). `train` reweights Waterbirds validation to "
         "the training group mix. A point is degenerate when its class-balanced ID score is below "
-        f"1/K + {margin:g} (near-constant predictor).",
+        f"1/K + {margin:g} (near-constant predictor). *Filtered* fits drop degenerate points and points at or below "
+        "the dataset's ID cutoff (`dataset_info.id_min`; synth01 0.78: undertrained checkpoints below the shape-only "
+        "ID accuracy 0.80, minus 2 holdout standard errors).",
         "",
-        "Except for CMNIST (test env logged every evaluation), test is only evaluated when validation improves or at "
+        "Except for CMNIST / synth01 (test env logged every evaluation), test is only evaluated when validation improves or at "
         "the last round, so checkpoint points are a selection-biased subset of each run.",
         "",
     ]
@@ -208,8 +218,8 @@ def report(con: duckdb.DuckDBPyConnection, out: pathlib.Path, margin: float, war
         """
         SELECT label || CASE WHEN domain = '-' THEN '' ELSE ' ' || domain END, ood_metric, id_axis, unit,
                max(CASE WHEN subset = 'all' THEN n END), max(CASE WHEN subset = 'all' THEN r END),
-               max(CASE WHEN subset = 'non_degenerate' THEN n END), max(CASE WHEN subset = 'non_degenerate' THEN r END),
-               max(CASE WHEN subset = 'non_degenerate' THEN slope END)
+               max(CASE WHEN subset = 'filtered' THEN n END), max(CASE WHEN subset = 'filtered' THEN r END),
+               max(CASE WHEN subset = 'filtered' THEN slope END)
         FROM line_fits
         WHERE methods = 'all'
           AND (id_axis = 'macro' OR (dataset = 'waterbirds' AND id_axis = 'train'))
@@ -221,9 +231,7 @@ def report(con: duckdb.DuckDBPyConnection, out: pathlib.Path, margin: float, war
     parts += [
         "### Fits (all methods)",
         "",
-        md_table(
-            ["Dataset", "OOD", "ID axis", "Unit", "n", "R", "n (non-degenerate)", "R", "Slope"], rows, "lllrrrrrr"
-        ),
+        md_table(["Dataset", "OOD", "ID axis", "Unit", "n", "R", "n (filtered)", "R", "Slope"], rows, "lllrrrrrr"),
         "",
     ]
     rows = q(
@@ -238,7 +246,7 @@ def report(con: duckdb.DuckDBPyConnection, out: pathlib.Path, margin: float, war
     parts += [
         "### Effective robustness (probit residual)",
         "",
-        "Seed runs at their selected checkpoint against the line fitted on the other methods' non-degenerate "
+        "Seed runs at their selected checkpoint against the line fitted on the other methods' filtered "
         "checkpoints (seeds + sweeps), macro ID axis, OOD accuracy. Positive = above the line.",
         "",
         md_table(["Dataset", "Method", "Mean residual", "SD", "n"], rows, "llrrr"),
@@ -344,6 +352,9 @@ def report(con: duckdb.DuckDBPyConnection, out: pathlib.Path, margin: float, war
         "points on its line. Metric: test WGA at the best validation WGA checkpoint.",
         "- **PACS / VLCS**: leave one domain out, 20% train-domain holdouts pooled for validation; the average is over "
         "domains within each seed.",
+        "- **synth01**: rendered cube / sphere vs background colour, 20% label noise, 2 clients (rho 0.9 / 0.8), test "
+        "`test_flip` (rho 0.1); ResNet-18 from scratch, 1000 rounds, penalty anneal 250. Same test-env selection as "
+        "CMNIST (disclosed oracle); with ID-only selection every method sits at the background end (docs/synth01.md).",
         "",
     ]
     return "\n".join(parts)
