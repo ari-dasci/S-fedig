@@ -153,6 +153,52 @@ fell to chance under test_shift's light; see [synth01.md](synth01.md)).
   clients, test = `test_flip`, same protocol and search spaces as synth01 (`--val-source test_env`).
 - *Probes*: `data/synth01_probe/probe.npz` now has four probe envs (`probe_id`, `probe_shift`, `probe_light` = back
   light, `probe_side` = train_c's light), 16k images; the first 8k are the original probes.
+- *Results (19 Nov, 10 seeds, test_flip at the sweep-chosen round)*: FedIG 0.670 +- 0.103 (median 0.70), V-REx
+  0.639 +- 0.111 (median 0.69), FedIIR 0.404 +- 0.138 (near-constant, ID 0.59), FedAvg 0.335 +- 0.162, FedSR
+  0.155 +- 0.070 (background only). Slightly lower and much noisier than synth01 (0.70 +- 0.02): one FedIG seed
+  (0.42) and two V-REx seeds (0.48, 0.41) stay on the background. Tuned FedIG lr 4.8e-3 (no longer at the range
+  edge), mu 3.6e-4; V-REx w 327. `run_best_configs` prints only val groups 0 / 1 as "Env Accs" (train_c not shown).
+- *Latent attribution (5 seeds, `scripts/synth01_latents.py --dataset synth01_l`, tuned round)*: the lighting client
+  moves FedIG / V-REx off the shading cue. Shape flip rate under test_shift's camera and light rises from 0.03 / 0.02
+  (synth01) to 0.44 / 0.29, and test_shift accuracy from 0.54 / 0.62 to 0.80 / 0.86. On test_light (background
+  uninformative, so shape only) FedIG 0.648 +- 0.030 > V-REx 0.601 +- 0.019 > FedAvg 0.571; shape flip rate on the
+  back-light probe FedIG 0.49, V-REx 0.35, FedAvg 0.24. Background removal in the training view is a bit weaker
+  than on synth01 (bg flip 0.20 vs 0.15 / 0.11). FedAvg also gains on test_shift (0.61 -> 0.80) but through the
+  aligned background (bg flip 0.58 there), so the lighting robustness of the shape feature is specific to the
+  invariance methods. Per-round: both peak at round 400 (test_flip 0.72, test_light 0.71 / 0.65) and drift slightly.
+
+## synth02 (`synth02_a` ... `synth02_d`, client-split experiment)
+
+A controlled test of the mechanism: an invariance method should drop exactly the latents whose relation to the label
+differs between clients. One rendered image pool, four client splits; nothing else changes.
+- *Latents*: shape (causal, 20% label noise, shape-only ceiling 0.80), background colour `s` (warm / cool) and object
+  colour `c` (green / magenta, `OBJ` in the renderer), each agreeing with the label 85% of the time and independent
+  given it. Camera, light and position as synth01's training range.
+- *Pool*: `pool`, 40k images with exact counts per (label, s == y, c == y) cell. `fedig.data.blender_shapes.synth02_partition`
+  splits it into two clients of 20k: client 0 gets `SYNTH02_CONDITIONS[cond]` = (P(s = y), P(c = y)) with the latents
+  independent given the label, client 1 the rest (0.95 -> 0.75). The 20% holdout is drawn per cell before the split, so
+  the pooled training images are identical in every condition and pooled ERM has the same target.
+
+  | dataset | P(s = y) clients 0 / 1 | P(c = y) clients 0 / 1 | invariant predictor uses |
+  |---|---|---|---|
+  | `synth02_a` | 0.95 / 0.75 | 0.85 / 0.85 | shape + object colour |
+  | `synth02_b` | 0.85 / 0.85 | 0.95 / 0.75 | shape + background |
+  | `synth02_c` | 0.95 / 0.75 | 0.95 / 0.75 | shape only |
+  | `synth02_d` | 0.85 / 0.85 | 0.85 / 0.85 | shape + both (= pooled ERM) |
+
+  Disclose: in `synth02_c`, client 1 is the pool minus client 0, so its two agreements are slightly negatively
+  correlated (-0.11); every other client has independent latents given the label.
+- *Test envs* (5k each, `SYNTH02_TEST_ENVS`, test groups in this order): `test_flip_both` (P(s = y) = P(c = y) = 0.1,
+  the reported / selection env), `test_flip_bg` (0.1 / 0.5), `test_flip_col` (0.5 / 0.1), `test_neutral` (0.5 / 0.5).
+- *Probes*: `data/synth02_probe/probe.npz`, 1000 training-range scenes each rendered 8 times (shape x s x c, all else
+  fixed) -> per-latent counterfactual effects and decision flip rates.
+- *Protocol*: hyperparameters tuned once, on `synth02_c` with the synth01 / CMNIST test-env protocol (selection on
+  `test_flip_both`), and reused unchanged in every condition (`scripts/synth02.py run`), so the client split is the
+  only thing that differs. `scripts/synth02.py analyze` compares per-latent effects (relative to the shape's, which
+  is scale-free) and flip rates with the Bayes predictor of the invariant representation and of pooled ERM. Theory
+  (logit units): shape 2.77, a kept spurious latent 3.47 (ratio 1.25), a dropped one 0. In `synth02_a` the
+  invariant predictor lets the object colour outvote the shape (0.85 > 0.80), so its shape flip rate is 0; the
+  effect ratios are the main readout.
 
 ## IRM Probabilistic Colored MNIST
 

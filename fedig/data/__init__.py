@@ -27,6 +27,7 @@ from fedig.data.base import (
 from fedig.data.blender_shapes import (
     SYNTH01_TEST_ENVS,
     create_blender_shapes_federated,
+    create_synth02_federated,
     resolve_blender_shapes_dir,
 )
 from fedig.data.camelyon17 import (
@@ -107,6 +108,18 @@ def get_federated_data(
             val_source=config.val_source,
             test_envs=SYNTH01_TEST_ENVS,
             subdir=dataset,
+            worker_count=worker_count,
+            num_threads=num_threads,
+            prefetch_buffer_size=prefetch_buffer_size,
+        )
+    elif dataset.startswith("synth02_"):
+        return create_synth02_federated(
+            condition=dataset.removeprefix("synth02_"),
+            batch_size=batch_size,
+            data_dir=config.data_dir,
+            seed=seed,
+            val_fraction=config.val_fraction,
+            val_source=config.val_source,
             worker_count=worker_count,
             num_threads=num_threads,
             prefetch_buffer_size=prefetch_buffer_size,

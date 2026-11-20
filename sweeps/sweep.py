@@ -15,7 +15,7 @@ import numpy as np
 import optuna
 
 from fedig.cli import add_benchmark_args, benchmark_kwargs
-from fedig.config import DOMAINBED_DATASETS, ExperimentConfig
+from fedig.config import DOMAINBED_DATASETS, SYNTH_DATASETS, ExperimentConfig
 from fedig.logging import WandbLogger
 from fedig.training.runner import run_training
 from sweeps.common import (
@@ -35,7 +35,7 @@ from sweeps.common import (
 )
 
 TWO_STAGE_DATASETS = ("camelyon17", "fed_isic2019")
-TPE_DATASETS = ("fed_isic2019", "civil_comments", "irm_prob_colored_mnist", "synth01", "synth01_l", *DOMAINBED_DATASETS)
+TPE_DATASETS = ("fed_isic2019", "civil_comments", "irm_prob_colored_mnist", *SYNTH_DATASETS, *DOMAINBED_DATASETS)
 
 
 @dataclass(frozen=True)
@@ -107,7 +107,7 @@ DATASET_SEARCH_SPACES: dict[tuple[str, str], SearchSpace] = {
 DATASET_SEARCH_SPACES.update(
     {
         (d, m): DATASET_SEARCH_SPACES[("irm_prob_colored_mnist", m)]
-        for d in ("synth01", "synth01_l")
+        for d in SYNTH_DATASETS
         for m in ("fedig", "fediir", "vrex")
     }
 )

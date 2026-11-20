@@ -124,3 +124,31 @@ def test_render_variants(variant):
         assert not fracs.any()
     scales = np.array([z["scale"] for z in rows])
     assert (scales.min() < 0.3 and scales.max() > 0.95) if v["scale"] else (scales == 1).all()
+
+
+def test_synth02_sampling_has_exact_pool_cells():
+    rows = _render_module().sample_rows(50, 0, "synth02")
+    pool = [z for z in rows if z["env"] == "pool"]
+    assert len(pool) == 400 and len(rows) == 400 + 4 * 50
+    y = np.array([z["y"] for z in pool])
+    agree_bg = np.array([z["s"] == z["y"] for z in pool])
+    agree_col = np.array([z["c"] == z["y"] for z in pool])
+    assert y.mean() == 0.5
+    assert np.sum(agree_bg & agree_col & (y == 1)) == round(0.85 * 0.85 * 200)
+
+
+def test_synth02_partition_keeps_the_pool_and_sets_client_rhos():
+    from fedig.data.blender_shapes import SYNTH02_CONDITIONS, synth02_partition
+
+    rows = [z for z in _render_module().sample_rows(5000, 0, "synth02") if z["env"] == "pool"]
+    y, s, c = (np.array([z[k] for z in rows]) for k in ("y", "s", "c"))
+    holdouts = []
+    for cond, (rho_bg, rho_col) in SYNTH02_CONDITIONS.items():
+        train, val = synth02_partition(y, s, c, cond)
+        holdouts.append(np.sort(np.concatenate(val)))
+        assert sorted(np.concatenate(train + val).tolist()) == list(range(len(y)))
+        t0, t1 = train
+        assert abs(np.mean(s[t0] == y[t0]) - rho_bg) < 0.01 and abs(np.mean(c[t0] == y[t0]) - rho_col) < 0.01
+        assert abs(np.mean(s[t1] == y[t1]) - (1.7 - rho_bg)) < 0.01
+        assert len(t0) == len(t1) and y[t0].mean() == 0.5
+    assert all(np.array_equal(h, holdouts[0]) for h in holdouts)  # same pooled training images in every condition

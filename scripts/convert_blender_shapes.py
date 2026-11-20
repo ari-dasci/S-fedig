@@ -4,7 +4,7 @@ Usage::
 
     uv run python scripts/convert_blender_shapes.py [--variant occ_partial]
 
-reads ``data/blender_shapes_raw`` (base), ``data/synth01_raw`` or ``data/blender_shapes_<variant>_raw`` and writes
+reads ``data/blender_shapes_raw`` (base), ``data/synth01[_l]_raw``, ``data/synth02_raw`` or ``data/blender_shapes_<variant>_raw`` and writes
 ``blender_shapes.npz`` next to it (without ``_raw``); ``y`` is the observed (possibly noisy) label, ``shape`` the
 rendered one.
 """
@@ -36,7 +36,7 @@ def main() -> None:
     p.add_argument("--raw-dir", default=None, help="render output (latents.csv, images/)")
     p.add_argument("--out", default=None, help="directory for blender_shapes.npz")
     args = p.parse_args()
-    name = {"base": "blender_shapes", "synth01": "synth01", "synth01_l": "synth01_l"}.get(
+    name = {"base": "blender_shapes", "synth01": "synth01", "synth01_l": "synth01_l", "synth02": "synth02"}.get(
         args.variant, f"blender_shapes_{args.variant}"
     )
     args.raw_dir = args.raw_dir or f"data/{name}_raw"
@@ -72,6 +72,9 @@ def main() -> None:
         occ_frac=np.asarray([float(r.get("occ_frac", r["occluded"])) for r in rows], dtype=np.float32),
         scale=np.asarray([float(r.get("scale", 1.0)) for r in rows], dtype=np.float32),
         s=col("s", int).astype(np.int32),
+        # synth02's object colour (second spurious latent); -1 for the other variants
+        c=np.asarray([int(r.get("c") or -1) for r in rows], dtype=np.int32),
+        rho_col=np.asarray([meta["envs"][e].get("rho_col", np.nan) for e in env_names], dtype=np.float32),
         occluded=col("occluded", int).astype(np.int8),
         env=np.asarray([env_names.index(r["env"]) for r in rows], dtype=np.int32),
         env_names=np.asarray(env_names),

@@ -14,6 +14,9 @@ Variants (``VARIANTS``), each its own render directory and dataset:
   occ_partial     : a box always present, shifted sideways so it hides a uniform fraction of the object
   synth01         : no occluder, 20% label noise as in Colored MNIST (shape-only ceiling 0.80 on every image)
   synth01_l       : synth01 + a third client train_c (rho 0.85, side light) and a lighting-only test env test_light
+  synth02         : synth01 (20% label noise) + a second spurious latent, object colour c (green / magenta). One
+                    stratified training pool (P(s = y) = P(c = y) = 0.85, independent given y, exact cell counts) that
+                    the loader splits into clients per condition, and test envs reversing each latent
   rounded_partial : cube vs rounded cube (similar shapes) + partial occlusion
   small_objects   : no occluder, object scale uniform in [0.25, 1] (small objects are ambiguous at 64 px)
 Train rho 0.9 / 0.8 > every shape-only ceiling, so the background looks better in distribution.
@@ -62,7 +65,20 @@ VARIANT_ENVS = {
 }
 
 
+# synth02 envs: (P(s = y), P(c = y)). The pool has 8 x --n images with exact cell counts; test envs --n each.
+SYNTH02_ENVS = {
+    "pool": (0.85, 0.85),
+    "test_flip_both": (0.1, 0.1),
+    "test_flip_bg": (0.1, 0.5),
+    "test_flip_col": (0.5, 0.1),
+    "test_neutral": (0.5, 0.5),
+}
+SYNTH02_POOL_FACTOR = 8
+
+
 def env_rho(variant):
+    if variant == "synth02":
+        return {e: (r, False) for e, (r, _) in SYNTH02_ENVS.items()}
     return VARIANT_ENVS.get(variant, ENV_RHO)
 
 
@@ -74,6 +90,7 @@ VARIANTS = {
     # synth01 (was "label_noise"): the first synthetic benchmark, latent-controlled inverse line on test_flip
     "synth01": dict(shapes=("cube", "sphere"), occlusion="none", p_occ=0.0, label_noise=0.2, scale=None),
     "synth01_l": dict(shapes=("cube", "sphere"), occlusion="none", p_occ=0.0, label_noise=0.2, scale=None),
+    "synth02": dict(shapes=("cube", "sphere"), occlusion="none", p_occ=0.0, label_noise=0.2, scale=None),
     "rounded_partial": dict(
         shapes=("cube", "rounded_cube"), occlusion="partial", p_occ=0.0, label_noise=0.0, scale=None
     ),
@@ -93,20 +110,26 @@ def shape_ceiling(variant):
 def envs_of(variant):
     """Per-env settings as stored in meta.json."""
     v = VARIANTS[variant]
-    return {
+    envs = {
         e: dict(rho=r, shift=sh, p_occ=v["p_occ"], shape_ceiling=shape_ceiling(variant))
         for e, (r, sh) in env_rho(variant).items()
     }
+    if variant == "synth02":
+        for e, (_, rc) in SYNTH02_ENVS.items():
+            envs[e]["rho_col"] = rc
+    return envs
 
 
 ENVS = {e: (r, VARIANTS["base"]["p_occ"], sh) for e, (r, sh) in ENV_RHO.items()}  # base variant, as in the toy
 
 BG = {0: (0.85, 0.35, 0.20), 1: (0.20, 0.40, 0.85)}  # warm vs cool background
+OBJ = {0: (0.25, 0.65, 0.25), 1: (0.65, 0.25, 0.65)}  # synth02 object colour: green vs magenta (others: grey)
+GREY = (0.6, 0.6, 0.6)
 
 
 def dataset_dir(variant):
     """``blender_shapes`` (base), ``synth01`` or ``blender_shapes_<variant>`` under ``data/``."""
-    return {"base": "blender_shapes", "synth01": "synth01", "synth01_l": "synth01_l"}.get(
+    return {"base": "blender_shapes", "synth01": "synth01", "synth01_l": "synth01_l", "synth02": "synth02"}.get(
         variant, f"blender_shapes_{variant}"
     )
 
@@ -138,14 +161,25 @@ def parse_args(argv=None):
     return a
 
 
-def sample_latents(env, rho, shift, rng, variant="base"):
-    """One image's latents. The base variant draws exactly as the original toy script (same rows for a seed)."""
+def sample_latents(env, rho, shift, rng, variant="base", rho_col=0.5, label=None, agree=None):
+    """One image's latents. The base variant draws exactly as the original toy script (same rows for a seed).
+
+    synth02 only: ``label`` fixes the observed label (the shape is then flipped with the label-noise probability) and
+    ``agree = (s == y, c == y)`` fixes both spurious latents (stratified pool); else they follow ``rho`` / ``rho_col``.
+    """
     v = VARIANTS[variant]
-    shape = rng.randint(0, 1)
-    y = shape
-    if v["label_noise"] > 0 and rng.random() < v["label_noise"]:
-        y = 1 - shape
-    s = y if rng.random() < rho else 1 - y  # the background follows the observed label, as colour in CMNIST
+    if label is None:
+        shape = rng.randint(0, 1)
+        y = shape
+        if v["label_noise"] > 0 and rng.random() < v["label_noise"]:
+            y = 1 - shape
+    else:
+        y = label
+        shape = 1 - y if rng.random() < v["label_noise"] else y
+    if agree is None:
+        s = y if rng.random() < rho else 1 - y  # the background follows the observed label, as colour in CMNIST
+    else:
+        s = y if agree[0] else 1 - y
     u = rng.random()
     occ = int(u < v["p_occ"]) if v["occlusion"] == "full" else int(v["occlusion"] == "partial")
     if shift is True:  # different nuisance range: camera from the side, dimmer and lower light
@@ -182,11 +216,45 @@ def sample_latents(env, rho, shift, rng, variant="base"):
     z["occ_frac"] = round(rng.random(), 3) if v["occlusion"] == "partial" else float(occ)
     z["occ_side"] = rng.choice((-1, 1))
     z["scale"] = round(rng.uniform(*v["scale"]), 3) if v["scale"] else 1.0
+    if variant == "synth02":  # object colour, a second spurious latent (follows the observed label, as s)
+        z["c"] = (y if agree[1] else 1 - y) if agree is not None else (y if rng.random() < rho_col else 1 - y)
+        z["obj_jitter"] = round(rng.uniform(-0.05, 0.05), 3)
     return z
+
+
+def sample_synth02_rows(n, seed):
+    """synth02: stratified pool (8n images, exact counts per (label, s == y, c == y) cell, shuffled), then test envs."""
+    rng = random.Random(seed)
+    rho_bg, rho_col = SYNTH02_ENVS["pool"]
+    pool = []
+    n_label = SYNTH02_POOL_FACTOR * n // 2
+    for label in (0, 1):
+        for a_bg in (True, False):
+            for a_col in (True, False):
+                k = round((rho_bg if a_bg else 1 - rho_bg) * (rho_col if a_col else 1 - rho_col) * n_label)
+                pool += [
+                    sample_latents("pool", rho_bg, False, rng, "synth02", rho_col, label, (a_bg, a_col))
+                    for _ in range(k)
+                ]
+    rng.shuffle(pool)
+    rows = []
+    for i, z in enumerate(pool):
+        z["file"] = os.path.join("images", "pool", f"{i:05d}.png")
+        rows.append(z)
+    for env, (rb, rc) in SYNTH02_ENVS.items():
+        if env == "pool":
+            continue
+        for i in range(n):
+            z = sample_latents(env, rb, False, rng, "synth02", rc)
+            z["file"] = os.path.join("images", env, f"{i:05d}.png")
+            rows.append(z)
+    return rows
 
 
 def sample_rows(n, seed, variant="base"):
     """All latents in render order; the file name of row ``i`` of an env is ``images/<env>/<i:05d>.png``."""
+    if variant == "synth02":
+        return sample_synth02_rows(n, seed)
     rng = random.Random(seed)
     rows = []
     for env, (rho, shift) in env_rho(variant).items():
@@ -200,27 +268,30 @@ def sample_rows(n, seed, variant="base"):
 PROBE_ENVS = {"probe_id": False, "probe_shift": True, "probe_light": "light_back", "probe_side": "light_side"}
 
 
+def probe_envs(variant):
+    return {"probe_id": False} if variant == "synth02" else PROBE_ENVS
+
+
 def sample_probe_rows(m, seed, variant="base"):
     """Counterfactual probe set: ``m`` latents per probe env, each rendered four times with (shape, background) set to
     every combination and all other latents fixed, so a model's response to one latent is measured with the rest held
-    constant. ``y`` is the shape (no label noise); files ``images/<env>/<i:05d>_<shape><s>.png``."""
+    constant. ``y`` is the shape (no label noise); files ``images/<env>/<i:05d>_<shape><s>.png``. synth02: eight
+    renders (shape x background x object colour), files ``<i:05d>_<shape><s><c>.png``."""
     rng = random.Random(seed + 1000)  # latents disjoint from the dataset's
     rows = []
-    for env, shift in PROBE_ENVS.items():
+    colours = (0, 1) if variant == "synth02" else (None,)
+    for env, shift in probe_envs(variant).items():
         for i in range(m):
             z = sample_latents(env, 0.5, shift, rng, variant)
             for shape in (0, 1):
                 for s in (0, 1):
-                    rows.append(
-                        {
-                            **z,
-                            "pair": i,
-                            "shape": shape,
-                            "y": shape,
-                            "s": s,
-                            "file": os.path.join("images", env, f"{i:05d}_{shape}{s}.png"),
-                        }
-                    )
+                    for c in colours:
+                        r = {**z, "pair": i, "shape": shape, "y": shape, "s": s}
+                        tag = f"{shape}{s}" if c is None else f"{shape}{s}{c}"
+                        if c is not None:
+                            r["c"] = c
+                        r["file"] = os.path.join("images", env, f"{i:05d}_{tag}.png")
+                        rows.append(r)
     return rows
 
 
@@ -231,7 +302,7 @@ def rows_of(a):
 def summary(rows, variant="base"):
     ceiling = shape_ceiling(variant)
     print(f"\nvariant {variant}: shape-only ceiling {'n/a (graded)' if ceiling is None else f'{ceiling:.2f}'}")
-    print(f"{'env':<13}{'n':>6}{'P(S=Y)':>9}{'occ':>7}{'noise':>7}{'spurious-only':>15}")
+    print(f"{'env':<15}{'n':>6}{'P(S=Y)':>9}{'P(C=Y)':>9}{'occ':>7}{'noise':>7}{'spurious-only':>15}")
     for env in env_rho(variant):
         r = [x for x in rows if x["env"] == env]
         if not r:
@@ -239,7 +310,8 @@ def summary(rows, variant="base"):
         agree = sum(x["s"] == x["y"] for x in r) / len(r)
         occ = sum(x["occluded"] for x in r) / len(r)
         noise = sum(x.get("shape", x["y"]) != x["y"] for x in r) / len(r)
-        print(f"{env:<13}{len(r):>6}{agree:>9.2f}{occ:>7.2f}{noise:>7.2f}{agree:>15.2f}")
+        agree_c = sum(x["c"] == x["y"] for x in r) / len(r) if "c" in r[0] else float("nan")
+        print(f"{env:<15}{len(r):>6}{agree:>9.2f}{agree_c:>9.2f}{occ:>7.2f}{noise:>7.2f}{agree:>15.2f}")
     print("\nspurious-only = accuracy of 'predict Y = S'. An inverse line needs spurious-only > shape-only in")
     print("distribution, and models that differ in how much they lean on the background.\n")
 
@@ -318,7 +390,8 @@ def build_scene(res, engine, samples=16, denoise=True, threads=0):
         bsdf.inputs["Roughness"].default_value = rough
         return m
 
-    grey = material("obj", (0.6, 0.6, 0.6))
+    grey = material("obj", GREY)
+    shape_mat = material("shape", GREY)  # the object's own material (synth02 recolours it per image)
     bpy.ops.mesh.primitive_plane_add(size=30)
     bpy.context.object.data.materials.append(material("floor", (0.5, 0.5, 0.5), 0.9))
 
@@ -334,8 +407,9 @@ def build_scene(res, engine, samples=16, denoise=True, threads=0):
     bpy.ops.object.shade_smooth()
     bpy.ops.mesh.primitive_cube_add(size=0.8)
     occluder = bpy.context.object
-    for o in (cube, sphere, rounded, occluder):
-        o.data.materials.append(grey)
+    for o in (cube, sphere, rounded):
+        o.data.materials.append(shape_mat)
+    occluder.data.materials.append(grey)
     # No shadows or indirect light from the shape: otherwise an occluded object leaks its shape.
     for o in (cube, sphere, rounded):
         o.visible_shadow = False
@@ -358,7 +432,8 @@ def build_scene(res, engine, samples=16, denoise=True, threads=0):
     shapes = dict(cube=(cube, 0.5), sphere=(sphere, 0.55), rounded_cube=(rounded, 0.5))  # (object, rest height)
     for o, _ in shapes.values():
         o.hide_render = True
-    return dict(scene=scene, shapes=shapes, occ=occluder, sun=sun, cam=cam, bg=bg_node)
+    obj_col = shape_mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"]
+    return dict(scene=scene, shapes=shapes, occ=occluder, sun=sun, cam=cam, bg=bg_node, obj_col=obj_col)
 
 
 def render_one(h, z, path, variant="base"):
@@ -398,6 +473,10 @@ def render_one(h, z, path, variant="base"):
     r, g, b = (max(0.0, min(1.0, c + z["bg_jitter"])) for c in BG[z["s"]])
     h["bg"].inputs["Color"].default_value = (r, g, b, 1)
     h["bg"].inputs["Strength"].default_value = 1.0
+    rgb = GREY
+    if "c" in z:
+        rgb = tuple(max(0.0, min(1.0, x + float(z["obj_jitter"]))) for x in OBJ[int(z["c"])])
+    h["obj_col"].default_value = (*rgb, 1)
 
     tmp = path + ".tmp.png"  # atomic: an interrupted render never leaves a truncated PNG behind
     h["scene"].render.filepath = tmp
@@ -465,7 +544,7 @@ def render_shard(a, rows):
 
 def write_metadata(a, rows, backend):
     os.makedirs(a.out, exist_ok=True)
-    for env in PROBE_ENVS if a.probe else env_rho(a.variant):
+    for env in probe_envs(a.variant) if a.probe else env_rho(a.variant):
         os.makedirs(os.path.join(a.out, "images", env), exist_ok=True)
     meta_path = os.path.join(a.out, "meta.json")
     meta = dict(
@@ -479,6 +558,7 @@ def write_metadata(a, rows, backend):
         variant_settings=VARIANTS[a.variant],
         envs=envs_of(a.variant),
         bg=BG,
+        obj=OBJ if a.variant == "synth02" else None,
         probe=a.probe,
         backend=backend,
     )

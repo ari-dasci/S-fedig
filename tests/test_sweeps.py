@@ -552,6 +552,7 @@ def test_synth01_sweeps_like_colored_mnist():
     from sweeps.sweep import search_space
 
     for m in ("fedig", "fediir", "vrex"):
-        assert search_space(m, "synth01") is search_space(m, "irm_prob_colored_mnist")
+        for d in ("synth01", "synth01_l", "synth02_c"):
+            assert search_space(m, d) is search_space(m, "irm_prob_colored_mnist")
     cfg = ExperimentConfig(dataset="synth01", val_source="test_env", rounds=1000, warmup_rounds=50)
     assert config_variant(cfg).startswith("testenv")

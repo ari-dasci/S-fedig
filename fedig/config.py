@@ -11,7 +11,10 @@ MAX_DEFAULT_ROUNDS_PER_STEP = 32
 # DomainBed-style image-folder datasets (leave-one-domain-out, training-domain validation, one client per training
 # domain); each has a ``DomainBedSpec`` registered in ``fedig.data.DOMAINBED_SPECS``.
 DOMAINBED_DATASETS = ("pacs", "vlcs", "covid_cxr")
-TEST_ENV_DATASETS = ("irm_prob_colored_mnist", "synth01", "synth01_l")  # val_source="test_env" (IRM / V-REx selection)
+# synth02: one rendered image pool, four client splits (the condition is the suffix; see fedig.data.blender_shapes)
+SYNTH02_DATASETS = ("synth02_a", "synth02_b", "synth02_c", "synth02_d")
+SYNTH_DATASETS = ("synth01", "synth01_l", *SYNTH02_DATASETS)
+TEST_ENV_DATASETS = ("irm_prob_colored_mnist", *SYNTH_DATASETS)  # val_source="test_env" (IRM / V-REx selection)
 DOMAINBED_NUM_DOMAINS = {"pacs": 4, "vlcs": 4, "covid_cxr": 5}
 DEFAULT_TEST_DOMAIN = {
     "pacs": "cartoon",
@@ -36,6 +39,7 @@ def get_dataset_metadata(dataset: str) -> tuple[tuple[int, int, int], int]:
         "blender_shapes": ((64, 64, 3), 2),
         "synth01": ((64, 64, 3), 2),
         "synth01_l": ((64, 64, 3), 2),
+        **{d: ((64, 64, 3), 2) for d in SYNTH02_DATASETS},
     }.get(dataset, ((28, 28, 3), 2))
 
 
@@ -74,6 +78,10 @@ class ExperimentConfig:
         "blender_shapes",
         "synth01",
         "synth01_l",
+        "synth02_a",
+        "synth02_b",
+        "synth02_c",
+        "synth02_d",
         "synthetic",
     ] = "irm_prob_colored_mnist"
     # Held-out domain, e.g. "cartoon" for PACS, "VOC2007" for VLCS, "covid_chestxray" for Covid-CXR, "2" for
@@ -247,7 +255,7 @@ class ExperimentConfig:
                 if self.eval_batch_size == 256:
                     self.eval_batch_size = 128
         # synth01: the small CNN only ever learns the background (Blender shapes model zoo)
-        if self.dataset in (*DOMAINBED_DATASETS, "fed_isic2019", "synth01", "synth01_l") and self.model == "simple_cnn":
+        if self.dataset in (*DOMAINBED_DATASETS, "fed_isic2019", *SYNTH_DATASETS) and self.model == "simple_cnn":
             self.model = "resnet18"
         if self.dataset == "fed_isic2019":
             if self.test_domain is None:
