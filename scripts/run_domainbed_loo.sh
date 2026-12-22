@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# DomainBed leave-one-domain-out pipeline for DATASET=pacs|vlcs|covid_cxr|civil_comments, one held-out domain at a time:
+# DomainBed leave-one-domain-out pipeline for DATASET=pacs|vlcs|civil_comments, one held-out domain at a time:
 #   convert  ArrayRecord bundle <dataset>_<domain>_*       (scripts/convert_<dataset>_to_arrayrecord.py)
 #   extract  frozen ResNet-18 features of that bundle      (INPUT_MODE=embeddings only; scripts/extract_embeddings.py)
 #            civil_comments: DistilBERT features of every comment, once (it has no bundles, nothing to convert)
@@ -12,7 +12,7 @@
 #   DATASET=vlcs ./scripts/run_domainbed_loo.sh
 #   DATA_DIR=/raid/data/PACS PARALLEL=2 ./scripts/run_domainbed_loo.sh
 #   DOMAINS="sketch photo" STAGES="export seeds" ./scripts/run_domainbed_loo.sh
-#   DATASET=covid_cxr INPUT_MODE=embeddings ./scripts/run_domainbed_loo.sh   (frozen ResNet-18 + MLP head; studies,
+#   DATASET=pacs INPUT_MODE=embeddings ./scripts/run_domainbed_loo.sh   (frozen ResNet-18 + MLP head; studies,
 #                                    configs and wandb groups get an "embeddings" suffix, so they never mix)
 #   DATASET=civil_comments ./scripts/run_domainbed_loo.sh  (16 identity x toxicity groups; DistilBERT + MLP head)
 #   ./scripts/run_civil_comments_all_domains.sh           (CivilComments, all 16 groups, one W&B group)
@@ -36,10 +36,9 @@ DATASET=${DATASET:-pacs}
 case $DATASET in
     pacs) DEFAULT_DOMAINS="art_painting cartoon photo sketch" ;;
     vlcs) DEFAULT_DOMAINS="Caltech101 LabelMe SUN09 VOC2007" ;;
-    covid_cxr) DEFAULT_DOMAINS="covid_chestxray covid_qu_ex" ;;  # the two inverse-line sources (Salaudeen et al.)
     # Env 1 (the paper's inverse-line headline, R = -0.47) and its positive counterpart Env 0 (R = +0.28)
     civil_comments) DEFAULT_DOMAINS="male_nontoxic male_toxic" INPUT_MODE=embeddings MODEL=${MODEL:-mlp} ;;
-    *) echo "DATASET must be pacs, vlcs, covid_cxr or civil_comments, got '$DATASET'" >&2; exit 1 ;;
+    *) echo "DATASET must be pacs, vlcs or civil_comments, got '$DATASET'" >&2; exit 1 ;;
 esac
 DOMAINS=${DOMAINS:-$DEFAULT_DOMAINS}
 MODEL=${MODEL:-resnet18}

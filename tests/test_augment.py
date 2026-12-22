@@ -1,8 +1,7 @@
-"""Tests for the on-device DomainBed (PACS) and FLamby (Fed-ISIC2019) augmentation pipelines."""
+"""Tests for the on-device DomainBed (PACS, VLCS) augmentation pipeline."""
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 import pytest
 
 from fedig.config import ExperimentConfig
@@ -22,7 +21,7 @@ def _images(shape, seed=0):
 
 @pytest.mark.parametrize(
     "name,size,out",
-    [("domainbed", 224, 224), ("domainbed", 32, 32), ("flamby_isic", 224, 200), ("flamby_isic", 32, 29)],
+    [("domainbed", 224, 224), ("domainbed", 32, 32)],
 )
 def test_train_transform_shapes_range_and_randomness(name, size, out):
     aug = get_augmentation(name, size)
@@ -43,12 +42,6 @@ def test_train_transform_shapes_range_and_randomness(name, size, out):
 def test_eval_transforms():
     assert get_augmentation("domainbed", 224).eval is None
     assert get_augmentation("none", 224) is None
-    isic = get_augmentation("flamby_isic", 224)
-    x = _images((5, 224, 224, 3))
-    crop = isic.eval(x)
-    assert crop.shape == (5, 200, 200, 3) and crop.dtype == jnp.uint8
-    assert jnp.array_equal(crop, x[:, 12:212, 12:212])
-    assert get_augmentation("flamby_isic", 224) is isic  # cached: compiled eval kernels are reused
 
 
 def test_random_resized_crop_stays_inside_and_covers_scale():
@@ -70,24 +63,10 @@ def test_hsv_roundtrip_and_color_jitter_range():
     assert jnp.allclose(color_jitter(jax.random.PRNGKey(2), img, 0.0, 0.0, 0.0, 0.0), img, atol=1e-5)
 
 
-def test_flamby_rotation_uses_reflected_borders():
-    """On a constant image every output pixel is the (brightness-adjusted) constant or a black dropout hole,
-    so rotation / scaling never introduce black borders (reflect-101 like albumentations)."""
-    aug = get_augmentation("flamby_isic", 224)
-    x = jnp.full((16, 224, 224, 3), 128, jnp.uint8)
-    out = np.asarray(jax.jit(aug.train)(jax.random.PRNGKey(0), x))
-    for img in out:
-        values = np.unique(np.round(img, 5))
-        nonzero = values[values > 0]
-        assert len(nonzero) == 1
-        assert np.mean(img == 0) <= 8 * 16 * 16 / (200 * 200) + 1e-6
-
-
 def test_config_resolves_augmentation_per_dataset():
     assert ExperimentConfig(dataset="pacs").augmentation == "domainbed"
     assert ExperimentConfig(dataset="vlcs").augmentation == "domainbed"
-    assert ExperimentConfig(dataset="fed_isic2019").augmentation == "flamby_isic"
-    assert ExperimentConfig(dataset="camelyon17").augmentation == "none"
+    assert ExperimentConfig(dataset="waterbirds").augmentation == "none"
     assert ExperimentConfig(dataset="pacs", augmentation="none").augmentation == "none"
 
 
@@ -98,7 +77,7 @@ def test_vlcs_config_defaults():
     assert config.model == "resnet18" and config.batch_size == 32
 
 
-@pytest.mark.parametrize("dataset", ["pacs", "fed_isic2019"])
+@pytest.mark.parametrize("dataset", ["pacs", "vlcs"])
 def test_training_with_augmentation_smoke(dataset):
     config = ExperimentConfig(
         method="fedig",

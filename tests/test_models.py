@@ -5,7 +5,6 @@ import jax.numpy as jnp
 from flax import nnx
 
 from fedig.models import create_model
-from fedig.models.efficientnet import EfficientNetB0Backbone, load_pretrained_efficientnet_weights
 from fedig.models.fedsr_model import FedSRModel
 from fedig.models.resnet import ResNet18Backbone
 from fedig.models.simple_cnn import SimpleCNNBackbone, StandardClassifier
@@ -70,71 +69,6 @@ def test_create_model_factory():
     m2 = create_model("simple_cnn", num_classes=10, is_fedsr=True, z_dim=64, rngs=rngs)
     assert isinstance(m2, FedSRModel)
     assert m2.z_dim == 64
-
-
-def test_efficientnet_b0_forward():
-    rngs = nnx.Rngs(0)
-    # Using 64x64 for swift testing in CPU unit test suite
-    x = jnp.ones((2, 64, 64, 3), dtype=jnp.float32)
-
-    backbone = EfficientNetB0Backbone(in_channels=3, rngs=rngs)
-    emb = backbone(x)
-    assert emb.shape == (2, 1280)
-
-
-def test_efficientnet_b0_classifier_and_grad():
-    rngs = nnx.Rngs(0)
-    x = jnp.ones((2, 64, 64, 3), dtype=jnp.float32)
-    y = jnp.array([1, 7], dtype=jnp.int32)
-
-    model = create_model("efficientnet_b0", num_classes=8, rngs=rngs)
-    assert isinstance(model, StandardClassifier)
-    assert model.num_classes == 8
-
-    # Forward
-    logits = model(x)
-    assert logits.shape == (2, 8)
-
-    logits, emb = model(x, return_emb=True)
-    assert logits.shape == (2, 8)
-    assert emb.shape == (2, 1280)
-
-    # Autodiff test through depthwise conv + squeeze-excitation
-    graphdef, params = nnx.split(model, nnx.Param)
-
-    def loss_fn(p):
-        m = nnx.merge(graphdef, p)
-        pred = m(x)
-        return jnp.mean(optax.softmax_cross_entropy_with_integer_labels(pred, y))
-
-    import optax
-
-    grads = jax.grad(loss_fn)(params)
-    assert grads is not None
-
-
-def test_efficientnet_b0_fedsr():
-    rngs = nnx.Rngs(0)
-    x = jnp.ones((2, 64, 64, 3), dtype=jnp.float32)
-
-    model = create_model("efficientnet_b0", num_classes=8, is_fedsr=True, z_dim=128, rngs=rngs)
-    assert isinstance(model, FedSRModel)
-    assert model.z_dim == 128
-
-    logits = model(x)
-    assert logits.shape == (2, 8)
-
-
-def test_efficientnet_b0_pretrained_loading():
-    rngs = nnx.Rngs(0)
-    backbone = EfficientNetB0Backbone(in_channels=3, rngs=rngs)
-    loaded = load_pretrained_efficientnet_weights(backbone)
-    assert loaded is True
-
-    x = jnp.ones((1, 64, 64, 3), dtype=jnp.float32)
-    emb = backbone(x)
-    assert emb.shape == (1, 1280)
-    assert not jnp.allclose(emb, 0.0)
 
 
 def test_resnet18_pretrained_loading():

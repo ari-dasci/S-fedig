@@ -17,10 +17,7 @@ def _choices(field: str) -> list[str]:
 # ExperimentConfig only. Those that change the experiment also name its studies (sweeps.common.config_variant).
 BENCHMARK_FIELDS = (
     "input_mode",
-    "env_partition",
     "val_source",
-    "test_holdout_fraction",
-    "label_noise",
     "remat",
     "lr_schedule",
     "warmup_rounds",
@@ -37,18 +34,15 @@ def add_benchmark_args(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
         type=str,
         default="auto",
         choices=_choices("input_mode"),
-        help="CelebA/Spawrious; PACS/VLCS/Covid-CXR: 'embeddings' = frozen ResNet-18 + MLP head",
+        help="PACS/VLCS: 'embeddings' = frozen ResNet-18 + MLP head (CivilComments always uses embeddings)",
     )
-    p.add_argument("--env-partition", type=str, default="official", choices=_choices("env_partition"))
     p.add_argument(
         "--val-source",
         type=str,
         default="train_domain",
         choices=_choices("val_source"),
-        help="Spawrious: test_holdout; Colored MNIST: test_env (select on min(env 0, env 1, test), as IRM / V-REx)",
+        help="Colored MNIST / synth01: test_env (select on min(env 0, env 1, test), as IRM / V-REx)",
     )
-    p.add_argument("--test-holdout-fraction", type=float, default=0.05)
-    p.add_argument("--label-noise", type=float, default=0.0, help="Spawrious: fraction of training labels flipped")
     p.add_argument("--remat", action="store_true", help="Rematerialize ResNet stages to save memory")
     p.add_argument(
         "--lr-schedule",
@@ -95,7 +89,7 @@ def build_parser(methods: list[str] | None = None) -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--data-dir", type=str, default=None)
     p.add_argument("--data-workers", type=int, default=0)
-    p.add_argument("--skew-mode", type=str, default="unidirectional", choices=_choices("skew_mode"))
+    p.add_argument("--skew-mode", type=str, default="extreme", choices=_choices("skew_mode"))
     add_benchmark_args(p)
     p.add_argument("--precision", type=str, default="bfloat16", choices=_choices("precision"))
     p.add_argument("--pretrained", action="store_true", help="Use ImageNet pretrained weights")

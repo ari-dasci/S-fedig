@@ -77,28 +77,14 @@ def fixed_variant(fixed: dict[str, Any] | None) -> str:
 def config_variant(cfg: Any, fixed: dict[str, Any] | None = None) -> str:
     """Name suffix for settings that make a different experiment beyond dataset / test domain / skew mode.
 
-    CelebA and Spawrious: the input mode (frozen embeddings, or end-to-end images with the model name), for Spawrious
-    a non-official client partition, label noise and the test-holdout validation, a loss-based selection metric (``val_loss``) and
-    the selection start (``sel50``). DomainBed datasets: ``embeddings`` for the frozen ResNet-18 features (fine-tuned
-    images add nothing). Colored MNIST / synth01: ``testenv`` for the IRM / V-REx selection, else a loss-based selection metric.
+    DomainBed datasets: ``embeddings`` for the frozen ResNet-18 features (fine-tuned images add nothing).
+    Colored MNIST / synth01: ``testenv`` for the IRM / V-REx selection, else a loss-based selection metric.
     Optuna study names do not otherwise contain the selection metric. Every dataset: the training schedule
     (:func:`schedule_variant`, e.g. ``cos`` for the default cosine learning rate) and hyperparameters held fixed in
     the sweep (:func:`fixed_variant`). Empty with a constant learning rate and nothing else set, so studies and
     configs from before the schedule options are found with ``--lr-schedule constant``.
     """
     parts = []
-    if cfg.dataset in ("celeba", "spawrious"):
-        parts.append(cfg.input_mode if cfg.input_mode == "embeddings" else f"{cfg.input_mode}_{cfg.model}")
-        if cfg.dataset == "spawrious" and cfg.env_partition != "official":
-            parts.append(cfg.env_partition)
-        if cfg.label_noise:
-            parts.append(f"noise{round(100 * cfg.label_noise)}")
-        if cfg.val_source == "test_holdout":
-            parts.append(f"testhold{round(100 * cfg.test_holdout_fraction)}")
-        if cfg.model_selection_metric not in ("val_acc", "val_wga"):  # accuracy / WGA runs predate this suffix
-            parts.append(cfg.model_selection_metric)
-        if cfg.selection_start_fraction:
-            parts.append(f"sel{round(100 * cfg.selection_start_fraction)}")
     if cfg.dataset in DOMAINBED_DATASETS and cfg.input_mode == "embeddings":
         parts.append("embeddings")
     if cfg.dataset in TEST_ENV_DATASETS:

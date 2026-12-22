@@ -34,8 +34,8 @@ from sweeps.common import (
     update_best_config_file,
 )
 
-TWO_STAGE_DATASETS = ("camelyon17", "fed_isic2019")
-TPE_DATASETS = ("fed_isic2019", "civil_comments", "irm_prob_colored_mnist", *SYNTH_DATASETS, *DOMAINBED_DATASETS)
+TWO_STAGE_DATASETS: tuple[str, ...] = ()
+TPE_DATASETS = ("civil_comments", "irm_prob_colored_mnist", *SYNTH_DATASETS, *DOMAINBED_DATASETS)
 
 
 @dataclass(frozen=True)
@@ -192,7 +192,7 @@ def base_config(
 
 
 def _group_suffix(cfg: ExperimentConfig, fixed: dict[str, Any] | None = None) -> str:
-    suffix = f"-{cfg.skew_mode}" if cfg.skew_mode != "unidirectional" else ""
+    suffix = f"-{cfg.skew_mode}" if cfg.dataset == "waterbirds" else ""
     variant = config_variant(cfg, fixed)
     return suffix + (f"-{cfg.test_domain}" if cfg.test_domain else "") + (f"-{variant}" if variant else "")
 
@@ -458,7 +458,7 @@ def build_parser(multi: bool = False) -> argparse.ArgumentParser:
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--data-dir", type=str, default=None)
-    parser.add_argument("--skew-mode", type=str, default="unidirectional")
+    parser.add_argument("--skew-mode", type=str, default="extreme")
     add_benchmark_args(parser)
     parser.add_argument("--fixed-lr", type=float, default=None, help="Hold the learning rate fixed (not swept)")
     parser.add_argument(
@@ -483,9 +483,7 @@ def build_parser(multi: bool = False) -> argparse.ArgumentParser:
     parser.add_argument("--pretrained", action="store_true")
     parser.add_argument("--norm-type", type=str, default="batch_norm", choices=["batch_norm", "group_norm"])
     parser.add_argument("--freeze-bn", action="store_true")
-    parser.add_argument(
-        "--augmentation", type=str, default="auto", choices=["auto", "none", "domainbed", "flamby_isic"]
-    )
+    parser.add_argument("--augmentation", type=str, default="auto", choices=["auto", "none", "domainbed"])
     parser.add_argument("--precision", type=str, default="bfloat16", choices=["bfloat16", "float32"])
     parser.add_argument("--data-workers", type=int, default=0)
     parser.add_argument("--data-threads", type=int, default=4)

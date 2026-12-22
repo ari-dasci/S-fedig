@@ -52,7 +52,6 @@ def main() -> None:
         "color jitter (no hue)": (A._per_sample(lambda rng, img: A.color_jitter(rng, img, hue=0.0)), xf),
         "color jitter": (A._per_sample(A.color_jitter), xf),
         "domainbed (full)": (A.get_augmentation("domainbed", size).train, x),
-        "flamby_isic (full)": (A.get_augmentation("flamby_isic", size).train, x),
     }
     print(f"Device: {jax.devices()[0]} | batch {args.batch} x {size}x{size}x3 | median of {args.iters}")
     for name, (fn, inp) in stages.items():

@@ -5,7 +5,6 @@ from typing import Any
 import jax.numpy as jnp
 from flax import nnx
 
-from fedig.models.efficientnet import EfficientNetB0Backbone, load_pretrained_efficientnet_weights
 from fedig.models.fedsr_model import FedSRModel
 from fedig.models.mlp import MLPBackbone
 from fedig.models.resnet import (
@@ -34,8 +33,7 @@ def create_model(
 ) -> StandardClassifier | FedSRModel:
     """Instantiate a complete classification model (Standard or FedSR).
 
-    ``norm_type`` and ``remat`` apply to ResNet-18 / ResNet-50 (always the ImageNet 7x7 stem); EfficientNet-B0
-    keeps GroupNorm.
+    ``norm_type`` and ``remat`` apply to ResNet-18 / ResNet-50 (always the ImageNet 7x7 stem).
     For ``mlp``, ``in_channels`` is the input feature dimensionality.
     """
     dt: dict[str, Any] = dict(dtype=dtype, param_dtype=param_dtype, rngs=rngs)
@@ -59,13 +57,11 @@ def create_model(
             weights="v1" if model_name == "resnet50_v1" else "v2",
             **dt,
         )
-    elif model_name in ("efficientnet_b0", "efficientnet"):
-        backbone = EfficientNetB0Backbone(in_channels=in_channels, pretrained=pretrained, **dt)
     elif model_name == "mlp":
         backbone = MLPBackbone(in_features=in_channels, hidden_dim=512, **dt)
     else:
         raise ValueError(
-            f"Unknown model architecture: '{model_name}'. Choose 'simple_cnn', 'resnet18', 'resnet50', 'resnet50_v1', 'efficientnet_b0', or 'mlp'."
+            f"Unknown model architecture: '{model_name}'. Choose 'simple_cnn', 'resnet18', 'resnet50', 'resnet50_v1', or 'mlp'."
         )
 
     if is_fedsr:
@@ -74,7 +70,6 @@ def create_model(
 
 
 __all__ = [
-    "EfficientNetB0Backbone",
     "FedSRModel",
     "MLPBackbone",
     "ResNet18Backbone",
@@ -82,7 +77,6 @@ __all__ = [
     "SimpleCNNBackbone",
     "StandardClassifier",
     "create_model",
-    "load_pretrained_efficientnet_weights",
     "load_pretrained_resnet18_weights",
     "load_pretrained_resnet50_weights",
 ]

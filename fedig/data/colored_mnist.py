@@ -222,63 +222,9 @@ def create_irm_prob_colored_mnist(
     return train_loader, val_split, test_split
 
 
-def create_prob_colored_mnist(
-    num_clients: int = 15,
-    samples_per_client: int = 300,
-    alpha: float = 8.5,
-    beta: float = 2.0,
-    batch_size: int = 64,
-    data_dir: str | None = None,
-    seed: int = 42,
-    val_fraction: float = 0.2,
-    worker_count: int = 0,
-    num_threads: int = 0,
-    prefetch_buffer_size: int = 2,
-) -> tuple[VectorizedClientDataLoader, DatasetSplit, DatasetSplit]:
-    """Create multi-client Probabilistic Colored MNIST with Beta-distributed correlation."""
-    train_x, train_y, test_x, test_y = load_mnist_raw(data_dir=data_dir)
-    rng = np.random.default_rng(seed)
-
-    client_data = []
-    total_needed = num_clients * samples_per_client
-    if total_needed > len(train_x):
-        # Sample with replacement
-        all_indices = rng.choice(len(train_x), size=total_needed, replace=True)
-    else:
-        all_indices = rng.permutation(len(train_x))[:total_needed]
-
-    for k in range(num_clients):
-        # Sample client correlation strength from Beta(alpha, beta)
-        client_rng = np.random.default_rng(seed + k)
-        delta_k = float(client_rng.beta(alpha, beta))
-
-        idx_k = all_indices[k * samples_per_client : (k + 1) * samples_per_client]
-        imgs_k = train_x[idx_k]
-        digs_k = train_y[idx_k]
-
-        cx, cy = colorize_images_vectorized(imgs_k, digs_k, delta=delta_k, label_flip_prob=0.25, seed=seed + k)
-        client_data.append((cx, cy))
-
-    # Test is anti-correlated (delta=0.1) or uncorrelated (delta=0.5)
-    te_x, te_y = colorize_images_vectorized(test_x, test_y, delta=0.1, label_flip_prob=0.25, seed=seed + 999)
-
-    client_data, val_split = holdout_validation(client_data, val_fraction, seed)
-    train_loader = VectorizedClientDataLoader(
-        client_data=client_data,
-        batch_size=batch_size,
-        seed=seed,
-        worker_count=worker_count,
-        num_threads=num_threads,
-        prefetch_buffer_size=prefetch_buffer_size,
-    )
-    test_split = DatasetSplit(x=te_x, y=te_y)
-    return train_loader, val_split, test_split
-
-
 __all__ = [
     "colorize_images_vectorized",
     "create_irm_prob_colored_mnist",
-    "create_prob_colored_mnist",
     "load_mnist_raw",
     "resolve_mnist_dir",
 ]

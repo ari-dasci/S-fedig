@@ -59,8 +59,6 @@ def test_config_selects_on_the_rule_and_only_for_colored_mnist():
         ExperimentConfig(dataset=CMNIST, val_source="test_env", model_selection_metric="val_loss_ema")
     with pytest.raises(ValueError, match="test_env"):
         ExperimentConfig(dataset="pacs", val_source="test_env")
-    with pytest.raises(ValueError, match="test_holdout"):
-        ExperimentConfig(dataset=CMNIST, val_source="test_holdout")
 
 
 def test_selection_uses_the_worst_group_as_on_other_grouped_datasets():

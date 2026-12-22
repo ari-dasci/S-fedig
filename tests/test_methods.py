@@ -288,8 +288,10 @@ def test_focal_loss_and_methods():
 
 
 def test_tracker_ignores_checkpoints_before_selection_start():
-    # CelebA defaults to selection from 50% of training: an early near-chance model with a high WGA is not selected.
-    config = ExperimentConfig(method="fedavg", dataset="celeba", rounds=4, eval_every=1, rounds_per_step=1)
+    # With selection_start_fraction=0.5, an early near-chance model with a high WGA is not selected.
+    config = ExperimentConfig(
+        method="fedavg", dataset="waterbirds", rounds=4, eval_every=1, rounds_per_step=1, selection_start_fraction=0.5
+    )
     assert config.selection_start_fraction == 0.5
     tracker = EvalTracker(config, "fedavg")
     test = EvalResult(1.0, 0.9, 0.4, {})

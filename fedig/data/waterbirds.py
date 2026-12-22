@@ -162,33 +162,23 @@ def partition_waterbirds_indices(
     alpha: float = 8.5,
     beta: float = 2.0,
     seed: int = 42,
-    skew_mode: str = "unidirectional",
+    skew_mode: str = "extreme",
 ) -> list[list[int]]:
-    """Partition sample indices across num_clients based on Beta correlation skew.
+    """Partition sample indices across num_clients using extreme Beta(0.5, 0.5) correlation skew.
 
     Args:
         groups: Array of group IDs (0 to 3).
         num_clients: Number of clients to partition into.
-        alpha, beta: Beta distribution shape parameters.
+        alpha, beta: Unused legacy parameters retained for call compatibility.
         seed: Random seed.
-        skew_mode: Correlation skew diversity mode:
-            - 'unidirectional': all clients sampled from Beta(alpha, beta) (default, delta ~ 0.8)
-            - 'bidirectional': half from Beta(alpha, beta), half from Beta(beta, alpha) (bimodal shift)
-            - 'extreme': all clients sampled from Beta(0.5, 0.5) (U-shaped high diversity)
+        skew_mode: Must be 'extreme' (U-shaped high diversity Beta(0.5, 0.5)).
     """
+    if skew_mode != "extreme":
+        raise ValueError(f"Only skew_mode='extreme' is supported for Waterbirds, got {skew_mode!r}")
     rng = np.random.default_rng(seed)
     client_indices: list[list[int]] = [[] for _ in range(num_clients)]
 
-    # Draw client target correlation strengths according to skew_mode
-    if skew_mode == "bidirectional":
-        half = num_clients // 2
-        deltas = np.zeros(num_clients)
-        deltas[:half] = rng.beta(alpha, beta, size=half)
-        deltas[half:] = rng.beta(beta, alpha, size=num_clients - half)
-    elif skew_mode in ("extreme", "u_shaped"):
-        deltas = rng.beta(0.5, 0.5, size=num_clients)
-    else:
-        deltas = np.array([rng.beta(alpha, beta) for _ in range(num_clients)])
+    deltas = rng.beta(0.5, 0.5, size=num_clients)
 
     # Group 0: (landbird, land) - majority
     # Group 1: (landbird, water) - minority
@@ -224,7 +214,7 @@ def create_waterbirds_federated(
     max_samples: int | None = None,
     seed: int = 42,
     use_embeddings: bool = True,
-    skew_mode: str = "unidirectional",
+    skew_mode: str = "extreme",
     worker_count: int = 0,
     num_threads: int = 0,
     prefetch_buffer_size: int = 2,
@@ -244,7 +234,7 @@ def create_waterbirds_federated(
         max_samples: Optional cap on total loaded samples for fast verification.
         seed: Random seed.
         use_embeddings: If True, transparently load pre-extracted embeddings when present.
-        skew_mode: Mode of client group skew ('unidirectional', 'bidirectional', 'extreme').
+        skew_mode: Mode of client group skew (only 'extreme' is supported).
         worker_count: Number of worker processes for Grain.
         num_threads: Number of background threads for Grain prefetching.
         prefetch_buffer_size: Buffer size for Grain prefetching.

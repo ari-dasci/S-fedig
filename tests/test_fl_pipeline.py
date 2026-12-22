@@ -7,7 +7,6 @@ import jax.numpy as jnp
 import numpy as np
 from array_record.python import array_record_module
 
-from fedig.data.arrayrecord import RoundLoader
 from fedig.data.fl_datasource import (
     FLRoundDataSource,
     encode_image_record,
@@ -172,54 +171,6 @@ def test_fl_round_datasource_and_dataloader():
             os.remove(ar_path)
 
 
-def test_camelyon17_arrayrecord_discovery_and_loading(tmp_path):
-    """Verify that create_camelyon17_federated correctly discovers and loads ArrayRecord files."""
-    from fedig.data.camelyon17 import create_camelyon17_federated
-
-    ar_dir = tmp_path / "camelyon17_ar"
-    ar_dir.mkdir()
-
-    # 1. Write mock training ArrayRecord + CSR
-    train_ar = str(ar_dir / "camelyon17_train.arrayrecord")
-    train_csr = str(ar_dir / "camelyon17_partition.npz")
-    writer = array_record_module.ArrayRecordWriter(train_ar, "group_size:1")
-    dummy_img = np.zeros((96, 96, 3), dtype=np.uint8)
-    for i in range(30):
-        writer.write(encode_image_record(dummy_img, i % 2))
-    writer.close()
-
-    # 3 clients with 10 records each
-    np.savez(train_csr, indices=np.arange(30, dtype=np.int64), offsets=np.array([0, 10, 20, 30], dtype=np.int64))
-
-    # 2. Write mock val and test ArrayRecords
-    val_ar = str(ar_dir / "camelyon17_val.arrayrecord")
-    w_val = array_record_module.ArrayRecordWriter(val_ar, "group_size:1")
-    for i in range(10):
-        w_val.write(encode_image_record(dummy_img, i % 2))
-    w_val.close()
-
-    test_ar = str(ar_dir / "camelyon17_test.arrayrecord")
-    w_test = array_record_module.ArrayRecordWriter(test_ar, "group_size:1")
-    for i in range(10):
-        w_test.write(encode_image_record(dummy_img, i % 2))
-    w_test.close()
-
-    # 3. Call create_camelyon17_federated pointing to ar_dir
-    loader, val_split, test_split = create_camelyon17_federated(
-        batch_size=4,
-        data_dir=str(ar_dir),
-        seed=42,
-    )
-
-    assert loader is not None
-    batch = next(iter(loader))
-    assert batch["x"].shape == (3, 4, 96, 96, 3)
-    assert batch["x"].dtype == np.uint8
-    assert len(val_split.x) == 10
-    assert len(test_split.x) == 10
-    assert val_split.x.shape == (10, 96, 96, 3)
-
-
 def test_pacs_arrayrecord_conversion_and_loading(tmp_path):
     """convert_pacs writes a DomainBed bundle that create_pacs_federated loads; stale bundles are rejected."""
     from fedig.data.pacs import PACS_PROTOCOL, create_pacs_federated
@@ -344,53 +295,3 @@ def test_download_vlcs_to_arrayrecord_mock(tmp_path):
 
     loader, _, _ = create_vlcs_federated(test_domain="SUN09", data_dir=vlcs_dir, image_size=32, batch_size=2)
     assert next(iter(loader))["x"].shape == (3, 2, 32, 32, 3)
-
-
-def test_fed_isic2019_arrayrecord_conversion_and_loading(tmp_path):
-    """Verify that convert_fed_isic2019 creates valid ArrayRecords and create_fed_isic2019_federated loads them."""
-    from fedig.data.fed_isic2019 import create_fed_isic2019_federated
-    from scripts.convert_fed_isic2019_to_arrayrecord import convert_fed_isic2019
-    from scripts.download_datasets import create_mock_fed_isic2019
-
-    isic_raw = tmp_path / "isic_raw"
-    isic_raw.mkdir()
-    create_mock_fed_isic2019(str(isic_raw))
-
-    ar_out = tmp_path / "isic_ar"
-    ar_out.mkdir()
-
-    # The mock has 2 images per class per center; a 50% stratified holdout keeps 1 of each for validation.
-    convert_fed_isic2019(
-        data_dir=str(isic_raw), output_dir=str(ar_out), image_size=32, test_center="all", val_fraction=0.5
-    )
-
-    for t in range(6):
-        for part in ("train.arrayrecord", "partition.npz", "val.arrayrecord", "test.arrayrecord"):
-            assert (ar_out / f"fed_isic2019_center{t}_{part}").is_file()
-
-    loader, val_split, test_split = create_fed_isic2019_federated(
-        test_center="5",
-        image_size=32,
-        batch_size=2,
-        data_dir=str(ar_out),
-        seed=42,
-        val_fraction=0.5,
-        worker_count=0,
-    )
-
-    assert loader is not None
-    assert loader.num_clients == 5  # leave-one-center-out: every other center is a client
-    assert isinstance(loader, RoundLoader)  # the bundle was used, not the in-memory fallback
-
-    # Test grain iterator
-    batch = next(iter(loader))
-    assert batch["x"].shape == (5, 2, 32, 32, 3)
-    assert batch["x"].dtype == np.uint8
-    assert batch["y"].shape == (5, 2)
-    assert len(test_split.x) == 16  # the whole held-out center
-    assert len(val_split.x) == 5 * 8  # one image per class from each training center
-
-    assert len(val_split.x) > 0
-    assert len(test_split.x) > 0
-    assert val_split.x.shape[1:] == (32, 32, 3)
-    assert test_split.x.shape[1:] == (32, 32, 3)

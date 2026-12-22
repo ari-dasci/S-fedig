@@ -7,11 +7,6 @@ Pipelines:
 * ``domainbed`` (PACS, VLCS), as in DomainBed ``datasets.py``:
   RandomResizedCrop(224, scale=(0.7, 1)) -> RandomHorizontalFlip -> ColorJitter(0.3, 0.3, 0.3, 0.3)
   -> RandomGrayscale(p=0.1). Eval: identity (images are stored at 224x224).
-* ``flamby_isic`` (Fed-ISIC2019), as in FLamby ``fed_isic2019/dataset.py`` (albumentations):
-  RandomScale(0.07) -> Rotate(50) -> RandomBrightnessContrast(0.15, 0.1) -> Flip -> Affine(shear=0.1)
-  -> RandomCrop(200) -> CoarseDropout(1-8 holes of 16x16). Eval: CenterCrop(200).
-  Every op except RandomCrop has albumentations' default p=0.5. The geometric ops are composed into
-  a single inverse map so each output pixel is sampled once (bilinear, reflect-101 borders).
 """
 
 import functools
@@ -23,8 +18,6 @@ import jax
 import jax.numpy as jnp
 
 GRAY_WEIGHTS = jnp.array([0.299, 0.587, 0.114], jnp.float32)
-FLAMBY_ISIC_CROP = 200  # FLamby crops 200px from images whose short side is 224px
-FLAMBY_ISIC_SIZE = 224
 
 
 @dataclass(frozen=True)
@@ -183,67 +176,6 @@ def domainbed_train(rng: jax.Array, img: jax.Array, out_size: int = 224) -> jax.
     return jnp.where(jax.random.bernoulli(k_gray, 0.1), jnp.broadcast_to(_grayscale(x), x.shape), x)
 
 
-# ----------------------------------------------------------------------------- FLamby (Fed-ISIC2019)
-
-
-def flamby_isic_train(rng: jax.Array, img: jax.Array, crop: int = FLAMBY_ISIC_CROP, hole: int = 16) -> jax.Array:
-    ks = jax.random.split(rng, 14)
-    size = img.shape[0]
-
-    def coin(k):
-        return jax.random.bernoulli(k, 0.5)
-
-    # RandomScale(0.07): image resized to int(size * s)
-    s = jnp.where(coin(ks[0]), jax.random.uniform(ks[1], minval=0.93, maxval=1.07), 1.0)
-    scaled = jnp.floor(size * s)
-    center = (scaled - 1.0) / 2.0
-    # Rotate(50) and Affine(shear=0.1 degrees), both about the image centre
-    theta = jnp.where(coin(ks[2]), jnp.deg2rad(jax.random.uniform(ks[3], minval=-50.0, maxval=50.0)), 0.0)
-    shear = jnp.where(coin(ks[4]), jnp.tan(jnp.deg2rad(jax.random.uniform(ks[5], minval=-0.1, maxval=0.1))), 0.0)
-    # Flip: vertical, horizontal or both
-    flip_mode = jax.random.randint(ks[6], (), 0, 3)
-    do_flip = coin(ks[7])
-    flip_r = jnp.where(do_flip & (flip_mode != 1), -1.0, 1.0)
-    flip_c = jnp.where(do_flip & (flip_mode != 0), -1.0, 1.0)
-    # RandomCrop(crop) inside the scaled image
-    top = jnp.floor(jax.random.uniform(ks[8]) * (scaled - crop + 1))
-    left = jnp.floor(jax.random.uniform(ks[9]) * (scaled - crop + 1))
-
-    # Inverse map: crop -> unshear -> unflip -> unrotate -> unscale
-    r = jnp.arange(crop, dtype=jnp.float32)[:, None] + top - center
-    c = jnp.arange(crop, dtype=jnp.float32)[None, :] + left - center
-    c = c - shear * r
-    r, c = r * flip_r, c * flip_c
-    cos, sin = jnp.cos(theta), jnp.sin(theta)
-    r, c = cos * r + sin * c, -sin * r + cos * c
-    rows = (r + center + 0.5) * size / scaled - 0.5
-    cols = (c + center + 0.5) * size / scaled - 0.5
-    x = _sample(_to_unit_float(img), rows, cols, mode="mirror")
-
-    # RandomBrightnessContrast(0.15, 0.1), brightness relative to the max value
-    alpha = jax.random.uniform(ks[10], minval=0.9, maxval=1.1)
-    beta = jax.random.uniform(ks[11], minval=-0.15, maxval=0.15)
-    x = jnp.where(coin(ks[12]), jnp.clip(x * alpha + beta, 0.0, 1.0), x)
-
-    # CoarseDropout: 1-8 black hole x hole squares
-    k_holes, k_n, k_pos = jax.random.split(ks[13], 3)
-    n_holes = jax.random.randint(k_n, (), 1, 9)
-    pos = jax.random.randint(k_pos, (8, 2), 0, crop - hole + 1)
-    rr = jnp.arange(crop)[None, :, None]
-    cc = jnp.arange(crop)[None, None, :]
-    in_hole = (rr >= pos[:, 0, None, None]) & (rr < pos[:, 0, None, None] + hole)
-    in_hole &= (cc >= pos[:, 1, None, None]) & (cc < pos[:, 1, None, None] + hole)
-    in_hole &= (jnp.arange(8) < n_holes)[:, None, None]
-    holes = jnp.any(in_hole, axis=0)[..., None] & coin(k_holes)
-    return jnp.where(holes, 0.0, x)
-
-
-def center_crop(x: jax.Array, crop: int = FLAMBY_ISIC_CROP) -> jax.Array:
-    h, w = x.shape[-3], x.shape[-2]
-    top, left = (h - crop) // 2, (w - crop) // 2
-    return x[..., top : top + crop, left : left + crop, :]
-
-
 @functools.lru_cache(maxsize=None)
 def get_augmentation(name: str, image_size: int) -> Augmentation | None:
     """Cached so the same object (and compiled kernels keyed on it) is reused across calls."""
@@ -251,10 +183,4 @@ def get_augmentation(name: str, image_size: int) -> Augmentation | None:
         return None
     if name == "domainbed":
         return Augmentation(name, _per_sample(functools.partial(domainbed_train, out_size=image_size)))
-    if name == "flamby_isic":
-        # Crop and hole sizes keep FLamby's proportions when images are stored at another resolution.
-        crop = round(image_size * FLAMBY_ISIC_CROP / FLAMBY_ISIC_SIZE)
-        hole = max(1, round(16 * crop / FLAMBY_ISIC_CROP))
-        train = functools.partial(flamby_isic_train, crop=crop, hole=hole)
-        return Augmentation(name, _per_sample(train), functools.partial(center_crop, crop=crop))
     raise ValueError(f"Unknown augmentation: {name}")

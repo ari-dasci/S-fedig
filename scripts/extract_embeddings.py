@@ -1,20 +1,17 @@
 """Extract frozen ImageNet ResNet-50 (ResNet-18 for DomainBed datasets) embeddings in JAX (on the GPU when available).
 
 Uses :class:`fedig.models.resnet.ResNet50Backbone` with torchvision's ``IMAGENET1K_V2`` weights (via
-``timm/resnet50.tv2_in1k``), the weights behind the torch-CPU ``scripts/extract_waterbirds_embeddings.py``, so all
-embedding benchmarks share one feature extractor (checked against torchvision in ``tests/test_resnet50.py``).
+``timm/resnet50.tv2_in1k``), checked against torchvision in ``tests/test_resnet50.py``.
 Images stay uint8 up to the device; /255 + ImageNet normalization run inside the jitted forward pass.
 
-    uv run python scripts/extract_embeddings.py --dataset celeba      # from the CelebA ArrayRecord bundle
-    uv run python scripts/extract_embeddings.py --dataset spawrious   # every Spawrious image (all benchmarks)
     uv run python scripts/extract_embeddings.py --dataset waterbirds  # from metadata.csv + images (JAX re-extraction)
-    uv run python scripts/extract_embeddings.py --dataset covid_cxr   # ResNet-18, every DomainBed bundle found
+    uv run python scripts/extract_embeddings.py --dataset pacs        # ResNet-18, every DomainBed bundle found
+    uv run python scripts/extract_embeddings.py --dataset vlcs        # ResNet-18, every DomainBed bundle found
     uv run --extra text python scripts/extract_embeddings.py --dataset civil_comments  # DistilBERT [CLS]
 
 Outputs (next to the source data unless ``--output``):
-  * celeba / waterbirds: ``<name>_resnet50.npz`` with ``{train,val,test}_{x,y,groups}`` (the Waterbirds layout)
-  * spawrious: ``spawrious_resnet50.npz`` with ``x``, ``y`` and the per-record ``cls/loc/folder/rank`` metadata
-  * pacs / vlcs / covid_cxr: ``<name>_<test>_resnet18.npz`` per leave-one-domain-out bundle, with
+  * waterbirds: ``waterbirds_resnet50_jax.npz`` with ``{train,val,test}_{x,y,groups}``
+  * pacs / vlcs: ``<name>_<test>_resnet18.npz`` per leave-one-domain-out bundle, with
     ``{train,val,test}_{x,y}``, the client ``offsets`` and the bundle's split metadata (ImageNet torchvision
     ResNet-18 weights, eval-mode BatchNorm: the frozen-backbone / linear-probe setting of Salaudeen et al.)
   * civil_comments: ``civil_comments_distilbert.npz`` with ``x`` (768-d [CLS] of ``distilbert-base-uncased``, at most
@@ -103,39 +100,6 @@ def arrayrecord_reader(path: str, image_size: int):
         return np.stack([r["x"] for r in recs]), np.array([r["y"] for r in recs], np.int32)
 
     return len(src), get_batch
-
-
-def extract_celeba(data_dir: str | None, batch_size: int, feature_fn: Callable) -> tuple[str, dict[str, np.ndarray]]:
-    from fedig.data.celeba import CELEBA_EMBEDDINGS, resolve_celeba_dir
-
-    root = resolve_celeba_dir(data_dir)
-    meta_path = os.path.join(root or "", "celeba_partition.npz")
-    if not os.path.isfile(meta_path):
-        raise FileNotFoundError("CelebA bundle not found; run scripts/convert_celeba_to_arrayrecord.py first.")
-    meta = np.load(meta_path)
-    image_size = int(meta["image_size"])
-    out = {}
-    for split in ("train", "val", "test"):
-        print(f"  CelebA {split} ...")
-        n, get_batch = arrayrecord_reader(os.path.join(root, f"celeba_{split}.arrayrecord"), image_size)
-        out[f"{split}_x"], out[f"{split}_y"] = extract(n, get_batch, feature_fn, batch_size)
-        out[f"{split}_groups"] = np.asarray(meta[f"{split}_groups"], np.int32)
-    return os.path.join(root, CELEBA_EMBEDDINGS), out
-
-
-def extract_spawrious(data_dir: str | None, batch_size: int, feature_fn: Callable) -> tuple[str, dict[str, np.ndarray]]:
-    from fedig.data.spawrious import SPAWRIOUS_EMBEDDINGS, resolve_spawrious_dir
-
-    root = resolve_spawrious_dir(data_dir)
-    meta_path = os.path.join(root or "", "spawrious_partition.npz")
-    if not os.path.isfile(meta_path):
-        raise FileNotFoundError("Spawrious bundle not found; run scripts/convert_spawrious_to_arrayrecord.py first.")
-    meta = np.load(meta_path)
-    print("  Spawrious (all images) ...")
-    n, get_batch = arrayrecord_reader(os.path.join(root, "spawrious_train.arrayrecord"), int(meta["image_size"]))
-    out = dict(zip(("x", "y"), extract(n, get_batch, feature_fn, batch_size)))
-    out.update({k: np.asarray(meta[k]) for k in ("cls", "loc", "folder", "rank")})
-    return os.path.join(root, SPAWRIOUS_EMBEDDINGS), out
 
 
 def extract_waterbirds(
@@ -259,7 +223,7 @@ def extract_civil_comments(
     return os.path.join(root, CIVIL_COMMENTS_EMBEDDINGS), arrays
 
 
-EXTRACTORS = {"celeba": extract_celeba, "spawrious": extract_spawrious, "waterbirds": extract_waterbirds}
+EXTRACTORS = {"waterbirds": extract_waterbirds}
 
 
 def main() -> None:

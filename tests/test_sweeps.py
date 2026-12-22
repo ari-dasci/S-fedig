@@ -358,9 +358,7 @@ def test_config_variant_names_selection_start():
     from sweeps.common import config_variant
 
     const = dict(lr_schedule="constant")
-    assert config_variant(ExperimentConfig(dataset="celeba", **const)) == "embeddings-sel50"
-    spawrious = ExperimentConfig(dataset="spawrious", env_partition="beta_skew", **const)
-    assert config_variant(spawrious) == "embeddings-beta_skew-sel50"
+    assert config_variant(ExperimentConfig(dataset="pacs", input_mode="embeddings", **const)) == "embeddings"
     assert config_variant(ExperimentConfig(dataset="waterbirds", **const)) == ""
 
 
@@ -386,9 +384,9 @@ def test_fixed_lr_and_optimizer_are_not_sampled(tmp_path):
     # Fixed values name the study / config for every dataset; nothing fixed keeps existing names.
     const = dict(lr_schedule="constant")
     assert config_variant(ExperimentConfig(dataset="waterbirds", **const), fixed) == "adam-lr5e-05"
-    celeba = ExperimentConfig(dataset="celeba", **const)
-    assert config_variant(celeba, {"learning_rate": 5e-5}) == "embeddings-sel50-lr5e-05"
-    assert config_variant(celeba, {}) == "embeddings-sel50"
+    pacs_emb = ExperimentConfig(dataset="pacs", input_mode="embeddings", **const)
+    assert config_variant(pacs_emb, {"learning_rate": 5e-5}) == "embeddings-lr5e-05"
+    assert config_variant(pacs_emb, {}) == "embeddings"
     assert config_variant(ExperimentConfig(dataset="waterbirds"), fixed) == "cos-adam-lr5e-05"
 
     storage = f"sqlite:///{tmp_path}/fixed.db"
@@ -446,7 +444,7 @@ def test_benchmark_args_shared_by_entry_points():
     from fedig.config import ExperimentConfig
     from sweeps.sweep import build_parser
 
-    argv = ["--input-mode", "images", "--val-source", "test_holdout", "--label-noise", "0.25", "--remat"]
+    argv = ["--input-mode", "embeddings", "--val-source", "test_env", "--remat"]
     # Runner CLI, sweep / export parser, and a bare parser as run_best_configs uses.
     for parser, extra in [
         (cli_parser(), []),
@@ -455,8 +453,8 @@ def test_benchmark_args_shared_by_entry_points():
     ]:
         kwargs = benchmark_kwargs(parser.parse_args(argv + extra))
         assert set(kwargs) == set(BENCHMARK_FIELDS)
-        cfg = ExperimentConfig(dataset="spawrious", **kwargs)
-        assert (cfg.input_mode, cfg.val_source, cfg.label_noise, cfg.remat) == ("images", "test_holdout", 0.25, True)
+        cfg = ExperimentConfig(dataset="synth01", **kwargs)
+        assert (cfg.input_mode, cfg.val_source, cfg.remat) == ("embeddings", "test_env", True)
 
 
 def test_schedule_options_name_studies_and_reach_every_entry_point():
@@ -552,7 +550,6 @@ def test_synth01_sweeps_like_colored_mnist():
     from sweeps.sweep import search_space
 
     for m in ("fedig", "fediir", "vrex"):
-        for d in ("synth01", "synth01_l", "synth02_c"):
-            assert search_space(m, d) is search_space(m, "irm_prob_colored_mnist")
+        assert search_space(m, "synth01") is search_space(m, "irm_prob_colored_mnist")
     cfg = ExperimentConfig(dataset="synth01", val_source="test_env", rounds=1000, warmup_rounds=50)
     assert config_variant(cfg).startswith("testenv")

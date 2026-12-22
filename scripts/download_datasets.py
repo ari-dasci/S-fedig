@@ -873,50 +873,6 @@ def download_fed_isic2019(
             test_center=test_center,
         )
 
-    # Pre-download EfficientNet-B0 ImageNet weights while internet is available
-    weights_dir = os.environ.get("FEDIG_MODELS_DIR") or os.path.expanduser("~/.cache/fedig/models")
-    os.makedirs(weights_dir, exist_ok=True)
-    weights_path = os.path.join(weights_dir, "efficientnet_b0.safetensors")
-    if not os.path.isfile(weights_path) and not mock:
-        from fedig.models.efficientnet import EFFICIENTNET_B0_SAFETENSORS_URL
-
-        print(f"Pre-downloading EfficientNet-B0 ImageNet pretrained weights into {weights_path}...")
-        _download_file(EFFICIENTNET_B0_SAFETENSORS_URL, weights_path)
-
-    return target_dir
-
-
-def download_celeba(
-    data_dir: str,
-    force: bool = False,
-    mock: bool = False,
-    to_arrayrecord: bool = False,
-    image_size: int = 224,
-) -> str:
-    """Download the flwrlabs/celeba parquet shards (11.7 GB) into data_dir/celeba (and optionally pack them)."""
-    target_dir = os.path.join(data_dir, "celeba")
-    shard_dir = os.path.join(target_dir, "img_align+identity+attr")
-    os.makedirs(shard_dir, exist_ok=True)
-    if mock:
-        create_mock_celeba(target_dir)
-    elif not _hf_download(CELEBA_HF_REPO, target_dir, allow_patterns="img_align+identity+attr/*.parquet"):
-        for split, n in CELEBA_SHARDS.items():
-            for i in range(n):
-                name = f"{split}-{i:05d}-of-{n:05d}.parquet"
-                dest = os.path.join(shard_dir, name)
-                if os.path.isfile(dest) and not force:
-                    continue
-                url = (
-                    f"https://huggingface.co/datasets/{CELEBA_HF_REPO}/resolve/main/img_align%2Bidentity%2Battr/{name}"
-                )
-                if not _download_file(url, dest):
-                    raise RuntimeError(f"Failed to download CelebA shard {url}")
-    if to_arrayrecord:
-        from scripts.convert_celeba_to_arrayrecord import convert_celeba
-
-        convert_celeba(data_dir=target_dir, output_dir=target_dir, image_size=image_size)
-    _predownload_resnet18(mock, resnet50=True)
-    print(f"CelebA ready at: {target_dir}")
     return target_dir
 
 
@@ -1078,9 +1034,8 @@ def download_all(
     to_arrayrecord: bool = False,
     image_size: int = 64,
     test_domain: str | None = None,
-    test_center: int | str = "all",
 ) -> dict[str, str]:
-    """Download and prepare all benchmark datasets (MNIST, PACS, VLCS, Waterbirds, Camelyon17, Fed-ISIC-2019)."""
+    """Download and prepare all benchmark datasets (MNIST, PACS, VLCS, Waterbirds, CivilComments)."""
     results = {}
     print(f"Target data directory: {data_dir}\n")
 
@@ -1104,23 +1059,15 @@ def download_all(
         test_domain="all",
     )
     results["waterbirds"] = download_waterbirds(data_dir, unpack=unpack, force=force, mock=mock)
-    results["camelyon17"] = download_camelyon17(data_dir, unpack=unpack, force=force, mock=mock)
-    results["fed_isic2019"] = download_fed_isic2019(
-        data_dir,
-        unpack=unpack,
-        force=force,
-        mock=mock,
-        to_arrayrecord=to_arrayrecord,
-        image_size=224 if image_size == 64 else image_size,
-        test_center=test_center,
-    )
+    if not mock:
+        results["civil_comments"] = download_civil_comments(data_dir, force=force)
 
     return results
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="FedIG Dataset Downloader: Download and prepare PACS, VLCS, Waterbirds, Camelyon17, and MNIST.",
+        description="FedIG Dataset Downloader: Download and prepare MNIST, PACS, VLCS, Waterbirds, and CivilComments.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
@@ -1138,13 +1085,8 @@ def main():
             "mnist",
             "pacs",
             "vlcs",
-            "covid_cxr",
             "civil_comments",
             "waterbirds",
-            "camelyon17",
-            "fed_isic2019",
-            "celeba",
-            "spawrious",
         ],
         help="Dataset to download, or 'all' for all benchmarks",
     )
@@ -1213,7 +1155,6 @@ def main():
             to_arrayrecord=args.to_arrayrecord,
             image_size=args.image_size,
             test_domain=args.test_domain,
-            test_center=args.test_center,
         )
     elif args.dataset == "mnist":
         download_mnist(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
@@ -1237,39 +1178,10 @@ def main():
             image_size=224 if args.image_size == 64 else args.image_size,
             test_domain=args.test_domain or "all",
         )
-    elif args.dataset == "covid_cxr":
-        download_covid_cxr(
-            target_data_dir,
-            force=args.force,
-            to_arrayrecord=args.to_arrayrecord,
-            image_size=224 if args.image_size == 64 else args.image_size,
-            test_domain=args.test_domain or "covid_chestxray,covid_qu_ex",
-        )
     elif args.dataset == "civil_comments":
         download_civil_comments(target_data_dir, force=args.force)
     elif args.dataset == "waterbirds":
         download_waterbirds(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
-    elif args.dataset == "camelyon17":
-        download_camelyon17(target_data_dir, unpack=unpack, force=args.force, mock=args.mock)
-    elif args.dataset in ("celeba", "spawrious"):
-        fn = download_celeba if args.dataset == "celeba" else download_spawrious
-        fn(
-            target_data_dir,
-            force=args.force,
-            mock=args.mock,
-            to_arrayrecord=args.to_arrayrecord,
-            image_size=224 if args.image_size == 64 else args.image_size,
-        )
-    elif args.dataset == "fed_isic2019":
-        download_fed_isic2019(
-            target_data_dir,
-            unpack=unpack,
-            force=args.force,
-            mock=args.mock,
-            to_arrayrecord=args.to_arrayrecord,
-            image_size=224 if args.image_size == 64 else args.image_size,
-            test_center=args.test_center,
-        )
 
     print("\nDataset preparation finished successfully.")
 

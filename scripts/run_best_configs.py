@@ -52,14 +52,11 @@ DEFAULT_BEST_CONFIGS = {
 
 
 def _model_of(args: argparse.Namespace, dataset: str) -> str:
-    """--model, else ResNet-50 for CelebA / Spawrious, the MLP head for CivilComments, the small CNN for Colored MNIST
-    (the sweeps' default) and ResNet-18 otherwise."""
+    """--model, else the MLP head for CivilComments, the small CNN for Colored MNIST (the sweeps' default), and
+    ResNet-18 otherwise."""
     return args.model or {
-        "celeba": "resnet50",
-        "spawrious": "resnet50",
         "civil_comments": "mlp",
         "irm_prob_colored_mnist": "simple_cnn",
-        "prob_colored_mnist": "simple_cnn",
     }.get(dataset, "resnet18")
 
 
@@ -167,7 +164,7 @@ def main():
         "--model",
         type=str,
         default=None,
-        choices=["simple_cnn", "resnet18", "resnet50", "resnet50_v1", "efficientnet_b0", "efficientnet", "mlp"],
+        choices=["simple_cnn", "resnet18", "resnet50", "resnet50_v1", "mlp"],
         help="Backbone architecture",
     )
     parser.add_argument(
@@ -187,15 +184,13 @@ def main():
     parser.add_argument("--pretrained", action="store_true", help="ImageNet-pretrained backbone")
     parser.add_argument("--norm-type", type=str, default="batch_norm", choices=["batch_norm", "group_norm"])
     parser.add_argument("--freeze-bn", action="store_true")
-    parser.add_argument(
-        "--augmentation", type=str, default="auto", choices=["auto", "none", "domainbed", "flamby_isic"]
-    )
+    parser.add_argument("--augmentation", type=str, default="auto", choices=["auto", "none", "domainbed"])
     parser.add_argument(
         "--metric",
         type=str,
         default=None,
         choices=["val_loss_ema", "val_loss", "val_acc", "val_wga", "val_bal_acc"],
-        help="Model selection metric (default: per dataset, val_acc for PACS, val_loss_ema for Fed-ISIC2019)",
+        help="Model selection metric (default: per dataset, e.g. val_acc for PACS/VLCS)",
     )
     parser.add_argument(
         "--precision",
@@ -216,9 +211,9 @@ def main():
     parser.add_argument(
         "--skew-mode",
         type=str,
-        default="unidirectional",
-        choices=["unidirectional", "bidirectional", "extreme", "groups"],
-        help="Client correlation skew mode for Waterbirds / CelebA / Spawrious beta_skew",
+        default="extreme",
+        choices=["extreme"],
+        help="Client correlation skew mode for Waterbirds (extreme Beta(0.5, 0.5))",
     )
     add_benchmark_args(parser)
     parser.add_argument("--fixed-lr", type=float, default=None, help="Learning rate held fixed in the sweep")
@@ -229,7 +224,7 @@ def main():
         "--test-domain",
         type=str,
         default=None,
-        help="Held-out domain(s), comma-separated, e.g. 0,1,2,3,4,5 for Fed-ISIC2019 (default: cartoon / 5)",
+        help="Held-out domain(s), comma-separated (default: cartoon for PACS, VOC2007 for VLCS, male_nontoxic for CivilComments)",
     )
     parser.add_argument("--data-dir", type=str, default=None, help="Root dataset storage directory")
     parser.add_argument("--wandb-project", type=str, default="fedig-best-configs", help="W&B project name")
@@ -268,26 +263,20 @@ def main():
 
     for d in datasets:
         n_clients = args.clients
-        if n_clients is None:
-            pass
-        elif d in DOMAINBED_DATASETS and n_clients < DOMAINBED_NUM_DOMAINS[d] - 1:
+        if n_clients is not None and d in DOMAINBED_DATASETS and n_clients < DOMAINBED_NUM_DOMAINS[d] - 1:
             n_clients = DOMAINBED_NUM_DOMAINS[d] - 1
-        elif d == "fed_isic2019" and n_clients < 5:
-            n_clients = 5
         default_domain = DEFAULT_TEST_DOMAIN.get(d)
         test_domains = [t.strip() for t in args.test_domain.split(",")] if args.test_domain else [default_domain]
         model = _model_of(args, d)
-        if (d in DOMAINBED_DATASETS or d == "fed_isic2019") and model == "simple_cnn":
+        if d in DOMAINBED_DATASETS and model == "simple_cnn":
             model = "resnet18"
 
         batch_size = args.batch_size
-        if d == "fed_isic2019" and batch_size == 64:
-            batch_size = 16
-        elif d in DOMAINBED_DATASETS and batch_size == 64:
+        if d in DOMAINBED_DATASETS and batch_size == 64:
             batch_size = 32
 
         eval_batch_size = args.eval_batch_size
-        if (d in DOMAINBED_DATASETS or d == "fed_isic2019") and eval_batch_size == 256:
+        if d in DOMAINBED_DATASETS and eval_batch_size == 256:
             eval_batch_size = 64
 
         for m, test_domain in itertools.product(methods, test_domains):

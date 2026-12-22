@@ -29,9 +29,9 @@ def main() -> None:
     parser.add_argument(
         "--dataset",
         default="vlcs",
-        choices=["pacs", "vlcs", "covid_cxr", "civil_comments", "fed_isic2019", "camelyon17", "celeba", "spawrious"],
+        choices=["pacs", "vlcs", "civil_comments"],
     )
-    parser.add_argument("--input-mode", default="images", choices=["images", "embeddings"], help="CelebA/Spawrious")
+    parser.add_argument("--input-mode", default="images", choices=["images", "embeddings"])
     parser.add_argument("--test-domain", default=None)
     parser.add_argument("--data-dir", default=None)
     parser.add_argument("--batches", type=int, default=4, help="Eval batches to compare (>= 2 to hit the bug).")
