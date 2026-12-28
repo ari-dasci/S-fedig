@@ -13,10 +13,6 @@ _DEFAULT_SEARCH_PATHS = [
     "./data",
     os.path.expanduser("~/data/MNIST/raw"),
     os.path.expanduser("~/data/MNIST"),
-    os.path.expanduser("~/Documentos/data/MNIST/raw"),
-    os.path.expanduser("~/Documentos/data/MNIST"),
-    os.path.expanduser("~/Documentos/fed-causal-reweighting/data/MNIST/raw"),
-    os.path.expanduser("~/Documentos/fed-causal-reweighting/data/MNIST"),
 ]
 
 
@@ -44,7 +40,7 @@ def resolve_mnist_dir(custom_path: str | None = None) -> str | None:
                 os.path.join(expanded_custom, "MNIST"),
             ]
         )
-    for env_var in ["DATA_DIR", "FEDIG_DATA_DIR", "FEDDACI_DATA_DIR"]:
+    for env_var in ["DATA_DIR", "FEDIG_DATA_DIR"]:
         env_val = os.environ.get(env_var)
         if env_val:
             expanded_env = os.path.abspath(os.path.expanduser(env_val))

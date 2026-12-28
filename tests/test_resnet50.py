@@ -58,16 +58,3 @@ def test_resnet50_classifier_and_remat():
         outs.append(np.asarray(model(x)))
     assert outs[0].shape == (2, 4)
     np.testing.assert_allclose(outs[0], outs[1], rtol=1e-5, atol=1e-5)
-
-
-def test_resnet50_v1_weights_option(monkeypatch):
-    import fedig.models.resnet as resnet
-    from fedig.models import create_model
-
-    seen = []
-    monkeypatch.setattr(resnet, "_load_pretrained", lambda backbone, url, filename, name, cache_dir: seen.append(url))
-    create_model("resnet50_v1", num_classes=4, pretrained=True, rngs=nnx.Rngs(0))
-    create_model("resnet50", num_classes=4, pretrained=True, rngs=nnx.Rngs(0))
-    assert seen == [resnet.RESNET50_V1_SAFETENSORS_URL, resnet.RESNET50_SAFETENSORS_URL]
-    with pytest.raises(ValueError):
-        ResNet50Backbone(weights="v3", rngs=nnx.Rngs(0))

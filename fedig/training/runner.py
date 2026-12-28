@@ -261,7 +261,6 @@ def run_training(
             state.model_state,
             eval_set,
             config.num_classes,
-            loss_type=config.loss_type,
             compute_dtype=compute_dtype_of(config),
             normalize_mean=mean,
             normalize_std=std,

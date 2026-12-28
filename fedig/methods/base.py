@@ -9,11 +9,6 @@ import jax.numpy as jnp
 import optax
 from flax import nnx
 
-ISIC2019_FLAMBY_ALPHA = jnp.array(
-    [5.5813, 2.0472, 7.0204, 26.1194, 9.5369, 101.0707, 92.5224, 38.3443],
-    dtype=jnp.float32,
-)
-
 IMAGENET_MEAN = jnp.array([0.485, 0.456, 0.406], dtype=jnp.float32)
 IMAGENET_STD = jnp.array([0.229, 0.224, 0.225], dtype=jnp.float32)
 
@@ -31,37 +26,13 @@ def cross_entropy_loss(
     return jnp.mean(sample_losses)
 
 
-def weighted_focal_loss(
-    logits: jnp.ndarray,
-    labels: jnp.ndarray,
-    alpha: jnp.ndarray | None = None,
-    gamma: float = 2.0,
-    reduction: str = "mean",
-) -> jnp.ndarray:
-    """Weighted Focal Loss as formulated in FLamby for ISIC-2019."""
-    if alpha is None:
-        alpha = ISIC2019_FLAMBY_ALPHA
-    log_probs = jax.nn.log_softmax(logits, axis=-1)
-    logpt = jnp.take_along_axis(log_probs, labels[..., None], axis=-1)[..., 0]
-    pt = jnp.exp(logpt)
-    sample_losses = -alpha[labels] * ((1.0 - pt) ** gamma) * logpt
-    if reduction == "none":
-        return sample_losses
-    return jnp.mean(sample_losses)
-
-
 def compute_loss(
     logits: jnp.ndarray,
     labels: jnp.ndarray,
-    num_classes: int,
-    loss_type: str = "cross_entropy",
-    alpha: jnp.ndarray | None = None,
-    gamma: float = 2.0,
+    num_classes: int | None = None,
     reduction: str = "mean",
 ) -> jnp.ndarray:
-    """Unified loss dispatcher supporting cross-entropy and weighted focal loss."""
-    if loss_type in ("focal", "weighted_focal"):
-        return weighted_focal_loss(logits, labels, alpha=alpha, gamma=gamma, reduction=reduction)
+    """Multi-class cross-entropy loss."""
     return cross_entropy_loss(logits, labels, num_classes, reduction=reduction)
 
 
@@ -127,7 +98,6 @@ class BaseFederatedMethod(ABC):
         learning_rate: float = 0.01,
         optimizer: optax.GradientTransformation | None = None,
         compute_dtype: jnp.dtype = jnp.bfloat16,
-        loss_type: str = "cross_entropy",
         normalize_mean: jnp.ndarray | None = None,
         normalize_std: jnp.ndarray | None = None,
         freeze_bn: bool = False,
@@ -137,7 +107,6 @@ class BaseFederatedMethod(ABC):
         self.penalty_anneal_rounds = penalty_anneal_rounds
         self.num_classes = num_classes
         self.compute_dtype = compute_dtype
-        self.loss_type = loss_type
         self.normalize_mean = normalize_mean
         self.normalize_std = normalize_std
         self.optimizer = optimizer if optimizer is not None else optax.adam(learning_rate)
@@ -174,7 +143,7 @@ class BaseFederatedMethod(ABC):
         return preprocess_model_input(x, self.compute_dtype, self.normalize_mean, self.normalize_std)
 
     def loss(self, logits: jnp.ndarray, labels: jnp.ndarray) -> jnp.ndarray:
-        return compute_loss(logits, labels, self.num_classes, loss_type=self.loss_type)
+        return compute_loss(logits, labels, self.num_classes)
 
     def apply(self, params: Any, model_state: Any, x: jnp.ndarray, **kwargs: Any) -> tuple[Any, Any]:
         """Training-mode forward pass. Returns (model output, updated model_state)."""

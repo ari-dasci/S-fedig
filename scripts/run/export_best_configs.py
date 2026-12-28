@@ -2,13 +2,13 @@
 
 Pass the same study-defining options as the sweep (dataset, test domain, rounds, clients, batch size):
 
-    uv run python scripts/export_best_configs.py --datasets pacs --test-domain cartoon --rounds 5120 --metric val_acc
+    uv run python scripts/run/export_best_configs.py --datasets pacs --test-domain cartoon --rounds 5120 --metric val_acc
 """
 
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from fedig.cli import benchmark_kwargs  # noqa: E402
 from sweeps.sweep import build_parser, export_best_configs, fixed_params_of  # noqa: E402

@@ -75,7 +75,7 @@ def test_leave_one_group_out(tmp_path):
 def test_seed_runs_use_the_sweep_client_count(tmp_path, monkeypatch):
     """run_best_configs without --clients resolves the same per-dataset count as the sweeps (15, not 3)."""
     spec = importlib.util.spec_from_file_location(
-        "run_best_configs", Path(__file__).resolve().parent.parent / "scripts" / "run_best_configs.py"
+        "run_best_configs", Path(__file__).resolve().parent.parent / "scripts" / "run" / "run_best_configs.py"
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

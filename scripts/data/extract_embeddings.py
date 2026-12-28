@@ -4,10 +4,10 @@ Uses :class:`fedig.models.resnet.ResNet50Backbone` with torchvision's ``IMAGENET
 ``timm/resnet50.tv2_in1k``), checked against torchvision in ``tests/test_resnet50.py``.
 Images stay uint8 up to the device; /255 + ImageNet normalization run inside the jitted forward pass.
 
-    uv run python scripts/extract_embeddings.py --dataset waterbirds  # from metadata.csv + images (JAX re-extraction)
-    uv run python scripts/extract_embeddings.py --dataset pacs        # ResNet-18, every DomainBed bundle found
-    uv run python scripts/extract_embeddings.py --dataset vlcs        # ResNet-18, every DomainBed bundle found
-    uv run --extra text python scripts/extract_embeddings.py --dataset civil_comments  # DistilBERT [CLS]
+    uv run python scripts/data/extract_embeddings.py --dataset waterbirds  # from metadata.csv + images (JAX re-extraction)
+    uv run python scripts/data/extract_embeddings.py --dataset pacs        # ResNet-18, every DomainBed bundle found
+    uv run python scripts/data/extract_embeddings.py --dataset vlcs        # ResNet-18, every DomainBed bundle found
+    uv run --extra text python scripts/data/extract_embeddings.py --dataset civil_comments  # DistilBERT [CLS]
 
 Outputs (next to the source data unless ``--output``):
   * waterbirds: ``waterbirds_resnet50_jax.npz`` with ``{train,val,test}_{x,y,groups}``
@@ -27,7 +27,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import jax
 import jax.numpy as jnp
@@ -149,7 +149,9 @@ def extract_domainbed(
             dirs, [spec.bundle_prefix(domain)], {"protocol": DOMAINBED_PROTOCOL, "test_domain": domain}
         )
         if bundle is None:
-            print(f"  [{domain}] no bundle; run scripts/convert_{dataset}_to_arrayrecord.py --test-domain {domain}")
+            print(
+                f"  [{domain}] no bundle; run scripts/data/convert_{dataset}_to_arrayrecord.py --test-domain {domain}"
+            )
             continue
         meta = np.load(bundle.partition)
         image_size = int(meta["image_size"])

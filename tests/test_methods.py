@@ -8,7 +8,7 @@ import pytest
 from flax import nnx
 
 from fedig.config import ExperimentConfig
-from fedig.methods.base import ISIC2019_FLAMBY_ALPHA, compute_loss, preprocess_model_input, weighted_focal_loss
+from fedig.methods.base import compute_loss, preprocess_model_input
 from fedig.methods.fedavg import FedAvg
 from fedig.methods.fedig import FedIG
 from fedig.methods.fediir import FedIIR
@@ -269,22 +269,6 @@ def test_tracker_selects_on_balanced_accuracy():
         tracker.update(step, step == 3, EvalResult(1.0, acc, None, {}, bal_acc=bal), True, lambda: test)
     results = tracker.results(3)
     assert results["best_round"] == 2 and results["best_val_bal_acc"] == 0.7 and results["test_bal_acc"] == 0.6
-
-
-def test_focal_loss_and_methods():
-    logits = jnp.zeros((4, 8), dtype=jnp.float32)
-    y = jnp.array([0, 1, 5, 7], dtype=jnp.int32)
-    loss_focal = weighted_focal_loss(logits, y, alpha=ISIC2019_FLAMBY_ALPHA, gamma=2.0)
-    assert loss_focal.shape == ()
-    assert loss_focal > 0.0
-    assert not jnp.isnan(compute_loss(logits, y, num_classes=8, loss_type="focal"))
-
-    m = create_model("simple_cnn", num_classes=8, rngs=nnx.Rngs(2))
-    fedig = FedIG(m, 2, num_classes=8, loss_type="focal")
-    x = jnp.ones((2, 4, 28, 28, 3), dtype=jnp.float32)
-    y_cohort = jnp.array([[0, 1, 2, 3], [4, 5, 6, 7]], dtype=jnp.int32)
-    _, met = jax.jit(fedig.step_round)(fedig.init_state(), x, y_cohort, RNG)
-    assert not jnp.isnan(met["loss_mean"])
 
 
 def test_tracker_ignores_checkpoints_before_selection_start():

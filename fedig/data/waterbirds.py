@@ -16,9 +16,6 @@ _DEFAULT_WATERBIRDS_PATHS = [
     os.path.expanduser("~/data/waterbird_complete95_forest2water2"),
     os.path.expanduser("~/data/waterbirds/waterbird_complete95_forest2water2"),
     os.path.expanduser("~/data/waterbirds"),
-    os.path.expanduser("~/Documentos/waterbirds/waterbird_complete95_forest2water2"),
-    os.path.expanduser("~/Documentos/waterbirds"),
-    os.path.expanduser("~/Documentos/datasets/waterbirds"),
 ]
 
 
@@ -54,7 +51,7 @@ def resolve_waterbirds_dir(custom_path: str | None = None) -> str | None:
                 os.path.join(expanded_custom, "waterbirds_v1.0", "waterbird_complete95_forest2water2"),
             ]
         )
-    for env_var in ["DATA_DIR", "FEDIG_DATA_DIR", "FEDDACI_DATA_DIR"]:
+    for env_var in ["DATA_DIR", "FEDIG_DATA_DIR"]:
         env_val = os.environ.get(env_var)
         if env_val:
             expanded_env = os.path.abspath(os.path.expanduser(env_val))

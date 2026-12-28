@@ -19,7 +19,7 @@ from fedig.methods.vrex import CentralizedVReX
 from fedig.models import create_model
 
 IMAGENET_NORMALIZED_DATASETS = (*DOMAINBED_DATASETS, "waterbirds")
-IMAGENET_NORMALIZED_MODELS = ("resnet18", "resnet50", "resnet50_v1")
+IMAGENET_NORMALIZED_MODELS = ("resnet18", "resnet50")
 
 
 def compute_dtype_of(config: ExperimentConfig) -> Any:
@@ -95,7 +95,6 @@ def build_method(
         num_classes=config.num_classes,
         optimizer=build_optimizer(config),
         compute_dtype=compute_dtype_of(config),
-        loss_type=config.loss_type,
         normalize_mean=mean,
         normalize_std=std,
         freeze_bn=config.freeze_bn,

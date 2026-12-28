@@ -78,7 +78,6 @@ def prepare_eval_set(x: Any, y: np.ndarray, groups: np.ndarray | None, batch_siz
 def _eval_kernel(
     graphdef: nnx.GraphDef,
     num_classes: int,
-    loss_type: str,
     compute_dtype: Any,
     mean: tuple[float, ...] | None,
     std: tuple[float, ...] | None,
@@ -96,7 +95,7 @@ def _eval_kernel(
             if eval_transform is not None:
                 xb = eval_transform(xb)
             logits = model(preprocess_model_input(xb, compute_dtype, mean_arr, std_arr))
-            losses = compute_loss(logits, yb, num_classes, loss_type=loss_type, reduction="none")
+            losses = compute_loss(logits, yb, num_classes, reduction="none")
             preds = jnp.argmax(logits, axis=-1).astype(jnp.int32)
             return jnp.sum(losses * mb), jnp.sum((preds == yb) * mb), preds
 
@@ -113,7 +112,7 @@ def _as_tuple(v: Any) -> tuple[float, ...] | None:
 
 
 def balanced_accuracy(y: np.ndarray, preds: np.ndarray) -> float:
-    """Mean recall over the classes present in ``y`` (sklearn ``balanced_accuracy_score``, as FLamby reports)."""
+    """Mean recall over the classes present in ``y`` (equivalent to sklearn ``balanced_accuracy_score``)."""
     classes, y_idx = np.unique(y, return_inverse=True)
     recall = np.bincount(y_idx, weights=preds == y, minlength=len(classes)) / np.bincount(y_idx)
     return float(np.mean(recall)) if len(classes) else 0.0
@@ -125,7 +124,6 @@ def evaluate(
     model_state: Any,
     eval_set: EvalSet,
     num_classes: int,
-    loss_type: str = "cross_entropy",
     compute_dtype: Any = jnp.float32,
     normalize_mean: Any = None,
     normalize_std: Any = None,
@@ -133,14 +131,13 @@ def evaluate(
 ) -> EvalResult:
     """Evaluate on a prepared split: one dispatch per in-memory split, one host transfer in total.
 
-    ``eval_transform`` (e.g. the ISIC center crop) runs on-device before preprocessing.
+    ``eval_transform`` (optional) runs on-device before preprocessing.
     """
     if eval_set.n == 0:
         return EvalResult(0.0, 0.0, None, {})
     kernel = _eval_kernel(
         eval_graphdef,
         num_classes,
-        loss_type,
         compute_dtype,
         _as_tuple(normalize_mean),
         _as_tuple(normalize_std),

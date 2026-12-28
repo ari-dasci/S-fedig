@@ -3,14 +3,14 @@
 Reports steady-state round latency, host data-stall time (prefetch queue waits), peak HBM use,
 evaluation latency and, optionally, a Perfetto / XLA trace. Accepts every ``fedig.cli`` option, e.g.:
 
-    uv run python scripts/profile_h100.py --method fedig --dataset pacs --rounds 64 --rounds-per-step 16 --no-log
+    uv run python scripts/run/profile_h100.py --method fedig --dataset pacs --rounds 64 --rounds-per-step 16 --no-log
 """
 
 import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import jax  # noqa: E402
 import numpy as np  # noqa: E402
@@ -101,7 +101,6 @@ def run_profiling(config: ExperimentConfig, trace_dir: str | None = None, trace_
         upload_s = time.perf_counter() - t0
         args = (method.eval_graphdef, state.params, state.model_state, es, config.num_classes)
         kw = dict(
-            loss_type=config.loss_type,
             compute_dtype=compute_dtype_of(config),
             normalize_mean=mean,
             normalize_std=std,

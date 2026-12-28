@@ -11,11 +11,11 @@ flattens the cache into three Parquet files:
   number of negative weights, i.e. how far the server extrapolates beyond the client mixture). Cached separately in
   ``<out>/raw_lambdas``.
 
-Which runs are canonical is decided later in DuckDB (``scripts/paper_report/schema.sql``), not here.
+Which runs are canonical is decided later in DuckDB (``scripts/analysis/paper_report/schema.sql``), not here.
 
 Usage::
 
-    uv run python scripts/paper_report/dump_wandb.py [--out results/paper] [--workers 16] [--flatten-only]
+    uv run python scripts/analysis/paper_report/dump_wandb.py [--out results/paper] [--workers 16] [--flatten-only]
 """
 
 from __future__ import annotations

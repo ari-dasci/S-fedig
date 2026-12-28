@@ -1,4 +1,4 @@
-"""Command-line entry point shared by ``scripts/run_federated.py`` and ``scripts/run_centralized.py``."""
+"""Command-line entry point for FedIG experiments (used by ``main.py``)."""
 
 import argparse
 import typing

@@ -1,5 +1,6 @@
 """Unit tests for Optuna sweep storage defaults and logging."""
 
+import functools
 import os
 from unittest.mock import MagicMock
 
@@ -11,7 +12,9 @@ from sweeps.common import (
     create_study_with_retry,
     get_optuna_storage,
 )
-from sweeps.fedavg_sweep import make_objective as make_fedavg_objective
+from sweeps.sweep import make_objective, run_sweep
+
+make_fedavg_objective = functools.partial(make_objective, "fedavg")
 
 
 def test_optuna_storage_resolution():
@@ -150,12 +153,11 @@ def test_sweep_custom_metric_and_direction(tmp_path):
     """Verify that run_sweep correctly accepts metric='val_acc' and auto-infers direction='maximize'."""
     import optuna
 
-    from sweeps.fedavg_sweep import run_sweep
-
     db_file = tmp_path / "optuna_acc.db"
     storage_uri = f"sqlite:///{db_file}"
 
     study = run_sweep(
+        method="fedavg",
         dataset="synthetic",
         model="simple_cnn",
         clients=2,
@@ -189,29 +191,29 @@ def test_build_study_name_skew_mode():
     )
 
 
-def test_camelyon_pruner_and_sampler():
-    """Verify get_camelyon_pruner defaults to NopPruner (anti-deadlock) or MedianPruner with 40% grace period."""
+def test_stage2_pruner_and_sampler():
+    """Verify get_pruner defaults to NopPruner (anti-deadlock) or MedianPruner with 40% grace period."""
     import optuna
 
-    from sweeps.common import get_camelyon_pruner, get_camelyon_sampler
+    from sweeps.common import get_pruner, get_stage2_sampler
 
     # Default should be NopPruner to avoid frozen-median pruning deadlock on noisy OOD metrics
-    nop_pruner = get_camelyon_pruner(rounds=100)
+    nop_pruner = get_pruner(rounds=100)
     assert isinstance(nop_pruner, optuna.pruners.NopPruner)
 
     # Explicit median pruner should enforce 40% grace period
-    median_pruner = get_camelyon_pruner(rounds=100, pruner_type="median")
+    median_pruner = get_pruner(rounds=100, pruner_type="median")
     assert isinstance(median_pruner, optuna.pruners.MedianPruner)
     assert median_pruner._n_warmup_steps == 40
     assert median_pruner._n_startup_trials == 5
 
-    sampler = get_camelyon_sampler(d=4, seed=123)
+    sampler = get_stage2_sampler(d=4, seed=123)
     assert isinstance(sampler, optuna.samplers.TPESampler)
     assert sampler._n_startup_trials == 20
     assert sampler._multivariate is True
 
 
-def test_tpe_sampler_isic_and_pacs():
+def test_tpe_sampler():
     """Verify get_tpe_sampler configures multivariate, constant_liar, group, and 10 startup trials."""
     import optuna
 
@@ -294,13 +296,12 @@ def test_two_stage_sweep_execution(tmp_path):
     """Test full execution of two-stage sweep on synthetic dataset with SQLite DB file persistence."""
     import optuna
 
-    from sweeps.fedavg_sweep import run_sweep
-
     cfg_file = tmp_path / "best_synthetic.json"
     db_file = tmp_path / "custom_optuna.db"
 
     # Test that passing a plain path without sqlite:/// works via get_optuna_storage
     study = run_sweep(
+        method="fedavg",
         dataset="synthetic",
         model="simple_cnn",
         clients=2,
@@ -516,8 +517,6 @@ def test_resume_tops_up_to_n_trials_and_retries_failures(monkeypatch, tmp_path):
 
 
 def test_campaign_wandb_group_override():
-    import sys
-
     from sweeps.sweep import base_config, build_parser, sweep_wandb_ids
 
     base = base_config("fedig", "civil_comments", rounds=1, eval_every=1, test_domain="female_toxic", model="mlp")
@@ -534,8 +533,7 @@ def test_campaign_wandb_group_override():
     )
     assert (args.wandb_group, args.wandb_project, args.resume) == ("g", "p", True)
 
-    sys.path.insert(0, "scripts")
-    from run_best_configs import seed_wandb_ids
+    from scripts.run.run_best_configs import seed_wandb_ids
 
     assert seed_wandb_ids("vrex", "civil_comments", "male_toxic", "mlp", "", 4, None)["wandb_group"] == (
         "vrex_civil_comments_male_toxic_mlp"

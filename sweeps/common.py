@@ -179,8 +179,8 @@ def create_study_with_retry(
     raise RuntimeError("Failed to create Optuna study due to persistent SQLite locks.")
 
 
-def get_camelyon_pruner(rounds: int, pruner_type: str = "nop") -> optuna.pruners.BasePruner:
-    """Return pruner for Camelyon17 / Two-Stage Racing.
+def get_pruner(rounds: int, pruner_type: str = "nop") -> optuna.pruners.BasePruner:
+    """Return pruner for Optuna sweeps / Two-Stage Racing.
 
     Defaults to NopPruner() because multi-fidelity epoch pruning on noisy OOD metrics
     causes a frozen-median deadlock (trials 5+ get pruned and the completed pool never updates).
@@ -204,7 +204,7 @@ def get_tpe_sampler(
     group: bool = True,
     constant_liar: bool = True,
 ) -> optuna.samplers.TPESampler:
-    """High-performance TPESampler for vision and clinical benchmarks (Fed-ISIC-2019, PACS, Camelyon17).
+    """High-performance TPESampler for vision and text benchmarks (PACS, VLCS, CivilComments, CMNIST, synth01).
 
     Features:
       - n_startup_trials: Default 10 random exploration trials (ideal for 25-30 trial sweeps).
@@ -230,7 +230,7 @@ def get_sobol_sampler(seed: int = 42) -> optuna.samplers.QMCSampler:
     return optuna.samplers.QMCSampler(qmc_type="sobol", scramble=True, seed=seed, warn_independent_sampling=False)
 
 
-def get_camelyon_sampler(d: int, seed: int = 42) -> optuna.samplers.TPESampler:
+def get_stage2_sampler(d: int, seed: int = 42) -> optuna.samplers.TPESampler:
     """High-startup TPESampler with n_startup_trials >= 5d and multivariate=True."""
     startup_trials = max(10, int(5 * d))
     return optuna.samplers.TPESampler(
@@ -444,8 +444,8 @@ def best_config_path(
 ) -> Path:
     """``configs/best_<dataset>[_<test_domain>].json`` in the repository (hyperparameters tuned per held-out domain).
 
-    A ``variant`` (:func:`config_variant`) adds ``_<variant>[_<skew_mode>]``, so e.g. CelebA embeddings and
-    end-to-end runs, or different skew modes, never share tuned hyperparameters.
+    A ``variant`` (:func:`config_variant`) adds ``_<variant>[_<skew_mode>]``, so e.g. embeddings and
+    end-to-end runs, or different schedule/optimizer settings, never share tuned hyperparameters.
     """
     suffix = f"_{test_domain}" if test_domain else ""
     if variant:

@@ -3,7 +3,7 @@
 synth01 images are rendered from known latents (shape, background, camera, light, position), so a trained model's
 decision can be attributed to them directly:
 
-* ``pack`` (local): pack the counterfactual probe render (``render_blender_shapes.py --variant synth01 --probe 1000``:
+* ``pack`` (local): pack the counterfactual probe render (``scripts/data/render_blender_shapes.py --probe 1000``:
   every probe scene rendered four times, shape x background, all other latents fixed) into
   ``data/synth01_probe/probe.npz``.
 * ``run`` (GPU server): train each method's tuned synth01 config (the seeds' protocol, but to the full 1000-round
@@ -17,9 +17,9 @@ decision can be attributed to them directly:
 
 Usage::
 
-    uv run python scripts/synth01_latents.py pack
-    uv run python scripts/synth01_latents.py run --seeds 0,1,2,3,4          # server
-    uv run --with pandas --with matplotlib python scripts/synth01_latents.py analyze
+    uv run python scripts/analysis/synth01_latents.py pack
+    uv run python scripts/analysis/synth01_latents.py run --seeds 0,1,2,3,4          # server
+    uv run --with pandas --with matplotlib python scripts/analysis/synth01_latents.py analyze
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 BEST = "configs/best_{dataset}_testenv-cos-wu50-anneal250-adam.json"
 NUISANCES = ["cam_az", "cam_el", "cam_dist", "obj_x", "obj_y", "obj_rot", "light_energy", "light_az", "bg_jitter"]
@@ -126,7 +126,7 @@ def run(args: argparse.Namespace) -> None:
             tuned_round = int(params.pop("epochs" if method == "vrex" else "rounds"))
             config = ExperimentConfig(
                 method=method,
-                dataset="blender_shapes" if args.smoke else args.dataset,
+                dataset=args.dataset,
                 data_dir=args.data_dir,
                 seed=seed,
                 rounds=args.rounds,
@@ -370,7 +370,7 @@ def flip_plane(df, path: str) -> None:
 
     One marker per run at its tuned (selected) round, as in the accuracy-on-the-line figures, and the
     invariant / ERM (Bayes) / constant predictors as references. Text is a step larger than ``style()``. Styled like the accuracy-on-the-line figures
-    (``scripts/paper_report/plot_line.py``); writes ``<path>.pdf`` and ``<path>.png``.
+    (``scripts/analysis/paper_report/plot_line.py``); writes ``<path>.pdf`` and ``<path>.png``.
     """
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
@@ -438,7 +438,7 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("pack", "run", "analyze"):
         q = sub.add_parser(name)
-        q.add_argument("--dataset", default="synth01", choices=["synth01", "synth01_l"])
+        q.add_argument("--dataset", default="synth01", choices=["synth01"])
         q.add_argument("--probe", default="data/synth01_probe/probe.npz")
         q.add_argument("--out", default=None, help="default: results/<dataset>/latents")
         q.add_argument("--data-dir", default=None, help="default: data/<dataset>")
@@ -451,9 +451,7 @@ def main() -> None:
             q.add_argument("--rounds", type=int, default=1000)
             q.add_argument("--eval-every", type=int, default=50)
             q.add_argument("--batch", type=int, default=512)
-            q.add_argument(
-                "--smoke", action="store_true", help="CPU code-path check: same images as blender_shapes, small CNN"
-            )
+            q.add_argument("--smoke", action="store_true", help="CPU code-path check: small CNN")
         if name == "analyze":
             q.add_argument("--latents", default=None, help="default: data/<dataset>_raw/latents.csv")
     args = ap.parse_args()

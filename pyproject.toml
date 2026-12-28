@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "fedig"
 version = "0.1.0"
-description = "Add your description here"
+description = "Federated Domain Generalization via Invariances (FedIG) in JAX and Flax NNX"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -24,15 +24,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-embeddings = [
-    "torch>=2.0.0",
-    "torchvision>=0.15.0",
-]
 report = [
-    "duckdb>=1.1",  # scripts/paper_report: W&B dump -> paper tables and accuracy-on-the-line
+    "duckdb>=1.1",  # scripts/analysis/paper_report: W&B dump -> paper tables and accuracy-on-the-line
 ]
 text = [
-    "tokenizers>=0.20",  # scripts/extract_embeddings.py --dataset civil_comments: DistilBERT WordPiece
+    "tokenizers>=0.20",  # scripts/data/extract_embeddings.py --dataset civil_comments: DistilBERT WordPiece
 ]
 
 [dependency-groups]

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 # Ensure fedig root is on sys.path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from fedig.cli import add_benchmark_args, benchmark_kwargs
 from fedig.config import DEFAULT_TEST_DOMAIN, DOMAINBED_DATASETS, DOMAINBED_NUM_DOMAINS, ExperimentConfig
@@ -117,7 +117,7 @@ def _tuned_params(
     if not args.allow_defaults:
         sys.exit(
             f"No tuned config for method={method} dataset={dataset} test={test_domain} (looked in "
-            f"{', '.join(map(str, candidates))}). Run scripts/export_best_configs.py first, "
+            f"{', '.join(map(str, candidates))}). Run scripts/run/export_best_configs.py first, "
             "or pass --allow-defaults to use untuned values."
         )
     return defaults.get(method, {})
@@ -164,7 +164,7 @@ def main():
         "--model",
         type=str,
         default=None,
-        choices=["simple_cnn", "resnet18", "resnet50", "resnet50_v1", "mlp"],
+        choices=["simple_cnn", "resnet18", "resnet50", "mlp"],
         help="Backbone architecture",
     )
     parser.add_argument(

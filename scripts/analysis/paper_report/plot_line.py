@@ -14,7 +14,7 @@ Writes PDF + PNG figures and the plotted points / fits as CSV to ``<out>/figures
 
 Usage::
 
-    uv run --extra report python scripts/paper_report/plot_line.py [--out results/paper]
+    uv run --extra report python scripts/analysis/paper_report/plot_line.py [--out results/paper]
 """
 
 from __future__ import annotations

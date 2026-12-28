@@ -1,31 +1,33 @@
 # FedIG: Federated Domain Generalization via Invariances
 
-High-performance federated domain generalization framework rewritten in **JAX** and **Flax NNX**.
+JAX and Flax NNX implementation of **FedIG** (Federated Domain Generalization via Invariances) together with four baselines and six domain generalization benchmarks.
 
-FedIG replaces the legacy PyTorch architecture with a vectorized, device-agnostic execution pipeline that leverages `jax.vmap` across clients and environments, achieving orders-of-magnitude faster communication rounds while eliminating PyTorch DataLoader IPC overhead.
+Client forward passes, loss evaluations, and backpropagation are vectorized across clients via `jax.vmap` and a single VJP per communication round, paired with Grain/ArrayRecord data loading, on-device augmentation, and `lax.scan` round fusion.
 
 ---
 
-## Key Features
+## Methods
 
-- **JAX & Flax NNX Vectorization**: Client forward passes, loss evaluations, and backpropagation are fully vectorized across clients via `jax.vmap`, enabling concurrent client simulation within unified compute kernels.
-- **Robust Bounded Simplex Projection**: Implements exact closed-form $\chi^2$-KKT dual reweighting $\lambda_k^* = \frac{1}{K} + \frac{R_k - \bar{R}}{2\mu K}$ with projection onto the bounded simplex $\Delta_K(\lambda_{\min}) = \{p : \sum p_i = 1, p_i \ge \lambda_{\min}\}$ and momentum blending.
-- **Pruned Hyperparameters**: Pruned legacy dead configuration options, focusing strictly on relevant variables tuned with Optuna.
-- **Implemented Baselines**:
-  - `fedig`: Federated Domain Generalization via Invariances (formerly AFLREx / FedDoGI / FedDACI).
-  - `fedavg`: Classical Federated Averaging baseline.
-  - `fedsr`: Federated Representation Disentanglement with L2-norm and conditional mutual information regularization.
-  - `fediir`: Federated Invariant Inter-client Risk minimization (second-order client penalty matching).
-  - `vrex`: Centralized Risk Extrapolation baseline with sample variance penalization ($\text{ddof}=1$).
-- **Supported Datasets**:
-  - **PACS** (Photo, Art Painting, Cartoon, Sketch)
-  - **VLCS** (VOC2007, LabelMe, Caltech101, SUN09)
-  - **Waterbirds** (Spurious correlation benchmark with Beta client skew)
-  - **IRM Probabilistic Colored MNIST** ($e_0=0.2, e_1=0.1$, test $e=0.9$, label flip 0.25)
-- **Zero-I/O In-Memory Vectorized Data Loaders**: Contiguous NumPy batch slicing directly yields batches of shape $(K, B, H, W, C)$ and $(K, B)$ ready for JAX JIT kernels.
-- **Configurable Dataset Storage & Automation**: No hardcoded paths; supports `--data-dir`, `DATA_DIR` env vars, and automated dataset downloading (`download_datasets.py`).
-- **Cluster & CPU Compatibility**: Device-agnostic code automatically executes on CPU for local development/testing and scales seamlessly to GPU on SLURM clusters.
-- **Pure W&B Logging**: Clean experiment tracking with Weights & Biases; legacy TensorBoard dependencies removed.
+| Identifier | Method | Summary |
+|---|---|---|
+| `fedig` | **FedIG** | Closed-form $\chi^2$-KKT dual reweighting with bounded simplex projection $\Delta_K(\lambda_{\min})$ and momentum blending |
+| `fedavg` | **FedAvg** | Uniform average of client gradients |
+| `fedsr` | **FedSR** | Representation regularization with L2-norm and conditional mutual information penalties |
+| `fediir` | **FedIIR** | Inter-client invariant risk regularization via second-order gradient alignment |
+| `vrex` | **V-REx** | Centralized risk extrapolation with environmental loss variance penalty ($\text{ddof}=1$) |
+
+## Datasets
+
+| Identifier | Benchmark | Protocol |
+|---|---|---|
+| `pacs` | **PACS** | DomainBed leave-one-domain-out (4 domains, 7 classes, 20% training-domain val holdout) |
+| `vlcs` | **VLCS** | DomainBed leave-one-domain-out (4 domains, 5 classes, 20% training-domain val holdout) |
+| `waterbirds` | **Waterbirds** | Binary spurious-correlation benchmark with extreme `Beta(0.5, 0.5)` client skew |
+| `civil_comments` | **CivilComments** | 16 single-identity × toxicity groups, leave-one-group-out on frozen DistilBERT [CLS] embeddings |
+| `irm_prob_colored_mnist` | **Colored MNIST** | Binary digits with inverted environment colouring (0.25 label noise) |
+| `synth01` | **synth01** | Latent-controlled Blender shapes analogue of Colored MNIST (cube/sphere, 0.20 label noise) |
+
+See [docs/datasets.md](docs/datasets.md), [docs/methods.md](docs/methods.md), [docs/synth01.md](docs/synth01.md), and [docs/architecture.md](docs/architecture.md) for full details.
 
 ---
 
@@ -39,150 +41,168 @@ cd fedig
 uv sync
 ```
 
+Optional extras:
+- `uv sync --extra text` — `tokenizers` for extracting CivilComments DistilBERT embeddings.
+- `uv sync --extra report` — `duckdb` for reproducing paper tables and accuracy-on-the-line figures.
+
 ---
 
 ## Dataset Preparation
 
-Datasets can be automatically downloaded and extracted using the downloader script:
+Set a default storage directory with `DATA_DIR` (or pass `--data-dir` to any command):
 
 ```bash
-# Download all supported datasets to ./data
-uv run python scripts/download_datasets.py --data-dir ./data
-
-# Or download a specific dataset (e.g. PACS)
-uv run python scripts/download_datasets.py --dataset pacs --data-dir ./data
-
-# Generate synthetic mock data for offline smoke testing
-uv run python scripts/download_datasets.py --dataset all --data-dir ./data --mock
+export DATA_DIR=./data
 ```
 
-You can also set the default dataset directory via environment variable:
+Download benchmarks:
+
 ```bash
-export DATA_DIR=~/datasets
+# Download all downloadable datasets (MNIST, PACS, VLCS, Waterbirds, CivilComments)
+uv run python scripts/data/download_datasets.py --data-dir "$DATA_DIR"
+
+# Or download a single dataset
+uv run python scripts/data/download_datasets.py --dataset pacs --data-dir "$DATA_DIR"
+```
+
+Convert DomainBed datasets to ArrayRecord bundles (fast path for training):
+
+```bash
+uv run python scripts/data/convert_pacs_to_arrayrecord.py --data-dir "$DATA_DIR/PACS" --test-domain all
+uv run python scripts/data/convert_vlcs_to_arrayrecord.py --data-dir "$DATA_DIR/VLCS" --test-domain all
+```
+
+Extract frozen backbone embeddings:
+
+```bash
+# Waterbirds (ResNet-50, JAX)
+uv run python scripts/data/extract_embeddings.py --dataset waterbirds --data-dir "$DATA_DIR"
+
+# CivilComments (DistilBERT [CLS], JAX)
+uv run --extra text python scripts/data/extract_embeddings.py --dataset civil_comments --data-dir "$DATA_DIR"
+
+# Optional frozen ResNet-18 embeddings for PACS / VLCS
+uv run python scripts/data/extract_embeddings.py --dataset pacs --data-dir "$DATA_DIR" --test-domain all
+```
+
+Render and pack `synth01` (requires Blender or `bpy`):
+
+```bash
+uv run --script scripts/data/render_blender_shapes.py --n 5000
+uv run python scripts/data/convert_blender_shapes.py
 ```
 
 ---
 
 ## Usage
 
-### 1. Standalone Training
+### Single Run
 
-Run training using `main.py` (all methods) or `scripts/run_federated.py` / `scripts/run_centralized.py`
-(all share the options in `fedig/cli.py`; run with `--help`):
+All methods share `main.py` (run with `--help` for all options):
 
 ```bash
-# Run FedIG on IRM Colored MNIST with Simple CNN
+# FedIG on Colored MNIST
 uv run python main.py --method fedig --dataset irm_prob_colored_mnist --model simple_cnn --rounds 100
 
-# Run FedIG on PACS (held-out domain: sketch) with an ImageNet-pretrained BatchNorm ResNet-18
+# FedIG on PACS (held-out domain: sketch) with pretrained ResNet-18
 uv run python main.py --method fedig --dataset pacs --test-domain sketch --pretrained --rounds 200
 
-# Run FedAvg baseline
+# FedAvg baseline
 uv run python main.py --method fedavg --dataset pacs --model resnet18 --clients 3 --rounds 200
 
-# Run centralized V-REx baseline
-uv run python scripts/run_centralized.py --dataset pacs --model resnet18 --epochs 200
+# Centralized V-REx baseline
+uv run python main.py --method vrex --dataset pacs --model resnet18 --epochs 200
 ```
 
-**PACS protocol (DomainBed).** Leave one domain out; each of the 3 training domains is a client and
-holds out 20% (fixed `split_seed`) for a pooled validation split used for model selection; the held-out
-domain is the test set in full. Pack it once per test domain for the ArrayRecord fast path:
+### Optuna Sweeps
 
 ```bash
-uv run python scripts/convert_pacs_to_arrayrecord.py --data-dir <pacs_dir> --test-domain all
+# Single method sweep
+uv run python -m sweeps.sweep --method fedig --dataset pacs --n-trials 40 --rounds 5120
+
+# Multi-method / multi-dataset sweeps
+uv run python scripts/run/run_all_sweeps.py \
+    --methods fedig,fedavg,fedsr,fediir,vrex \
+    --datasets pacs,vlcs,waterbirds,irm_prob_colored_mnist,synth01 \
+    --n-trials 30
 ```
 
-**Fed-ISIC2019 protocol (leave one center out).** `--test-domain <t>` holds center `t` out as the test set;
-the other 5 centers are clients and each holds out a class-stratified 20% for the pooled validation split.
-The classes are highly imbalanced, so use balanced accuracy (`--metric val_bal_acc`, logged as
-`val/bal_acc` and `test/bal_acc`). Pack one bundle per test center (about 3.5 GB each):
+### Export Best Configs & Multi-Seed Evaluation
+
+Pass the same study-defining flags used for the sweep:
 
 ```bash
-uv run python scripts/convert_fed_isic2019_to_arrayrecord.py --data-dir <isic_dir> --test-center all
+uv run python scripts/run/export_best_configs.py --datasets pacs --test-domain cartoon --rounds 5120 --metric val_acc
+uv run python scripts/run/run_best_configs.py \
+    --methods fedig,fedavg,fedsr,fediir,vrex \
+    --datasets pacs \
+    --test-domain cartoon \
+    --seeds 0,1,2,3,4,5,6,7,8,9 \
+    --rounds 5120 \
+    --metric val_acc
 ```
 
-Bundles converted with another protocol are detected from their metadata and ignored.
-
-**Training augmentation** runs on the accelerator inside the jitted step (`--augmentation auto|none|domainbed|flamby_isic`):
-PACS uses the DomainBed transforms and Fed-ISIC2019 the FLamby transforms (200px random crop for training,
-200px center crop for evaluation).
-
-**Round fusion.** `--rounds-per-step N` runs N communication rounds inside one jitted `lax.scan`
-(default: the largest divisor of `gcd(eval_every, rounds)` up to 32), so the accelerator is not
-idle between rounds. Profile on the GPU with:
+### Leave-One-Domain-Out Pipelines
 
 ```bash
-uv run python scripts/profile_h100.py --method fedig --dataset pacs --rounds 64 --rounds-per-step 16
+# PACS / VLCS / CivilComments (convert/extract -> sweep -> export -> seeds)
+DATASET=pacs ./scripts/run/run_domainbed_loo.sh
+DATASET=vlcs ./scripts/run/run_domainbed_loo.sh
+DATASET=civil_comments ./scripts/run/run_domainbed_loo.sh
+
+# All 16 CivilComments groups held out
+./scripts/run/run_civil_comments_all_domains.sh
 ```
 
-### 2. Optuna Hyperparameter Sweeps
-
-Run Bayesian optimization sweeps using Optuna:
+### Paper Analysis & Tables
 
 ```bash
-# Sweep FedIG hyperparameters on PACS (same as: uv run python -m sweeps.sweep --method fedig ...)
-uv run python scripts/run_sweep.py --method fedig --dataset pacs --n-trials 25 --rounds 100
+# Dump W&B runs, build DuckDB tables, and plot accuracy-on-the-line figures
+uv run python scripts/analysis/paper_report/dump_wandb.py --out results/paper
+uv run --extra report python scripts/analysis/paper_report/build.py --out results/paper
+uv run --extra report python scripts/analysis/paper_report/plot_line.py --out results/paper
 
-# Launch sweeps across all algorithms and datasets
-uv run python scripts/run_all_sweeps.py --methods fedig,fedavg,fedsr,fediir,vrex --datasets pacs,vlcs,waterbirds,irm_prob_colored_mnist --n-trials 20
-```
-
-### 3. Multi-Seed Best Configuration Evaluation
-
-Evaluate tuned configurations across multiple seeds (0-4):
-
-```bash
-uv run python scripts/run_best_configs.py --methods fedig,fedavg,fedsr,fediir,vrex --datasets pacs,vlcs --seeds 0,1,2,3,4 --rounds 200
+# synth01 counterfactual latent attribution (see docs/synth01.md)
+uv run python scripts/data/render_blender_shapes.py --probe 1000
+uv run python scripts/analysis/synth01_latents.py pack
+uv run python scripts/analysis/synth01_latents.py run --seeds 0,1,2,3,4
+uv run --with pandas --with matplotlib python scripts/analysis/synth01_latents.py analyze
+uv run python scripts/analysis/synth01_nuisance_bins.py
 ```
 
 ---
 
-## Running Tests
-
-Run the complete pytest test suite:
+## Development & Tests
 
 ```bash
-uv run pytest
+uv run pytest                 # unit tests (CPU)
+uv run ruff check .           # lint
+uv run ruff format --check .  # format check
 ```
-
-The suite (simplex projection, models, method equivalence tests, data pipelines, download CLI and CPU
-smoke tests) runs on CPU.
 
 ---
 
-## Codebase Organization
+## Repository Structure
 
 ```
-fedig/
+.
+├── main.py                              # Unified CLI entry point (all 5 methods)
 ├── fedig/
-│   ├── cli.py                    # Shared command-line options -> ExperimentConfig
-│   ├── config.py                 # ExperimentConfig dataclass and dataset defaults
-│   ├── logging.py                # Weights & Biases logging wrapper
-│   ├── optim/simplex.py          # Bounded simplex projection and KKT solver
-│   ├── models/
-│   │   ├── simple_cnn.py         # Small CNN backbone + StandardClassifier head
-│   │   ├── resnet.py             # ResNet-18 (BatchNorm default, GroupNorm optional)
-│   │   ├── efficientnet.py       # EfficientNet-B0 (GroupNorm)
-│   │   ├── mlp.py                # MLP for pre-extracted embeddings
-│   │   └── fedsr_model.py        # Probabilistic representation model for FedSR
-│   ├── methods/
-│   │   ├── base.py               # TrainState, losses, preprocessing, client VJP helper
-│   │   ├── fedig.py              # FedIG (adversarial reweighting via chi2-KKT)
-│   │   ├── fedavg.py             # Federated Averaging
-│   │   ├── fedsr.py              # FedSR (representation regularization)
-│   │   ├── fediir.py             # FedIIR (inter-client gradient alignment)
-│   │   └── vrex.py               # Centralized V-REx baseline
-│   ├── data/
-│   │   ├── base.py               # In-memory client source/loader, DatasetSplit
-│   │   ├── arrayrecord.py        # ArrayRecord bundle discovery and loading
-│   │   ├── fl_datasource.py      # Round-indexed Grain source + record codec
-│   │   ├── loader.py             # Grain DataLoader + device prefetcher (fused blocks)
-│   │   └── <dataset>.py          # colored_mnist, pacs, vlcs, waterbirds, camelyon17, fed_isic2019
-│   └── training/
-│       ├── common.py             # Model / optimizer / method builders, fused lax.scan step
-│       ├── evaluation.py         # Device-resident evaluation
-│       └── runner.py             # Training loop and validation-based model selection
-├── sweeps/sweep.py               # Optuna sweeps for every method (registry of search spaces)
-├── scripts/                      # CLIs, converters, profiler and batch runners
-└── tests/
+│   ├── cli.py                           # Shared CLI options -> ExperimentConfig
+│   ├── config.py                        # ExperimentConfig dataclass and dataset defaults
+│   ├── logging.py                       # Weights & Biases logging wrapper
+│   ├── optim/simplex.py                 # Bounded simplex projection and KKT solver
+│   ├── models/                          # simple_cnn, resnet (18/50), mlp, distilbert, fedsr_model
+│   ├── methods/                         # base, fedig, fedavg, fedsr, fediir, vrex
+│   ├── data/                            # Grain/ArrayRecord pipeline, augmentation, 6 dataset loaders
+│   └── training/                        # builders, fused lax.scan step, evaluation, runner
+├── sweeps/
+│   ├── common.py                        # Optuna helpers, study naming, config export paths
+│   └── sweep.py                         # Search spaces and Optuna sweep runner
+├── scripts/
+│   ├── data/                            # Download, ArrayRecord conversion, embedding extraction, synth01 renderer
+│   ├── run/                             # Sweep/seed runners, LOO pipelines, H100 profiler
+│   └── analysis/                        # synth01 latent attribution and paper_report (DuckDB + plots)
+├── docs/                                # architecture.md, datasets.md, methods.md, synth01.md
+└── tests/                               # Unit and smoke tests
 ```

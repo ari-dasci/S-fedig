@@ -1,12 +1,12 @@
-"""Blender shapes: a rendered multi-environment benchmark for accuracy on the (inverse) line.
+"""synth01 (Blender shapes): a rendered latent-controlled analogue of Colored MNIST.
 
-Y = object shape (cube / sphere), S = background colour with P(S = Y) = rho_env, a grey box hides the object with
-probability p_occ (shape-only Bayes ceiling 1 - p_occ / 2), plus camera / light nuisances. Rendered once by
-``scripts/render_blender_shapes.py`` and packed by ``scripts/convert_blender_shapes.py`` into ``blender_shapes.npz``.
+Y = object shape (cube / sphere, 20% label noise), S = background colour with P(S = Y) = rho_env, plus camera / light
+nuisances. Rendered once by ``scripts/data/render_blender_shapes.py`` and packed by
+``scripts/data/convert_blender_shapes.py`` into ``blender_shapes.npz``.
 
 Clients are the ``train_*`` environments; each contributes a fixed 20% holdout to validation (group = client). The
-test split holds every ``test_*`` environment, with group = its index in :func:`blender_shapes_test_envs`, so each
-evaluation reports per-environment OOD accuracy.
+test split holds ``test_flip`` (``SYNTH01_TEST_ENVS``), so each evaluation reports OOD accuracy on the reversed
+correlation environment.
 """
 
 import os
@@ -41,7 +41,7 @@ def load_blender_shapes(data_dir: str | None = None, subdir: str = "blender_shap
     if d is None:
         raise FileNotFoundError(
             f"{BLENDER_SHAPES_FILE} not found (data_dir={data_dir!r}, DATA_DIR, ./data): render it with "
-            "scripts/render_blender_shapes.py and pack it with scripts/convert_blender_shapes.py"
+            "scripts/data/render_blender_shapes.py and pack it with scripts/data/convert_blender_shapes.py"
         )
     with np.load(os.path.join(d, BLENDER_SHAPES_FILE)) as z:
         return {k: z[k] for k in z.files}

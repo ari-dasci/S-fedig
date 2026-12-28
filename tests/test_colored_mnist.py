@@ -165,7 +165,7 @@ def _stored_study(method: str, storage: str, best_round: int) -> None:
 
 
 def _run_best_configs():
-    path = Path(__file__).resolve().parent.parent / "scripts" / "run_best_configs.py"
+    path = Path(__file__).resolve().parent.parent / "scripts" / "run" / "run_best_configs.py"
     spec = importlib.util.spec_from_file_location("run_best_configs", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

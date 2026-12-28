@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # DomainBed leave-one-domain-out pipeline for DATASET=pacs|vlcs|civil_comments, one held-out domain at a time:
-#   convert  ArrayRecord bundle <dataset>_<domain>_*       (scripts/convert_<dataset>_to_arrayrecord.py)
-#   extract  frozen ResNet-18 features of that bundle      (INPUT_MODE=embeddings only; scripts/extract_embeddings.py)
+#   convert  ArrayRecord bundle <dataset>_<domain>_*       (scripts/data/convert_<dataset>_to_arrayrecord.py)
+#   extract  frozen ResNet-18 features of that bundle      (INPUT_MODE=embeddings only; scripts/data/extract_embeddings.py)
 #            civil_comments: DistilBERT features of every comment, once (it has no bundles, nothing to convert)
 #   sweep    Optuna sweeps of every method                 (study <method>-sweep-<dataset>-domain-<domain>-..., own DB)
 #   export   best trial per method -> configs/best_<dataset>_<domain>.json
 #   seeds    best configs over SEEDS                       (wandb group <method>_<dataset>_<domain>_<model>)
 #
 # Usage (from anywhere; every setting below can be overridden through the environment):
-#   ./scripts/run_domainbed_loo.sh                       (PACS; ./scripts/run_pacs_loo.sh is the same)
-#   DATASET=vlcs ./scripts/run_domainbed_loo.sh
-#   DATA_DIR=/raid/data/PACS PARALLEL=2 ./scripts/run_domainbed_loo.sh
-#   DOMAINS="sketch photo" STAGES="export seeds" ./scripts/run_domainbed_loo.sh
-#   DATASET=pacs INPUT_MODE=embeddings ./scripts/run_domainbed_loo.sh   (frozen ResNet-18 + MLP head; studies,
+#   ./scripts/run/run_domainbed_loo.sh                       (PACS)
+#   DATASET=vlcs ./scripts/run/run_domainbed_loo.sh
+#   DATA_DIR=/path/to/PACS PARALLEL=2 ./scripts/run/run_domainbed_loo.sh
+#   DOMAINS="sketch photo" STAGES="export seeds" ./scripts/run/run_domainbed_loo.sh
+#   DATASET=pacs INPUT_MODE=embeddings ./scripts/run/run_domainbed_loo.sh   (frozen ResNet-18 + MLP head; studies,
 #                                    configs and wandb groups get an "embeddings" suffix, so they never mix)
-#   DATASET=civil_comments ./scripts/run_domainbed_loo.sh  (16 identity x toxicity groups; DistilBERT + MLP head)
-#   ./scripts/run_civil_comments_all_domains.sh           (CivilComments, all 16 groups, one W&B group)
+#   DATASET=civil_comments ./scripts/run/run_domainbed_loo.sh  (16 identity x toxicity groups; DistilBERT + MLP head)
+#   ./scripts/run/run_civil_comments_all_domains.sh           (CivilComments, all 16 groups, one W&B group)
 #
 # Campaign options (all optional):
 #   WANDB_GROUP    log every sweep trial and seed run to this one W&B group (names and tags carry method / domain)
@@ -29,7 +29,7 @@
 # in parallel without SQLite lock contention, and a rerun resumes the same studies instead of mixing
 # them with older sweeps. Logs go to ${LOG_DIR}/<domain>.log.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 export PYTHONUNBUFFERED=1  # stream progress through tee and into the logs instead of block-buffering it
 
 DATASET=${DATASET:-pacs}
@@ -82,7 +82,7 @@ has_stage() { [[ " $STAGES " == *" $1 "* ]]; }
 run_domain() {
     local domain=$1
     local storage="sqlite:///${STORAGE_PREFIX}_${domain}.db"
-    local sweep=(uv run python scripts/run_all_sweeps.py "${study_args[@]}" "${train_args[@]}"
+    local sweep=(uv run python scripts/run/run_all_sweeps.py "${study_args[@]}" "${train_args[@]}"
         --test-domain "$domain" --storage "$storage" --resume ${wandb_args[@]+"${wandb_args[@]}"})
     local export_file=() config_file=()
     if [[ -n "${CONFIG_DIR:-}" ]]; then
@@ -98,7 +98,7 @@ run_domain() {
     fi
     if has_stage export && [[ ! -e "$DONE_DIR/$domain.export" ]]; then
         echo "[$domain] exporting best configs -> ${CONFIG_DIR:-configs}/best_${DATASET}_${domain}.json"
-        uv run python scripts/export_best_configs.py "${study_args[@]}" \
+        uv run python scripts/run/export_best_configs.py "${study_args[@]}" \
             --methods "fedig,$BASELINES" --test-domain "$domain" --storage "$storage" \
             ${export_file[@]+"${export_file[@]}"}
         touch "$DONE_DIR/$domain.export"
@@ -111,7 +111,7 @@ run_domain() {
                 continue
             fi
             echo "[$domain] $m best config over seeds $SEEDS"
-            if uv run python scripts/run_best_configs.py --datasets "$DATASET" --model "$MODEL" "${train_args[@]}" \
+            if uv run python scripts/run/run_best_configs.py --datasets "$DATASET" --model "$MODEL" "${train_args[@]}" \
                 --methods "$m" --test-domain "$domain" --seeds "$SEEDS" \
                 --rounds "$ROUNDS" --eval-every "$EVAL_EVERY" --metric "$METRIC" --input-mode "$INPUT_MODE" \
                 ${config_file[@]+"${config_file[@]}"} ${wandb_args[@]+"${wandb_args[@]}"}; then
@@ -129,17 +129,17 @@ mkdir -p "$LOG_DIR" "$DONE_DIR"
 if has_stage convert; then
     for domain in $DOMAINS; do
 		echo "[$domain] converting ArrayRecord bundle"
-        uv run python scripts/convert_"${DATASET}"_to_arrayrecord.py --test-domain "$domain" \
+        uv run python scripts/data/convert_"${DATASET}"_to_arrayrecord.py --test-domain "$domain" \
             ${data_args[@]+"${data_args[@]}"} 2>&1 | tee "$LOG_DIR/convert_${domain}.log"
     done
 fi
 if has_stage extract && [[ $DATASET == civil_comments ]]; then
     echo "extracting DistilBERT features of every comment"
-    uv run --extra text python scripts/extract_embeddings.py --dataset civil_comments \
+    uv run --extra text python scripts/data/extract_embeddings.py --dataset civil_comments \
         ${data_args[@]+"${data_args[@]}"} 2>&1 | tee "$LOG_DIR/extract.log"
 elif has_stage extract; then
     echo "[$DOMAINS] extracting frozen ResNet-18 features"
-    uv run python scripts/extract_embeddings.py --dataset "$DATASET" --test-domain "${DOMAINS// /,}" \
+    uv run python scripts/data/extract_embeddings.py --dataset "$DATASET" --test-domain "${DOMAINS// /,}" \
         ${data_args[@]+"${data_args[@]}"} 2>&1 | tee "$LOG_DIR/extract.log"
 fi
 

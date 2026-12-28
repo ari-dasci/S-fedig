@@ -48,20 +48,19 @@ def create_model(
             remat=remat,
             **dt,
         )
-    elif model_name in ("resnet50", "resnet50_v1"):
+    elif model_name == "resnet50":
         backbone = ResNet50Backbone(
             in_channels=in_channels,
             norm_type=norm_type,
             pretrained=pretrained,
             remat=remat,
-            weights="v1" if model_name == "resnet50_v1" else "v2",
             **dt,
         )
     elif model_name == "mlp":
         backbone = MLPBackbone(in_features=in_channels, hidden_dim=512, **dt)
     else:
         raise ValueError(
-            f"Unknown model architecture: '{model_name}'. Choose 'simple_cnn', 'resnet18', 'resnet50', 'resnet50_v1', or 'mlp'."
+            f"Unknown model architecture: '{model_name}'. Choose 'simple_cnn', 'resnet18', 'resnet50', or 'mlp'."
         )
 
     if is_fedsr:

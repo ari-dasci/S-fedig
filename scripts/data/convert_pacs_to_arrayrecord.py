@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 # Ensure repo root is on sys.path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from fedig.data.domainbed import convert_domainbed_to_arrayrecord, read_domain_records
 from fedig.data.pacs import (
@@ -113,7 +113,7 @@ def convert_pacs(
 
     if not records_by_domain or all(len(recs) == 0 for recs in records_by_domain.values()):
         print("  PACS source not found locally. Downloading from Hugging Face flwrlabs/pacs ...")
-        from scripts.download_datasets import _download_file
+        from scripts.data.download_datasets import _download_file
 
         os.makedirs(target_search_dir, exist_ok=True)
         download_target = os.path.join(target_search_dir, "pacs.parquet")

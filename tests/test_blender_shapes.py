@@ -16,7 +16,7 @@ N = 50  # images per environment
 
 
 def _render_module():
-    path = Path(__file__).resolve().parent.parent / "scripts" / "render_blender_shapes.py"
+    path = Path(__file__).resolve().parent.parent / "scripts" / "data" / "render_blender_shapes.py"
     spec = importlib.util.spec_from_file_location("render_blender_shapes", path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
@@ -100,26 +100,16 @@ def test_render_latents_are_deterministic_and_follow_rho():
     rows = mod.sample_rows(2000, seed=0)
     assert rows == mod.sample_rows(2000, seed=0)
     assert [r["file"] for r in rows[:2]] == ["images/train_a/00000.png", "images/train_a/00001.png"]
-    for env, (rho, p_occ, _) in mod.ENVS.items():
-        r = [z for z in rows if z["env"] == env]
-        assert abs(np.mean([z["s"] == z["y"] for z in r]) - rho) < 0.04
-        assert abs(np.mean([z["occluded"] for z in r]) - p_occ) < 0.04
-
-
-@pytest.mark.parametrize("variant", ["occ_partial", "synth01", "rounded_partial", "small_objects"])
-def test_render_variants(variant):
-    mod = _render_module()
-    v = mod.VARIANTS[variant]
-    rows = mod.sample_rows(2000, seed=0, variant=variant)
     noise = np.mean([z["shape"] != z["y"] for z in rows])
-    assert abs(noise - v["label_noise"]) < 0.02
+    assert abs(noise - mod.LABEL_NOISE) < 0.02
     for env, (rho, _) in mod.ENV_RHO.items():  # the background follows the observed label
         r = [z for z in rows if z["env"] == env]
         assert abs(np.mean([z["s"] == z["y"] for z in r]) - rho) < 0.04
-    fracs = np.array([z["occ_frac"] for z in rows])
-    if v["occlusion"] == "partial":
-        assert all(z["occluded"] == 1 for z in rows) and 0.45 < fracs.mean() < 0.55
-    else:
-        assert not fracs.any()
-    scales = np.array([z["scale"] for z in rows])
-    assert (scales.min() < 0.3 and scales.max() > 0.95) if v["scale"] else (scales == 1).all()
+
+
+def test_render_probe_rows():
+    mod = _render_module()
+    probe = mod.sample_probe_rows(10, seed=0)
+    assert len(probe) == len(mod.PROBE_ENVS) * 10 * 4
+    assert {r["env"] for r in probe} == set(mod.PROBE_ENVS)
+    assert all(r["shape"] == r["y"] for r in probe)

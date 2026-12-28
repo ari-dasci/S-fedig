@@ -43,7 +43,7 @@ class ExperimentConfig:
 
     # Method & Model
     method: Literal["fedig", "fedavg", "fedsr", "fediir", "vrex"] = "fedig"
-    model: Literal["simple_cnn", "resnet18", "resnet50", "resnet50_v1", "mlp"] = "simple_cnn"
+    model: Literal["simple_cnn", "resnet18", "resnet50", "mlp"] = "simple_cnn"
     precision: Literal["float32", "bfloat16"] = "bfloat16"
     pretrained: bool = False
     norm_type: Literal["batch_norm", "group_norm"] = "batch_norm"  # ResNet-18 normalization layers
@@ -67,7 +67,6 @@ class ExperimentConfig:
     input_mode: Literal["auto", "embeddings", "images"] = "auto"
     # Colored MNIST / synth01 "test_env": the IRM / V-REx protocol, selecting on min(env 0, env 1, whole test environment)
     val_source: Literal["train_domain", "test_env"] = "train_domain"
-    loss_type: Literal["cross_entropy", "focal"] = "cross_entropy"
     num_clients: int | None = None
     batch_size: int = 64
     eval_batch_size: int = 256
@@ -84,8 +83,7 @@ class ExperimentConfig:
     seed: int = 42
     eval_every: int = 5
     model_selection_metric: Literal["val_loss_ema", "val_loss", "val_acc", "val_wga", "val_bal_acc"] = "val_acc"
-    # Only evaluations at step >= fraction * total steps can be selected (None: 0.5 for CelebA / Spawrious, where an
-    # early near-chance model scores ~50% worst-group accuracy and would beat ERM; 0 elsewhere).
+    # Optional warm-up before model selection: only evaluations at step >= fraction * total steps are eligible.
     selection_start_fraction: float | None = None
     val_loss_ema_alpha: float = 0.2
 

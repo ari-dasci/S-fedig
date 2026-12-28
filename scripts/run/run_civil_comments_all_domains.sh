@@ -8,11 +8,11 @@
 # best configs in $CONFIG_DIR, logs in $LOG_DIR. Rerunning the same command resumes (see run_domainbed_loo.sh).
 #
 # Usage (every setting can be overridden through the environment, e.g. a smoke test):
-#   ./scripts/run_civil_comments_all_domains.sh
-#   DOMAINS="female_toxic female_nontoxic" ./scripts/run_civil_comments_all_domains.sh
-#   ROUNDS=128 FEDIG_TRIALS=2 TRIALS=1 SEEDS=0 WANDB_MODE=offline ./scripts/run_civil_comments_all_domains.sh
+#   ./scripts/run/run_civil_comments_all_domains.sh
+#   DOMAINS="female_toxic female_nontoxic" ./scripts/run/run_civil_comments_all_domains.sh
+#   ROUNDS=128 FEDIG_TRIALS=2 TRIALS=1 SEEDS=0 WANDB_MODE=offline ./scripts/run/run_civil_comments_all_domains.sh
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 # Paper order (fedig/data/civil_comments.py: CIVIL_COMMENTS_GROUPS): Env 2i = toxic, 2i + 1 = non-toxic.
 ALL_GROUPS=""
@@ -50,4 +50,4 @@ export STAGES
 
 echo "CivilComments all-domain campaign '$CAMPAIGN': W&B $WANDB_PROJECT/$WANDB_GROUP, stages: $STAGES"
 echo "Domains: $DOMAINS"
-exec ./scripts/run_domainbed_loo.sh
+exec ./scripts/run/run_domainbed_loo.sh

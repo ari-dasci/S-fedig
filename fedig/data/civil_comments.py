@@ -8,7 +8,7 @@ The environment therefore fixes the label: every client holds one class, and the
 recall of its class (the inverse lines of the paper are at the non-toxic groups, e.g. Env 1 ``male_nontoxic``).
 
 Inputs are frozen DistilBERT [CLS] embeddings (``civil_comments_distilbert.npz``, written by
-``scripts/extract_embeddings.py --dataset civil_comments``). Leave one group out; every other group is a client and
+``scripts/data/extract_embeddings.py --dataset civil_comments``). Leave one group out; every other group is a client and
 contributes a 20% holdout (:func:`fedig.data.domainbed.domainbed_holdout`) to the pooled validation split.
 """
 
@@ -107,7 +107,7 @@ def create_civil_comments_federated(
     path = os.path.join(root or "", CIVIL_COMMENTS_EMBEDDINGS)
     if root is None or not os.path.isfile(path):
         raise FileNotFoundError(
-            f"{CIVIL_COMMENTS_EMBEDDINGS} not found; run scripts/extract_embeddings.py --dataset civil_comments"
+            f"{CIVIL_COMMENTS_EMBEDDINGS} not found; run scripts/data/extract_embeddings.py --dataset civil_comments"
         )
     data = np.load(path)
     if data["protocol"].item() != CIVIL_COMMENTS_PROTOCOL:

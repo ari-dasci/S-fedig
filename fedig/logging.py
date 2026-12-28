@@ -4,6 +4,7 @@ import os
 from typing import Any
 
 import wandb
+
 from fedig.config import ExperimentConfig
 
 

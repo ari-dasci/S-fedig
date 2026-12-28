@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 # Ensure repo root is on sys.path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from fedig.data.domainbed import (
     DOMAINBED_SPLIT_SEED,
@@ -43,7 +43,7 @@ def convert_vlcs(
     test_domain = VLCS_SPEC.canonical_domain(test_domain)
     resolved_src = resolve_vlcs_dir(data_dir)
     if resolved_src is None:
-        from scripts.download_datasets import download_vlcs, get_default_data_dir
+        from scripts.data.download_datasets import download_vlcs, get_default_data_dir
 
         print("  VLCS source not found locally. Downloading the DomainBed release ...")
         root = os.path.abspath(os.path.expanduser(data_dir)) if data_dir else get_default_data_dir()

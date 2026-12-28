@@ -31,10 +31,6 @@ PACS_SPEC = DomainBedSpec(
         os.path.expanduser("~/data/pacs"),
         os.path.expanduser("~/PACS/PACS"),
         os.path.expanduser("~/PACS"),
-        os.path.expanduser("~/Documentos/PACS/PACS"),
-        os.path.expanduser("~/Documentos/PACS"),
-        os.path.expanduser("~/Documentos/datasets/PACS"),
-        os.path.expanduser("~/Documentos/datasets/pacs"),
     ),
     nested_dirs=("PACS/PACS", "PACS/kfold", "PACS", "pacs/pacs", "pacs/kfold", "pacs", "kfold"),
 )
@@ -68,7 +64,7 @@ def create_pacs_federated(
     """PACS in the DomainBed leave-one-domain-out protocol with training-domain validation.
 
     See :func:`fedig.data.domainbed.create_domainbed_federated`; bundles are written by
-    ``scripts/convert_pacs_to_arrayrecord.py``.
+    ``scripts/data/convert_pacs_to_arrayrecord.py``.
 
     Returns:
         (train_loader, val_split, test_split)

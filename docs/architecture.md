@@ -1,7 +1,7 @@
 # Architecture
 
 The repository implements Federated Domain Generalization via Invariance (FedIG) in **JAX** and **Flax NNX**.
-The original PyTorch implementation suffered from severe I/O and orchestration bottlenecks:
+The original implementation suffered from severe I/O and orchestration bottlenecks:
 - Multi-process PyTorch `DataLoader` spawning caused thread contention, IPC latency, and random disk thrashing.
 - Client steps were evaluated sequentially in Python for-loops.
 - Redundant hyperparameters and host-side floating-point conversions bottlenecked accelerator usage.
@@ -26,5 +26,5 @@ The original PyTorch implementation suffered from severe I/O and orchestration b
 ## Profiling
 
 ```bash
-uv run python scripts/profile_h100.py --method fedig --dataset camelyon17 --rounds 64 --rounds-per-step 16
+uv run python scripts/run/profile_h100.py --method fedig --dataset pacs --rounds 64 --rounds-per-step 16
 ```

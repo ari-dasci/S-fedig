@@ -13,12 +13,6 @@ from fedig.models.safetensors import read_safetensors
 RESNET18_SAFETENSORS_URL = "https://huggingface.co/timm/resnet18.a1_in1k/resolve/main/model.safetensors"
 # timm port of torchvision IMAGENET1K_V2 (``ResNet50_Weights.DEFAULT``), the weights of the Waterbirds embeddings.
 RESNET50_SAFETENSORS_URL = "https://huggingface.co/timm/resnet50.tv2_in1k/resolve/main/model.safetensors"
-# timm port of torchvision IMAGENET1K_V1 (the original weights, used by DomainBed and the Spawrious paper).
-RESNET50_V1_SAFETENSORS_URL = "https://huggingface.co/timm/resnet50.tv_in1k/resolve/main/model.safetensors"
-RESNET50_WEIGHTS = {
-    "v2": (RESNET50_SAFETENSORS_URL, "resnet50_tv2.safetensors"),
-    "v1": (RESNET50_V1_SAFETENSORS_URL, "resnet50_tv1.safetensors"),
-}
 
 # Inputs at or above this resolution use the ImageNet 7x7/s2 + maxpool stem; smaller ones keep full resolution.
 LARGE_IMAGE_STEM_THRESHOLD = 128
@@ -207,9 +201,8 @@ class ResNet50Backbone(nnx.Module):
     """ImageNet ResNet-50 feature extractor (7x7/s2 stem + maxpool, [3, 4, 6, 3] bottlenecks).
 
     Outputs the 2048-dimensional global-average-pooled embedding (torchvision ``fc = Identity``).
-    Input layout: (B, H, W, C). Used to extract frozen embeddings (``scripts/extract_embeddings.py``) and, as
-    ``model="resnet50"`` with a linear head, for end-to-end fine-tuning. ``weights`` picks the pretrained torchvision
-    weights: ``v2`` (IMAGENET1K_V2, default) or ``v1`` (IMAGENET1K_V1, ``model="resnet50_v1"``).
+    Input layout: (B, H, W, C). Used to extract frozen embeddings (``scripts/data/extract_embeddings.py``) and, as
+    ``model="resnet50"`` with a linear head, for end-to-end fine-tuning (IMAGENET1K_V2 weights when pretrained).
     """
 
     def __init__(
@@ -218,14 +211,11 @@ class ResNet50Backbone(nnx.Module):
         norm_type: str = "batch_norm",
         pretrained: bool = False,
         remat: bool = False,
-        weights: str = "v2",
         *,
         dtype: jnp.dtype = jnp.float32,
         param_dtype: jnp.dtype = jnp.float32,
         rngs: nnx.Rngs,
     ):
-        if weights not in RESNET50_WEIGHTS:
-            raise ValueError(f"ResNet-50 weights must be one of {sorted(RESNET50_WEIGHTS)}, got {weights!r}")
         self.emb_dim = 2048
         self.remat = remat
         conv_kw: dict[str, Any] = dict(use_bias=False, dtype=dtype, param_dtype=param_dtype, rngs=rngs)
@@ -245,7 +235,7 @@ class ResNet50Backbone(nnx.Module):
         self.layer4 = stage(1024, 512, 3, 2)
 
         if pretrained:
-            load_pretrained_resnet50_weights(self, weights=weights)
+            load_pretrained_resnet50_weights(self)
 
     def __call__(self, x: jnp.ndarray) -> jnp.ndarray:
         x = nnx.relu(self.norm1(self.conv1(x)))
@@ -344,9 +334,6 @@ def load_pretrained_resnet18_weights(backbone: ResNet18Backbone, cache_dir: str 
     return _load_pretrained(backbone, RESNET18_SAFETENSORS_URL, "resnet18.safetensors", "ResNet-18", cache_dir)
 
 
-def load_pretrained_resnet50_weights(
-    backbone: ResNet50Backbone, cache_dir: str | None = None, weights: str = "v2"
-) -> bool:
-    """Load torchvision IMAGENET1K_V2 (``timm/resnet50.tv2_in1k``) or V1 (``timm/resnet50.tv_in1k``) weights."""
-    url, filename = RESNET50_WEIGHTS[weights]
-    return _load_pretrained(backbone, url, filename, f"ResNet-50 ({weights})", cache_dir)
+def load_pretrained_resnet50_weights(backbone: ResNet50Backbone, cache_dir: str | None = None) -> bool:
+    """Load torchvision IMAGENET1K_V2 (``timm/resnet50.tv2_in1k``) weights."""
+    return _load_pretrained(backbone, RESNET50_SAFETENSORS_URL, "resnet50_tv2.safetensors", "ResNet-50", cache_dir)

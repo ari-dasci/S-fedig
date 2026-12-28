@@ -25,7 +25,7 @@ DOMAINBED_SPLIT_SEED = 0
 # Frozen ImageNet backbone of the ``embeddings`` input mode (``<name>_<test>_resnet18.npz`` next to the bundle).
 DOMAINBED_EMBEDDING_BACKBONE = "resnet18"
 
-_ENV_VARS = ("DATA_DIR", "FEDIG_DATA_DIR", "FEDDACI_DATA_DIR")
+_ENV_VARS = ("DATA_DIR", "FEDIG_DATA_DIR")
 
 # The DomainBed VLCS release has 4 truncated LabelMe JPEGs; DomainBed decodes them partially, and so do we.
 ImageFile.LOAD_TRUNCATED_IMAGES = True

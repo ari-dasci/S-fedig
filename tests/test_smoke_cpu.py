@@ -1,11 +1,13 @@
 """End-to-end smoke tests on CPU for all methods and pipelines."""
 
+import functools
+
 import optuna
 import pytest
 
 from fedig.config import ExperimentConfig
 from fedig.training.runner import run_centralized_training, run_federated_training
-from sweeps.fedig_sweep import make_objective as make_fedig_objective
+from sweeps.sweep import make_objective
 
 
 @pytest.mark.parametrize("method", ["fedig", "fedavg", "fedsr", "fediir"])
@@ -49,7 +51,7 @@ def test_vrex_smoke_cpu():
 def test_optuna_trial_smoke_cpu():
     """Verify that an Optuna study trial completes on CPU without error."""
     study = optuna.create_study(direction="maximize")
-    objective = make_fedig_objective(
+    objective = functools.partial(make_objective, "fedig")(
         dataset="synthetic",
         model="simple_cnn",
         clients=2,

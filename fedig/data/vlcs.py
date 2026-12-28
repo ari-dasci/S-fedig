@@ -28,9 +28,6 @@ VLCS_SPEC = DomainBedSpec(
         os.path.expanduser("~/data/VLCS"),
         os.path.expanduser("~/data/vlcs"),
         os.path.expanduser("~/VLCS"),
-        os.path.expanduser("~/Documentos/VLCS"),
-        os.path.expanduser("~/Documentos/datasets/VLCS"),
-        os.path.expanduser("~/Documentos/datasets/vlcs"),
     ),
     nested_dirs=("VLCS/VLCS", "VLCS", "vlcs/vlcs", "vlcs"),
 )
@@ -59,7 +56,7 @@ def create_vlcs_federated(
     """VLCS in the DomainBed leave-one-domain-out protocol with training-domain validation.
 
     See :func:`fedig.data.domainbed.create_domainbed_federated`; bundles are written by
-    ``scripts/convert_vlcs_to_arrayrecord.py``. ``test_domain`` is case-insensitive.
+    ``scripts/data/convert_vlcs_to_arrayrecord.py``. ``test_domain`` is case-insensitive.
 
     Returns:
         (train_loader, val_split, test_split)

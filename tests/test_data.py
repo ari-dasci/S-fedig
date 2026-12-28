@@ -28,9 +28,15 @@ from fedig.data.base import (
 )
 from fedig.data.colored_mnist import colorize_images_vectorized, load_mnist_raw
 from fedig.data.waterbirds import partition_waterbirds_indices
-from scripts.convert_pacs_to_arrayrecord import main as convert_pacs_main
-from scripts.download_datasets import create_mock_mnist, create_mock_pacs, download_all, download_pacs, download_vlcs
-from scripts.download_datasets import main as download_main
+from scripts.data.convert_pacs_to_arrayrecord import main as convert_pacs_main
+from scripts.data.download_datasets import (
+    create_mock_mnist,
+    create_mock_pacs,
+    download_all,
+    download_pacs,
+    download_vlcs,
+)
+from scripts.data.download_datasets import main as download_main
 
 
 def test_colorize_images_vectorized():
@@ -81,7 +87,7 @@ def test_pacs_and_vlcs_loaders():
     assert batch_v["x"].shape == (3, 4, 32, 32, 3)
 
 
-def test_waterbirds_loader():
+def test_waterbirds_loader(tmp_path):
     wb_loader, _val, _wb_test = create_waterbirds_federated(
         num_clients=4, image_size=32, batch_size=4, max_samples=100, use_embeddings=False
     )
@@ -89,8 +95,21 @@ def test_waterbirds_loader():
     batch = next(iter(wb_loader))
     assert batch["x"].shape == (4, 4, 32, 32, 3)
 
+    rng = np.random.default_rng(0)
+    np.savez(
+        tmp_path / "waterbirds_resnet50.npz",
+        train_x=rng.normal(size=(40, 2048)).astype(np.float32),
+        train_y=rng.integers(0, 2, size=40).astype(np.int32),
+        train_groups=rng.integers(0, 4, size=40).astype(np.int32),
+        val_x=rng.normal(size=(16, 2048)).astype(np.float32),
+        val_y=rng.integers(0, 2, size=16).astype(np.int32),
+        val_groups=rng.integers(0, 4, size=16).astype(np.int32),
+        test_x=rng.normal(size=(16, 2048)).astype(np.float32),
+        test_y=rng.integers(0, 2, size=16).astype(np.int32),
+        test_groups=rng.integers(0, 4, size=16).astype(np.int32),
+    )
     wb_loader_emb, _val_emb, _wb_test_emb = create_waterbirds_federated(
-        num_clients=4, batch_size=4, max_samples=100, use_embeddings=True
+        num_clients=4, batch_size=4, max_samples=100, data_dir=str(tmp_path), use_embeddings=True
     )
     assert wb_loader_emb.num_clients == 4
     batch_emb = next(iter(wb_loader_emb))
@@ -101,7 +120,6 @@ def test_resolve_dataset_dirs(tmp_path, monkeypatch):
     """Verify that dataset path resolvers respect custom arguments and environment variables."""
     monkeypatch.delenv("DATA_DIR", raising=False)
     monkeypatch.delenv("FEDIG_DATA_DIR", raising=False)
-    monkeypatch.delenv("FEDDACI_DATA_DIR", raising=False)
 
     mock_dir = str(tmp_path / "mock_root")
     download_all(data_dir=mock_dir, mock=True)

@@ -1,8 +1,6 @@
-# synth01: brief for the paper
+# synth01: synthetic Blender shapes benchmark
 
-Self-contained description of the synth01 benchmark and its results, written to be handed to an agent drafting the
-paper section. Numbers are from 19 Nov 2026 (sweeps and seeds on the H100 server; commit `5d0f949`). Files in
-`results/synth01/`.
+Self-contained description of the `synth01` benchmark and its reference results.
 
 ## What it is
 
@@ -29,7 +27,7 @@ Per image, independently:
 Rendering: Blender 5.3 (pip `bpy`), Cycles, 16 samples with OpenImageDenoise, 64x64 RGB, grey object (0.6) on a grey
 floor, view transform pinned to Standard. 5000 images per environment, 25,000 in all (about 5 minutes on a 20-thread
 desktop CPU). Fixed render seed 0; data stored once as uint8 (`data/synth01/blender_shapes.npz`, sha256 `4ef84b37...`).
-Renderer: `scripts/render_blender_shapes.py --variant synth01`; packing: `scripts/convert_blender_shapes.py`.
+Renderer: `scripts/data/render_blender_shapes.py`; packing: `scripts/data/convert_blender_shapes.py`.
 
 ## Environments
 
@@ -143,12 +141,12 @@ learnable at that level.
 - The best FedIG learning rate is at the edge of its range.
 - Model choice: ResNet-18 from scratch; a small CNN never left the background predictor.
 
-## What the models learn (latent attribution, 19 Nov)
+## What the models learn (latent attribution)
 
-`scripts/synth01_latents.py`: each method's tuned config retrained for 5 seeds over the full 1000-round schedule, with
+`scripts/analysis/synth01_latents.py`: each method's tuned config retrained for 5 seeds over the full 1000-round schedule, with
 the logit margin `logit(sphere) - logit(cube)` stored at every evaluation on all 25k images and on a counterfactual
 probe set (1000 scenes in the training nuisance range and 1000 in the shifted one, each rendered four times with
-shape x background swapped and every other latent fixed; `render_blender_shapes.py --variant synth01 --probe 1000`).
+shape x background swapped and every other latent fixed; `scripts/data/render_blender_shapes.py --probe 1000`).
 Files: `results/synth01/latents/` (`latents_summary.csv`, `latents_trajectory.png`), `results/synth01/probe_samples.png`.
 
 Theory (shape and background independent given y, so Bayes log-odds add): the counterfactual margin change from
@@ -201,7 +199,7 @@ the shape: FedAvg 0.38, FedSR 0.29, FedIG 0.85, V-REx 0.89 (tuned round, 5 seeds
   coefficients < 0.03 vs shape 0.14) but is also near chance on the shifted probes (0.64 / 0.36); FedSR, which keeps
   the background, is the most robust there (0.87 on agreeing cues).
 
-### Sensitivity to the other latents (`scripts/synth01_nuisance_bins.py`)
+### Sensitivity to the other latents (`scripts/analysis/synth01_nuisance_bins.py`)
 
 Every nuisance is drawn independently of the label and the background, so binning images by one nuisance is a
 randomised comparison. On the 12,000 ID-range images never trained on (train holdouts, `test_flip`, `test_neutral`),

@@ -25,10 +25,10 @@ from sweeps.common import (
     config_variant,
     create_study_with_retry,
     extract_objective_value,
-    get_camelyon_pruner,
-    get_camelyon_sampler,
     get_metric_direction,
+    get_pruner,
     get_sobol_sampler,
+    get_stage2_sampler,
     get_tpe_sampler,
     run_stage2_verification,
     update_best_config_file,
@@ -367,14 +367,14 @@ def run_sweep(
     sampler = get_tpe_sampler(d=d, seed=base.seed, n_startup_trials=10) if dataset in TPE_DATASETS else None
     # pruner=None keeps the per-mode default: no pruning for two-stage sweeps, Hyperband for single-stage ones.
     if is_two_stage:
-        active_pruner = get_camelyon_pruner(rounds=steps, pruner_type=pruner or "nop")
-        sampler = sampler or get_camelyon_sampler(d=d, seed=base.seed)
+        active_pruner = get_pruner(rounds=steps, pruner_type=pruner or "nop")
+        sampler = sampler or get_stage2_sampler(d=d, seed=base.seed)
         effective_trials = n_trials if n_trials is not None else 9 * d
     else:
         if pruner in (None, "hyperband"):
             active_pruner = optuna.pruners.HyperbandPruner(min_resource=min(6, steps), max_resource=steps)
         else:
-            active_pruner = get_camelyon_pruner(rounds=steps, pruner_type=pruner)
+            active_pruner = get_pruner(rounds=steps, pruner_type=pruner)
         effective_trials = n_trials if n_trials is not None else 20
 
     study = create_study_with_retry(
@@ -441,7 +441,12 @@ def build_parser(multi: bool = False) -> argparse.ArgumentParser:
     else:
         parser.add_argument("--method", type=str, required=True, choices=sorted(SEARCH_SPACES))
         parser.add_argument("--dataset", type=str, default="irm_prob_colored_mnist")
-    parser.add_argument("--model", type=str, default=None, help="Default: per dataset (resnet18 for PACS/VLCS/ISIC)")
+    parser.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help="Default: per dataset (resnet18 for PACS/VLCS/synth01, mlp for CivilComments)",
+    )
     parser.add_argument("--clients", type=int, default=None, help="Default: dataset-specific (e.g. 3 for PACS)")
     parser.add_argument("--rounds", type=int, default=50, help="Communication rounds (epochs for vrex)")
     parser.add_argument("--epochs", type=int, default=None, help="Alias of --rounds for vrex")

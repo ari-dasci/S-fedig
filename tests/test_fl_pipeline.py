@@ -174,8 +174,8 @@ def test_fl_round_datasource_and_dataloader():
 def test_pacs_arrayrecord_conversion_and_loading(tmp_path):
     """convert_pacs writes a DomainBed bundle that create_pacs_federated loads; stale bundles are rejected."""
     from fedig.data.pacs import PACS_PROTOCOL, create_pacs_federated
-    from scripts.convert_pacs_to_arrayrecord import convert_pacs
-    from scripts.download_datasets import create_mock_pacs
+    from scripts.data.convert_pacs_to_arrayrecord import convert_pacs
+    from scripts.data.download_datasets import create_mock_pacs
 
     pacs_raw_dir = tmp_path / "pacs_raw"
     pacs_raw_dir.mkdir()
@@ -224,7 +224,7 @@ def test_pacs_arrayrecord_conversion_and_loading(tmp_path):
 def test_download_pacs_to_arrayrecord_mock(tmp_path):
     """Verify download_pacs with to_arrayrecord=True repacks mock PACS."""
     from fedig.data.pacs import create_pacs_federated
-    from scripts.download_datasets import download_pacs
+    from scripts.data.download_datasets import download_pacs
 
     pacs_dir = download_pacs(str(tmp_path), mock=True, to_arrayrecord=True, image_size=32)
     assert os.path.isdir(pacs_dir)
@@ -247,8 +247,8 @@ def test_vlcs_arrayrecord_conversion_and_loading(tmp_path):
     from fedig.data.arrayrecord import find_arrayrecord_bundle
     from fedig.data.domainbed import DOMAINBED_PROTOCOL
     from fedig.data.vlcs import create_vlcs_federated
-    from scripts.convert_vlcs_to_arrayrecord import convert_vlcs
-    from scripts.download_datasets import create_mock_vlcs
+    from scripts.data.convert_vlcs_to_arrayrecord import convert_vlcs
+    from scripts.data.download_datasets import create_mock_vlcs
 
     raw_dir = tmp_path / "vlcs_raw"
     create_mock_vlcs(str(raw_dir))
@@ -287,7 +287,7 @@ def test_vlcs_arrayrecord_conversion_and_loading(tmp_path):
 def test_download_vlcs_to_arrayrecord_mock(tmp_path):
     """download_vlcs(to_arrayrecord=True) writes one bundle per held-out domain."""
     from fedig.data.vlcs import VLCS_DOMAINS, create_vlcs_federated
-    from scripts.download_datasets import download_vlcs
+    from scripts.data.download_datasets import download_vlcs
 
     vlcs_dir = download_vlcs(str(tmp_path), mock=True, to_arrayrecord=True, image_size=32)
     for d in VLCS_DOMAINS:

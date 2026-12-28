@@ -6,7 +6,7 @@ exports every result table to ``<out>/tables/*.csv`` and writes ``<out>/REPORT.m
 
 Usage::
 
-    uv run --extra report python scripts/paper_report/build.py [--out results/paper] [--degenerate-margin 0.05]
+    uv run --extra report python scripts/analysis/paper_report/build.py [--out results/paper] [--degenerate-margin 0.05]
 
 Explore afterwards with ``duckdb results/paper/paper.duckdb`` (or ``duckdb.connect`` in Python).
 """

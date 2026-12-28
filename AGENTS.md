@@ -19,7 +19,7 @@ Details live in `docs/`; read the relevant file before working in that area:
 - **One Grain element = one FL round** (`FLRoundDataSource`). Never one `DataLoader` per client. Never rewrite ArrayRecord records per seed (partitions and label noise are applied at load time).
 - **Device agnostic**: code runs on CPU (dev box, tests) and H100. No hardware-specific logic in models or methods.
 - **Never install CUDA torch**: it breaks the JAX install. Pretrained backbones (ResNet-50, DistilBERT) are JAX ports.
-- **Study names encode the protocol** (schedule variant, `config_variant`, fixed LR / optimizer, noise). Pass the same study-defining flags to sweeps, `export_best_configs.py` and `run_best_configs.py`.
+- **Study names encode the protocol** (schedule variant, `config_variant`, fixed LR / optimizer, noise). Pass the same study-defining flags to sweeps, `scripts/run/export_best_configs.py` and `scripts/run/run_best_configs.py`.
 - **New benchmark option** -> `fedig/cli.py` (`add_benchmark_args` / `benchmark_kwargs`, `BENCHMARK_FIELDS`) and `ExperimentConfig` only. **New DomainBed dataset** -> see [docs/datasets.md](docs/datasets.md#adding-things).
 
 Keep this file short: put new detail in the matching `docs/` file and only add a line here if it is a rule every change must respect.
